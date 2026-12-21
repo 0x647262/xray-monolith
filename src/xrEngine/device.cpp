@@ -334,7 +334,8 @@ void CRenderDevice::SetStreamlineMarker(sl::PCLMarker marker)
 	if (PCL_currentFrame)
 		slPCLSetMarker(marker, *PCL_currentFrame);
 #else
-	(void)marker;
+	if (m_pRender)
+		m_pRender->LatencyMarker(u32(marker));
 #endif
 }
 
@@ -343,13 +344,16 @@ void CRenderDevice::on_idle()
 #if defined(STATIC_RENDERER_R4)
     if (slGetNewFrameToken(PCL_currentFrame) != sl::Result::eOk)
         PCL_currentFrame = nullptr;
-
-    if (Device.slDoPCL)
-    {
-        SetStreamlineMarker(sl::PCLMarker::ePCLatencyPing);
-        Device.slDoPCL = false;
-    }
+#else
+	if (m_pRender)
+		m_pRender->LatencyFrameBegin();
 #endif
+
+	if (Device.slDoPCL)
+	{
+		SetStreamlineMarker(sl::PCLMarker::ePCLatencyPing);
+		Device.slDoPCL = false;
+	}
 
 	FreezeTimer.Start();
 
@@ -422,6 +426,12 @@ void CRenderDevice::on_idle()
 		frame_record.start = CPU::QPC();
 	FrameMove();
 	const bool record = frame_record_on;
+	// An offscreen frame never reaches Present, so it must not report the previous frame's result
+	if (record)
+	{
+		frame_record.wait = 0;
+		frame_record.presented = false;
+	}
 
     if (g_pGamePersistent != nullptr)
     {
@@ -520,6 +530,9 @@ void CRenderDevice::on_idle()
 #if defined(STATIC_RENDERER_R4)
     if (PCL_currentFrame)
         slReflexSleep(*PCL_currentFrame);
+#else
+	if (m_pRender)
+		m_pRender->LatencySleep();
 #endif
 
 	secondary_tasks.run(&XRay::Engine::GameThread);
@@ -652,6 +665,9 @@ void CRenderDevice::message_loop()
                         Device.slDoPCL = true;
                 }
             }
+#else
+			if (m_pRender && m_pRender->LatencyIsPingMessage(msg.message))
+				Device.slDoPCL = true;
 #endif
 
 			DispatchMessage(&msg);
