@@ -1,0 +1,84 @@
+// vkLog.h : the renderer's logging entry point. Every Vulkan-owned record goes through RendererLog, which
+// takes category, severity and destination explicitly at the call site and prints through xrCore's Msg.
+// One typed variadic function, no macro family.
+
+#pragma once
+
+#include "../../xrCore/log.h"
+
+enum class ELogSeverity : u8
+{
+	Trace,
+	Info,
+	Warning,
+	Error,
+	Fatal,
+};
+
+enum class ELogCategory : u8
+{
+	General,
+	Control,
+	Debug,
+	Stats,
+	Validation,
+	Device,
+	Memory,
+	Resource,
+	Pipeline,
+	Descriptor,
+	Synchronization,
+	Presentation,
+	Gap,
+};
+
+// DedicatedOnly:     a diagnostic record, printed only while VkLogSinkEnabled() (-dxdebug / -vkdebug);
+//                       the text is not formatted otherwise.
+// MainAndDedicated:   always printed: instance/device/swapchain failures, VK_ERROR_DEVICE_LOST,
+//                       submit/present failure, validation ERROR, allocation failure after every fallback,
+//                       a correctness-degrading fallback, fatal/assert paths, an explicit console-requested report.
+// PreferDedicated:    a diagnostic record while VkLogSinkEnabled(), a main-log record otherwise. Never dropped.
+enum class ERendererLogVisibility : u8
+{
+	DedicatedOnly,
+	MainAndDedicated,
+	PreferDedicated,
+};
+
+// True while diagnostic records are printed (RenderDebug::Enabled()).
+bool VkLogSinkEnabled();
+
+// Line formats, both written with Msg:
+//   main record        "<mark> <body>"
+//   diagnostic record  "<mark> [r5 <category>] <body>"
+// <mark> is '!' for Error/Fatal, '~' for Warning and '*' for Trace/Info, so the
+// console colouring and tooling that greps those prefixes keep working. The body
+// must therefore not carry its own mark. A body too long for one Msg call is
+// split at a line break (or at the limit) and every piece carries the same prefix.
+void RendererLogV(ELogCategory category, ELogSeverity severity, ERendererLogVisibility visibility, LPCSTR format, va_list args);
+void RendererLog(ELogCategory category, ELogSeverity severity, ERendererLogVisibility visibility, LPCSTR format, ...);
+
+// Writes the control/context record that opens a diagnostics session: renderer generation, Vulkan API level,
+// device name/vendor/id, driver version and the dxdebug/dxgi_dbg gate states. Called once by
+// VK_HW::SelectPhysicalDevice when diagnostics are enabled.
+void VkLogWriteDeviceContext();
+
+// ---------------------------------------------------------------------------
+// Capped diagnostics: one budget table for every topic that reports a few times and then goes silent. A topic
+// is keyed by the message pointer the caller passes (string literals have static storage) and reports at most
+// `limit` times per level. A frame issues thousands of draws; a per-draw message would cost more than the
+// draw, and the first occurrences carry the information.
+//
+// Budgets are per level: the first frames are the loading view, and a budget spent there would silence the
+// instrument for gameplay. r5_report_reset() is the per-level tick, called at level load next to
+// TexturesVK.ResetProbes().
+//
+// r5_report_once answers "should I emit now?" and leaves the message to the caller (text with runtime
+// content). r5_report_gap takes a constant message and emits it itself as "~ VK: %s".
+// ---------------------------------------------------------------------------
+bool r5_report_once(LPCSTR what, u32 limit = 1);
+void r5_report_gap(LPCSTR what);
+void r5_report_reset();
+
+// One diagnostic line per distinct constant name; cleared by r5_report_reset.
+bool r5_slot_once(LPCSTR name);
