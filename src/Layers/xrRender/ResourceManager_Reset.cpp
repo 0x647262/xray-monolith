@@ -8,14 +8,14 @@
 	#include "../../Include/xrAPI/xrAPI.h"
 #endif
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 bool g_dx9_reset_in_progress = false;
 extern xr_task_group textures_load_tasks;
 #endif
 
 void CResourceManager::reset_begin()
 {
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	g_dx9_reset_in_progress = true;
 	// Finish background texture creation before the device enters its lost/reset state.
 	textures_load_tasks.wait();
@@ -58,17 +58,24 @@ void CResourceManager::reset_begin()
 
 	// destroy DStreams
 	RCache.old_QuadIB = RCache.QuadIB;
+#if defined(USE_VK)
+	//	QuadIBvk owns the allocation; the handle in RCache.QuadIB is not
+	//	independently released, and there is no per-buffer stats bookkeeping.
+	RCache.QuadIBvk.Destroy();
+	RCache.QuadIB = nullptr;
+#else
 	HW.stats_manager.decrement_stats_ib(RCache.QuadIB);
 #if !defined(USE_DX10) && !defined(USE_DX11)
 	dx9_release_reset_resource(RCache.QuadIB, "quad index buffer");
 #else
 	_RELEASE(RCache.QuadIB);
 #endif
+#endif
 
 	RCache.Index.reset_begin();
 	RCache.Vertex.reset_begin();
 
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	// Aliases can keep a default-pool texture alive after its CRT owner was destroyed.
 	for (const auto& entry : m_textures)
 	{
@@ -113,7 +120,7 @@ bool cmp_rt(const CRT* A, const CRT* B) { return A->_order < B->_order; }
 
 void CResourceManager::reset_end()
 {
-#if !defined(USE_DX10) && !defined(USE_DX11)
+#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
 	g_dx9_reset_in_progress = false;
 #endif
 	// create RDStreams
@@ -165,7 +172,7 @@ void CResourceManager::reset_end()
 	// create state-blocks
 	{
 		for (u32 _it = 0; _it < v_states.size(); _it++)
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 			v_states[_it]->state = ID3DState::Create(v_states[_it]->state_code);
 #else	//	USE_DX10
 			v_states[_it]->state = v_states[_it]->state_code.record();

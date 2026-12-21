@@ -572,7 +572,7 @@ Shader* CResourceManager::_lua_Create(LPCSTR d_shader, LPCSTR s_textures)
 			S.E[0] = C._lua_Compile(s_shader, "normal");
 
 /// SSS fix water for DX10
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
 			// Water Flag
 			if (S.E[0]->flags.bDistort)
 			{
