@@ -48,10 +48,6 @@ ENGINE_API CLoadScreenRenderer load_screen_renderer;
 ENGINE_API CRenderDevice* DevicePtr = nullptr;
 
 ENGINE_API xr_atomic_bool g_bRendering = false;
-#if XRCORE_PROFILER == PROFILER_OPTICK
-// Frames left in a profiler capture started by prof_capture
-ENGINE_API int g_prof_capture_frames = 0;
-#endif
 extern ENGINE_API float psHUD_FOV;
 extern float psCAM_ATTACHED_FOV;
 extern ENGINE_API float psCamAttachedFOV;
@@ -311,8 +307,8 @@ void mt_FreezeThread(void *ptr) {
 
 	while (true)
 	{
-		PROF_EVENT(PROF_CAT(Debug));
-
+		//	No zone around the loop body: it would stay open across the Sleep below, and a Tracy capture
+		//	waits for every thread's zones to close before it lets the exiting game finish.
 		if (g_loading_events.size())
 			freezetime = 25000.0f;
 		else
@@ -364,24 +360,6 @@ void CRenderDevice::on_idle()
 	}
 
 	PROF_FRAME("Main Thread");
-
-#if XRCORE_PROFILER == PROFILER_OPTICK
-	if (g_prof_capture_frames > 0 && --g_prof_capture_frames == 0)
-	{
-		PROF_STOP_CAPTURE();
-		string_path fn;
-		FS.update_path(fn, "$logs$", "optick.opt");
-		FILETIME before;
-		GetSystemTimeAsFileTime(&before);
-		PROF_SAVE_CAPTURE(fn);
-		// Optick reports success even when it cannot open the file, so the file itself is checked
-		WIN32_FILE_ATTRIBUTE_DATA fa;
-		if (GetFileAttributesExA(fn, GetFileExInfoStandard, &fa) && CompareFileTime(&fa.ftLastWriteTime, &before) >= 0 && (fa.nFileSizeLow || fa.nFileSizeHigh))
-			Msg("~ profiler capture saved to %s", fn);
-		else
-			Msg("! profiler capture could not be saved to %s", fn);
-	}
-#endif
 
 #ifdef DEDICATED_SERVER
     u32 FrameStartTime = TimerGlobal.GetElapsed_ms();
