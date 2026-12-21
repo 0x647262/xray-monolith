@@ -58,6 +58,10 @@ public:
 
 	void CreateRendererList();
 
+	// String table id of the options-menu label for this exe's renderer, or nullptr when the token's own
+	// "ui_mm_lst_<token>" label applies. The Vulkan exe registers as renderer_r4 and names itself here.
+	LPCSTR RendererLabelId() const;
+
 	CEngineAPI();
 	~CEngineAPI();
 

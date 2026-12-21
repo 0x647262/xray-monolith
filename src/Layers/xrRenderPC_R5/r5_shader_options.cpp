@@ -130,8 +130,8 @@ void r5_setup_shader_options()
 	g_r5_noshadows = Core.ParamsData.test(ECoreParams::noshadows) ||
 	                 Core.ParamsData.test(ECoreParams::r4_dev);
 
-	// Both are derived from the renderer_r* token name at console time: CreateRendererList pushes renderer_r5 and CCC_r2 counts it
-	// as R4-class, so the engine globals resolve the R4 way (sun_static FALSE, advanced_pp TRUE) whenever a renderer_* line
+	// Both are derived from the renderer_r* token name at console time: CreateRendererList registers R5 as renderer_r4, so CCC_r2
+	// treats it as R4 and the engine globals resolve the R4 way (sun_static FALSE, advanced_pp TRUE) whenever a renderer_* line
 	// executes. The pins below equal that resolution and stay pinned rather than reading the globals, so the values hold even on a
 	// boot where no renderer token ever runs.
 	// The two pins are a parity assertion. R4 does not pin: CRender::create (r4.cpp) reads these same two globals, so if a boot

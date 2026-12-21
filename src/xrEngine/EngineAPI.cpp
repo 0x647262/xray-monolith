@@ -472,8 +472,11 @@ void CEngineAPI::CreateRendererList()
         _tmp.push_back("renderer_r4");
 #endif
 #ifdef STATIC_RENDERER_R5
+	// R5 registers under R4's token. Mod scripts (ui_options.script's for_renderer, level_weathers.script) read the
+	// renderer name to decide which video options and per-renderer weather tweaks apply, and they only know r1 to r4,
+	// so under a name of its own R5 would get none of the DX11 options. RendererLabelId() keeps the menu label saying Vulkan.
 	if (proceed &= bSupports_r5, proceed)
-		_tmp.push_back("renderer_r5");
+		_tmp.push_back("renderer_r4");
 #endif
 
 	R_ASSERT2(_tmp.size() != 0, "No valid renderer found, please use a render system that's supported by your PC");
@@ -496,6 +499,15 @@ void CEngineAPI::CreateRendererList()
 		//#endif // DEBUG
 	}
 #endif //#ifndef DEDICATED_SERVER
+}
+
+LPCSTR CEngineAPI::RendererLabelId() const
+{
+#ifdef STATIC_RENDERER_R5
+	return "ui_mm_lst_renderer_r5";
+#else
+	return nullptr;
+#endif
 }
 
 thread_local int SkinningMode = -1;
