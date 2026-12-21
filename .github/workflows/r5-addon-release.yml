@@ -1,0 +1,192 @@
+name: R5 add-on release
+
+# Builds the Vulkan renderer exes for a tag <upstream release>-vk (or <upstream release>-vk.<n> for a
+# rebuild against the same upstream release) and publishes them as the fork's latest release. The
+# release is an add-on for the xray-monolith release of the same date: four exes (AVX or not, Tracy
+# or not), the DLLs they load, and the R5 menu strings.
+
+on:
+  push:
+    tags: [ "*-vk", "*-vk.*" ]
+
+permissions:
+  contents: write
+
+env:
+  SOLUTION_FILE_PATH: src/engine-vs2026.sln
+  VULKAN_SDK_VERSION: 1.4.350.0
+  DXCOMPILER_SHA256: 6e990d20e53390cde413ce9a8016a8f43582e325a04cf72ecc706b4bea504f0c
+  FFX_TAG: v2.4.0
+  FFX_LOADER_SHA256: 38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9
+  FFX_UPSCALER_SHA256: 4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7
+
+jobs:
+  build:
+    name: build-${{ matrix.buildconf }}
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        buildconf: [ "VK", "VK-AVX", "ProfiledVK", "ProfiledVK-AVX" ]
+
+    steps:
+    - name: Configure Pagefile
+      uses: al-cheb/configure-pagefile-action@v1.3
+      with:
+        minimum-size: 8GB
+        maximum-size: 8GB
+        disk-root: "C:"
+
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        lfs: true
+        persist-credentials: false
+
+    - name: Cache Vulkan SDK
+      id: vksdk
+      uses: actions/cache@v4
+      with:
+        path: C:\VulkanSDK\${{ env.VULKAN_SDK_VERSION }}
+        key: vulkan-sdk-${{ env.VULKAN_SDK_VERSION }}
+
+    - name: Install Vulkan SDK
+      if: steps.vksdk.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $v = $env:VULKAN_SDK_VERSION
+        $exe = Join-Path $env:RUNNER_TEMP 'vulkansdk.exe'
+        Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe" -OutFile $exe
+        $p = Start-Process -FilePath $exe -ArgumentList '--root', "C:\VulkanSDK\$v", '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -NoNewWindow -PassThru
+        if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer exited with $($p.ExitCode)" }
+
+    - name: Check Vulkan SDK
+      shell: pwsh
+      run: |
+        $sdk = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+        if (-not (Test-Path "$sdk\Lib\vulkan-1.lib")) { throw "vulkan-1.lib is missing from $sdk" }
+        $h = (Get-FileHash "$sdk\Bin\dxcompiler.dll" -Algorithm SHA256).Hash.ToLower()
+        if ($h -ne $env:DXCOMPILER_SHA256) { throw "dxcompiler.dll has SHA-256 $h, expected $env:DXCOMPILER_SHA256" }
+        "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+
+    - name: setup-msbuild
+      uses: microsoft/setup-msbuild@v3
+      with:
+        vs-version: '[18.0, 19.0)'
+        msbuild-architecture: "x64"
+
+    - name: Build ${{ matrix.buildconf }}
+      run: msbuild /m /p:Configuration=${{ matrix.buildconf }} /p:Platform=x64 ${{ env.SOLUTION_FILE_PATH }}
+
+    - name: Upload exe
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.buildconf }}
+        path: |
+          _build/_game/bin_dbg/AnomalyVK*.exe
+          _build/_game/bin_dbg/AnomalyVK*.pdb
+          _build/_game/bin_dbg/dxcompiler.dll
+        if-no-files-found: error
+        retention-days: 3
+
+  package:
+    needs: build
+    runs-on: windows-2025-vs2026
+
+    steps:
+    - name: Checkout packaging inputs
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          compressor
+          gamedata/configs/text/eng/ui_mm_renderer_r5.xml
+          gamedata/configs/text/rus/ui_mm_renderer_r5.xml
+          src/3rd party/dxc/LICENSE.TXT
+
+    - name: Download exes
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts
+
+    - name: Assemble the add-on
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $tag = $env:GITHUB_REF_NAME
+        if ($tag -notmatch '^(\d+\.\d+\.\d+)-vk(\.\d+)?$') { throw "tag $tag is not <upstream release>-vk[.<n>]" }
+        $upstream = $Matches[1]
+        $out = 'addon'
+        New-Item -ItemType Directory -Force "$out/bin", "$out/db/mods", "$out/licenses", 'pdb' | Out-Null
+
+        $exes = @{ 'VK' = 'AnomalyVK'; 'VK-AVX' = 'AnomalyVKAVX'; 'ProfiledVK' = 'AnomalyVKProfiled'; 'ProfiledVK-AVX' = 'AnomalyVKAVXProfiled' }
+        foreach ($cfg in $exes.Keys) {
+          Copy-Item "artifacts/$cfg/$($exes[$cfg]).exe" "$out/bin/"
+          Copy-Item "artifacts/$cfg/$($exes[$cfg]).pdb" pdb/
+        }
+        Copy-Item artifacts/VK-AVX/dxcompiler.dll "$out/bin/"
+
+        $ffx = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/$env:FFX_TAG/Kits/FidelityFX"
+        $dlls = @{ 'amd_fidelityfx_loader_vk.dll' = $env:FFX_LOADER_SHA256; 'amd_fidelityfx_upscaler_vk.dll' = $env:FFX_UPSCALER_SHA256 }
+        foreach ($name in $dlls.Keys) {
+          Invoke-WebRequest "$ffx/signedbin/$name" -OutFile "$out/bin/$name"
+          $h = (Get-FileHash "$out/bin/$name" -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $dlls[$name]) { throw "$name has SHA-256 $h, expected $($dlls[$name])" }
+        }
+        Invoke-WebRequest "$ffx/docs/license.md" -OutFile "$out/licenses/FidelityFX-SDK.md"
+        Copy-Item 'src/3rd party/dxc/LICENSE.TXT' "$out/licenses/DirectXShaderCompiler.txt"
+
+        foreach ($lang in 'eng', 'rus') {
+          New-Item -ItemType Directory -Force "compressor/gamedata/configs/text/$lang" | Out-Null
+          Copy-Item "gamedata/configs/text/$lang/ui_mm_renderer_r5.xml" "compressor/gamedata/configs/text/$lang/"
+        }
+        Push-Location compressor
+        Start-Process -FilePath './! compress_gamedata.cmd' -Wait
+        Pop-Location
+        Move-Item compressor/gamedata.db0 "$out/db/mods/00_modded_exes_r5_gamedata.db0"
+
+        $sha = $env:GITHUB_SHA
+        $readme = @"
+        Vulkan renderer (R5) for xray-monolith: testing build $tag
+
+        Install
+        1. Install the xray-monolith release $upstream first
+           (https://github.com/themrdemonized/xray-monolith/releases/tag/$upstream).
+        2. Extract this zip into the Anomaly folder so its bin and db folders merge with the
+           existing ones. It adds files and replaces none.
+        3. Start bin\AnomalyVKAVX.exe, or bin\AnomalyVK.exe on a CPU without AVX, the same way
+           you start the DX11 exe (directly or through Mod Organizer).
+
+        AnomalyVKAVXProfiled.exe and AnomalyVKProfiled.exe are the same builds with the Tracy
+        profiler client compiled in. It stays idle until a Tracy 0.15.1 viewer on the same PC
+        connects. Use them only when asked for a profile capture.
+
+        The renderer compiles shaders the first time it needs them and keeps them in
+        appdata\shaders_cache\vk, so the first minutes after installing stutter.
+
+        When reporting a problem, attach appdata\logs\xray_<your user name>.log from that run.
+
+        Built by GitHub Actions from commit $sha.
+        "@
+        $readme -replace '(?m)^        ', '' | Set-Content -Encoding utf8 "$out/README-R5.txt"
+
+        Compress-Archive -Path "$out/*" -DestinationPath "STALKER-Anomaly-modded-exes-R5-addon_$tag.zip"
+        Compress-Archive -Path 'pdb/*' -DestinationPath "STALKER-Anomaly-modded-exes-R5-addon_${tag}_pdb.zip"
+
+        @"
+        Vulkan renderer (R5) add-on for the xray-monolith release [$upstream](https://github.com/themrdemonized/xray-monolith/releases/tag/$upstream).
+        Install that release first, then extract this zip into the Anomaly folder; it adds files and replaces none.
+        Start ``bin\AnomalyVKAVX.exe`` (or ``bin\AnomalyVK.exe`` without AVX). README-R5.txt in the zip has the details.
+
+        Built from $sha.
+        "@ -replace '(?m)^        ', '' | Set-Content -Encoding utf8 release-notes.md
+
+    - name: Publish release
+      uses: softprops/action-gh-release@v2
+      with:
+        prerelease: false
+        make_latest: true
+        body_path: release-notes.md
+        files: |
+          STALKER-Anomaly-modded-exes-R5-addon_*.zip
