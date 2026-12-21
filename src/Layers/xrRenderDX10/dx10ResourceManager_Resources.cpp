@@ -736,7 +736,7 @@ CTexture* CResourceManager::_RegisterTexture(LPCSTR _Name)
 			const DWORD this_thread_id = GetCurrentThreadId();
 			textures_load_tasks.run([T, this_thread_id]()
 			{
-				if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
+				if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread"); }
 				// Frees the texture when every other holder let go during the load
 				ref_texture pin(T, false);
 				pin->Load();

@@ -376,7 +376,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
         }
 
         u32 instanceCount = 0;
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
         u32 submittedInstances = 0;
         u32 batchCount = 0;
 #endif
@@ -446,7 +446,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
                             PROF_EVENT("Grass draw submission", PROF_CAT(Rendering));
                             RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0, Object.number_indices / 3, instanceCount, 0);
                         }
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
                         submittedInstances += instanceCount;
                         ++batchCount;
 #endif
@@ -468,7 +468,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
                 PROF_EVENT("Grass draw submission", PROF_CAT(Rendering));
                 RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0, Object.number_indices / 3, instanceCount, 0);
             }
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
             submittedInstances += instanceCount;
             ++batchCount;
 #endif
