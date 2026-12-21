@@ -538,7 +538,7 @@ CTexture* CResourceManager::_RegisterTexture(LPCSTR _Name)
                                     {
                                         if (this_thread_id != GetCurrentThreadId())
                                         {
-                                            PROF_THREAD("X-Ray PPL Thread")
+                                            PROF_THREAD("X-Ray PPL Thread");
                                         }
                                         // Frees the texture when every other holder let go during the load
                                         ref_texture pin(T, false);

@@ -358,326 +358,6 @@ namespace gpu_timeline
             reach = _max(reach, end);
         }
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
-        // While a profiler capture runs, each resolved frame's scopes go to an Optick storage called GPU
-        // GPU ticks map to the CPU clock by a line fitted to stamps taken on an idle GPU at capture start and stop
-        enum prof_phase
-        {
-            prof_off,
-            prof_starting,
-            prof_on
-        };
-
-        struct prof_scope
-        {
-            const Optick::EventDescription* desc;
-            u32 parent;
-            UINT64 begin;
-            UINT64 end;
-        };
-
-        struct prof_frame
-        {
-            u32 first;
-            u32 count;
-            bool bracketed;
-            bool presented;
-            bool followed;
-            UINT64 begin;
-            UINT64 end;
-            UINT64 present;
-            UINT64 next;
-        };
-
-        // One stamp and the CPU clock before its submit and after its readback
-        struct clock_sample
-        {
-            UINT64 gpu;
-            u64 before;
-            u64 after;
-        };
-
-        const u32 clock_burst = 64;
-
-        // GPU row category by scope name prefix, the first match wins and unlisted scopes keep none
-        const struct
-        {
-            LPCSTR prefix;
-            Optick::Category::Type cat;
-        } prof_categories[] = {
-            {"CRender_Render", PROF_CAT(Rendering)},
-            {"ACCUM_VOLUMETRIC", PROF_CAT(GPU_VFX)},
-            {"SPOT_LIGHTS_ACCUM_VOLUMETRIC", PROF_CAT(GPU_VFX)},
-            {"accum_direct_volumetric", PROF_CAT(GPU_VFX)},
-            {"phase_combine_volumetric", PROF_CAT(GPU_VFX)},
-            {"phase_ssfx_volumetric", PROF_CAT(GPU_VFX)},
-            {"DEFER_RAIN", PROF_CAT(GPU_VFX)},
-            {"render_rain", PROF_CAT(GPU_VFX)},
-            {"phase_ssfx_rain", PROF_CAT(GPU_VFX)},
-            {"render_fluid", PROF_CAT(GPU_VFX)},
-            {"simulate_fluid", PROF_CAT(GPU_VFX)},
-            {"Fluid_", PROF_CAT(GPU_VFX)},
-            {"Advect", PROF_CAT(GPU_VFX)},
-            {"Apply", PROF_CAT(GPU_VFX)},
-            {"AttachFluidData", PROF_CAT(GPU_VFX)},
-            {"Compute", PROF_CAT(GPU_VFX)},
-            {"DetachAndSwapFluidData", PROF_CAT(GPU_VFX)},
-            {"ProcessObstacles", PROF_CAT(GPU_VFX)},
-            {"ProjectVelocity", PROF_CAT(GPU_VFX)},
-            {"RenderDynamicObstacle", PROF_CAT(GPU_VFX)},
-            {"RenderObstacle", PROF_CAT(GPU_VFX)},
-            {"render_distort", PROF_CAT(GPU_VFX)},
-            {"render_flares", PROF_CAT(GPU_VFX)},
-            {"SE_SUN_SMAP", PROF_CAT(GPU_Shadows)},
-            {"SE_SUN_NEAR_MINMAX", PROF_CAT(GPU_Shadows)},
-            {"SE_SUN_FAR_MINMAX", PROF_CAT(GPU_Shadows)},
-            {"SHADOWED_LIGHTS_RENDER", PROF_CAT(GPU_Shadows)},
-            {"GENERATE_SHMAPS", PROF_CAT(GPU_Shadows)},
-            {"RENDER_SHADOWS", PROF_CAT(GPU_Shadows)},
-            {"render_water", PROF_CAT(GPU_Water)},
-            {"phase_ssfx_water", PROF_CAT(GPU_Water)},
-            {"DEFER_SUN", PROF_CAT(GPU_Lighting)},
-            {"SE_SUN", PROF_CAT(GPU_Lighting)},
-            {"render_sun", PROF_CAT(GPU_Lighting)},
-            {"Perform_lighting", PROF_CAT(GPU_Lighting)},
-            {"accum_", PROF_CAT(GPU_Lighting)},
-            {"ACCUM_", PROF_CAT(GPU_Lighting)},
-            {"POINT_LIGHTS", PROF_CAT(GPU_Lighting)},
-            {"SPOT_LIGHTS", PROF_CAT(GPU_Lighting)},
-            {"SHADOWED_LIGHTS", PROF_CAT(GPU_Lighting)},
-            {"UNSHADOWED_LIGHTS", PROF_CAT(GPU_Lighting)},
-            {"DEFER_LIGHT_NO_OCCQ", PROF_CAT(GPU_Lighting)},
-            {"DEFER_LIGHT_OCCQ", PROF_CAT(GPU_Lighting)},
-            {"DEFER_TEST_LIGHT_VIS", PROF_CAT(GPU_Lighting)},
-            {"DEFER_SELF_ILLUM", PROF_CAT(GPU_Lighting)},
-            {"PHASE_VIS_UPDATE", PROF_CAT(GPU_Lighting)},
-            {"PHASE_CALC_POOLS", PROF_CAT(GPU_Lighting)},
-            {"phase_ssfx_sss", PROF_CAT(GPU_Lighting)},
-            {"phase_ssao", PROF_CAT(GPU_Lighting)},
-            {"phase_hdao", PROF_CAT(GPU_Lighting)},
-            {"phase_ssfx_il", PROF_CAT(GPU_Lighting)},
-            {"ui_", PROF_CAT(GPU_UI)},
-            {"console", PROF_CAT(GPU_UI)},
-            {"stats", PROF_CAT(GPU_UI)},
-            {"imgui", PROF_CAT(GPU_UI)},
-            {"render_menu", PROF_CAT(GPU_UI)},
-            {"debug_text", PROF_CAT(GPU_UI)},
-            {"load_screen", PROF_CAT(GPU_UI)},
-            {"script_debug", PROF_CAT(GPU_UI)},
-            {"DEFER_Z_FILL", PROF_CAT(GPU_Scene)},
-            {"DEFER_TERRAIN_PREPASS", PROF_CAT(GPU_Scene)},
-            {"render_main", PROF_CAT(GPU_Scene)},
-            {"DEFER_PART", PROF_CAT(GPU_Scene)},
-            {"DEFER_WALLMARKS", PROF_CAT(GPU_Scene)},
-            {"DEFER_SKY_MVECTORS", PROF_CAT(GPU_Scene)},
-            {"DEFER_FLUSH_OCCLUSION", PROF_CAT(GPU_Scene)},
-            {"MARK_MSAA_EDGES", PROF_CAT(GPU_Scene)},
-            {"phase_scene_prepare", PROF_CAT(GPU_Scene)},
-            {"r_dsgraph_render", PROF_CAT(GPU_Scene)},
-            {"Forward_rendering", PROF_CAT(GPU_Scene)},
-            {"render_last", PROF_CAT(GPU_Scene)},
-            {"DEFER_LIGHT_COMBINE", PROF_CAT(GPU_PostFX)},
-            {"DEFER_EMISSIVE_BLOOM", PROF_CAT(GPU_PostFX)},
-            {"DEFER_SCOPE_ZB_COPY", PROF_CAT(GPU_PostFX)},
-            {"combine_", PROF_CAT(GPU_PostFX)},
-            {"phase_", PROF_CAT(GPU_PostFX)},
-            {"SMAA", PROF_CAT(GPU_PostFX)},
-            {"resolve_msaa", PROF_CAT(GPU_PostFX)},
-            {"copy_", PROF_CAT(GPU_PostFX)},
-            {"render_to_target", PROF_CAT(GPU_PostFX)},
-            {"reshade", PROF_CAT(GPU_PostFX)},
-            {"screenshot", PROF_CAT(GPU_PostFX)},
-            {"async_screenshot", PROF_CAT(GPU_PostFX)},
-        };
-
-        const Optick::EventDescription* prof_describe(const char* name, Optick::Category::Type cat)
-        {
-            return Optick::EventDescription::CreateShared(name, nullptr, 0, Optick::Category::GetColor(cat), Optick::Category::GetMask(cat));
-        }
-
-        Optick::Category::Type prof_category(const xr_string& name)
-        {
-            for (const auto& c : prof_categories)
-                if (!strncmp(name.c_str(), c.prefix, xr_strlen(c.prefix)))
-                    return c.cat;
-            return PROF_CAT(None);
-        }
-
-        xr_atomic_s32 prof_now = prof_off;
-        xrCriticalSection prof_lock;
-        bool prof_forced = false;
-        u32 prof_first = 0;
-        UINT64 prof_gpu_freq = 0;
-        xr_vector<prof_scope> prof_scopes;
-        xr_vector<prof_frame> prof_frames;
-        xr_vector<clock_sample> prof_clock;
-        xr_vector<const Optick::EventDescription*> prof_names;
-        ID3D11Query* prof_idle = nullptr;
-        ID3D11Query* prof_stamp = nullptr;
-        ID3D11Query* prof_disjoint = nullptr;
-
-        bool wait_query(ID3D11Query* q, void* data, UINT size)
-        {
-            HRESULT hr;
-            while ((hr = HW.get_context(CHW::IMM_CTX_ID)->GetData(q, data, size, 0)) == S_FALSE)
-                ;
-            return hr == S_OK;
-        }
-
-        // Each stamp waits for an idle GPU, so it runs as soon as its flush reaches the GPU
-        void prof_burst()
-        {
-            const D3D11_QUERY_DESC desc[] = {{D3D11_QUERY_EVENT, 0}, {D3D11_QUERY_TIMESTAMP, 0}, {D3D11_QUERY_TIMESTAMP_DISJOINT, 0}};
-            ID3D11Query** queries[] = {&prof_idle, &prof_stamp, &prof_disjoint};
-            for (u32 i = 0; i < 3; ++i)
-                if (!*queries[i] && FAILED(HW.pDevice->CreateQuery(&desc[i], queries[i])))
-                    return;
-
-            const u32 base = prof_clock.size();
-            bool ok = true;
-            HW.get_context(CHW::IMM_CTX_ID)->Begin(prof_disjoint);
-            for (u32 i = 0; ok && i < clock_burst; ++i)
-            {
-                BOOL done = FALSE;
-                HW.get_context(CHW::IMM_CTX_ID)->End(prof_idle);
-                ok = wait_query(prof_idle, &done, sizeof(done));
-                clock_sample c;
-                c.before = CPU::QPC();
-                HW.get_context(CHW::IMM_CTX_ID)->End(prof_stamp);
-                HW.get_context(CHW::IMM_CTX_ID)->Flush();
-                ok = ok && wait_query(prof_stamp, &c.gpu, sizeof(c.gpu));
-                c.after = CPU::QPC();
-                prof_clock.push_back(c);
-            }
-            HW.get_context(CHW::IMM_CTX_ID)->End(prof_disjoint);
-            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
-            if (!wait_query(prof_disjoint, &dj, sizeof(dj)) || dj.Disjoint || !dj.Frequency || !ok)
-            {
-                prof_clock.resize(base);
-                return;
-            }
-            prof_gpu_freq = dj.Frequency;
-        }
-
-        void prof_record(const frame_slot& s, const UINT64* stamps, const UINT64* bracket, const xr_vector<event>& ev)
-        {
-            xrCriticalSectionGuard guard(prof_lock);
-            const u32 first = prof_scopes.size();
-            for (u32 i = 0; i < ev.size(); ++i)
-            {
-                const u32 id = ev[i].name;
-                if (prof_names.size() <= id)
-                    prof_names.resize(id + 1, nullptr);
-                if (!prof_names[id])
-                    prof_names[id] = prof_describe(names[id].c_str(), prof_category(names[id]));
-                prof_scopes.push_back({prof_names[id], ev[i].parent, stamps[2 * i], stamps[2 * i + 1]});
-            }
-            const bool presented = s.started && s.ended && s.presented;
-            prof_frames.push_back({first, u32(ev.size()), s.started && s.ended, presented, presented && s.followed, bracket[0], bracket[1], bracket[2], bracket[3]});
-        }
-
-        // Least squares over the window midpoints, with the nominal rate when only one burst landed
-        // Each sample weighs 1 over its half window squared, so a slow readback barely moves the line
-        void prof_emit()
-        {
-            const u32 n = prof_clock.size();
-            if (n < 2 || !prof_gpu_freq)
-            {
-                Msg("! [gpu_timeline] profiler capture has no GPU clock map, its GPU row stays empty");
-                return;
-            }
-            const double g0 = double(prof_clock[0].gpu);
-            const double c0 = double(prof_clock[0].before);
-            const double nominal = double(CPU::qpc_freq) / double(prof_gpu_freq);
-            auto x = [g0](const clock_sample& c)
-            {
-                return double(c.gpu) - g0;
-            };
-            auto y = [c0](const clock_sample& c)
-            {
-                return 0.5 * (double(c.before) + double(c.after)) - c0;
-            };
-            auto weight = [](const clock_sample& c)
-            {
-                const double half = _max(0.5, 0.5 * double(c.after - c.before));
-                return 1.0 / (half * half);
-            };
-            double sw = 0.0, mx = 0.0, my = 0.0;
-            for (const clock_sample& c : prof_clock)
-            {
-                const double w = weight(c);
-                sw += w;
-                mx += w * x(c);
-                my += w * y(c);
-            }
-            mx /= sw;
-            my /= sw;
-            double k = nominal;
-            if (n > clock_burst)
-            {
-                double sxx = 0.0, sxy = 0.0;
-                for (const clock_sample& c : prof_clock)
-                {
-                    const double w = weight(c);
-                    sxx += w * (x(c) - mx) * (x(c) - mx);
-                    sxy += w * (x(c) - mx) * (y(c) - my);
-                }
-                if (sxx > 0.0)
-                    k = sxy / sxx;
-            }
-            const double a = my - k * mx;
-            auto to_cpu = [&](UINT64 g)
-            {
-                return int64_t(c0 + a + k * (double(g) - g0) + 0.5);
-            };
-
-            static Optick::EventStorage* storage = Optick::RegisterStorage("GPU", uint64_t(-1), Optick::ThreadMask::GPU);
-            static const Optick::EventDescription* present_desc = prof_describe("frame present", PROF_CAT(Wait));
-            static const Optick::EventDescription* between_desc = prof_describe("between frames", PROF_CAT(Wait));
-            xr_vector<s64> begin, end, last;
-            for (const prof_frame& f : prof_frames)
-            {
-                if (f.bracketed)
-                {
-                    Optick::BeginFrame(Optick::FrameType::GPU, to_cpu(f.begin), thread);
-                    Optick::EndFrame(Optick::FrameType::GPU, to_cpu(f.end), thread);
-                }
-                // The viewer nests by time alone, so siblings start after the one before and children stay inside their parent
-                begin.resize(f.count);
-                end.resize(f.count);
-                // std::min and std::max stay exact at the s64 limits used as bounds here
-                last.assign(f.count + 1, std::numeric_limits<s64>::min());
-                for (u32 i = 0; i < f.count; ++i)
-                {
-                    const prof_scope& p = prof_scopes[f.first + i];
-                    const u32 up = p.parent == no_scope ? f.count : p.parent;
-                    s64 lo = last[up], hi = std::numeric_limits<s64>::max();
-                    if (p.parent != no_scope)
-                    {
-                        lo = std::max(lo, begin[p.parent]);
-                        hi = end[p.parent];
-                    }
-                    begin[i] = std::min(std::max(to_cpu(p.begin), lo), hi);
-                    end[i] = std::min(std::max(to_cpu(p.end), begin[i]), hi);
-                    // Equal intervals sort in either order, so a child matching its parent ends a tick early
-                    if (p.parent != no_scope && begin[i] == begin[p.parent] && end[i] == hi && end[i] > begin[i])
-                        --end[i];
-                    last[up] = end[i];
-                    Optick::Event::Add(storage, p.desc, begin[i], end[i]);
-                }
-                // Present and the wait for the next frame follow the frame end as top level rows
-                if (f.presented)
-                {
-                    const s64 frame_end = std::max(to_cpu(f.end), last[f.count]);
-                    const s64 present_end = std::max(to_cpu(f.present), frame_end);
-                    Optick::Event::Add(storage, present_desc, frame_end, present_end);
-                    if (f.followed)
-                        Optick::Event::Add(storage, between_desc, present_end, std::max(to_cpu(f.next), present_end));
-                }
-            }
-        }
-#endif
-
         void publish(const frame_slot& s, const UINT64* stamps, const UINT64* bracket, const D3D11_QUERY_DATA_PIPELINE_STATISTICS* pipes, double freq)
         {
             if (names.empty())
@@ -722,10 +402,6 @@ namespace gpu_timeline
             // Self time is a scope's duration minus the union of its children
             // On the CPU children run one after another on this thread, so their sum is subtracted
             xr_vector<event>& ev = latest.events;
-#if XRCORE_PROFILER == PROFILER_OPTICK
-            if (prof_now == prof_on && s.frame >= prof_first)
-                prof_record(s, stamps, bracket, ev);
-#endif
             cover.assign(n, 0.0);
             cover_end.assign(n, 0.0);
             top.clear();
@@ -876,62 +552,6 @@ namespace gpu_timeline
                     publish(s, poll_stamps.data(), bracket, poll_pipes.data(), 1000.0 / double(dj.Frequency));
             }
         }
-
-#if XRCORE_PROFILER == PROFILER_OPTICK
-        void prof_reset()
-        {
-            prof_now = prof_off;
-            prof_scopes.clear();
-            prof_frames.clear();
-            prof_clock.clear();
-            if (prof_forced)
-                ps_r__gpu_timeline = 0;
-            prof_forced = false;
-        }
-
-        // On the render thread between frames the open frame closes and the burst drains the GPU, so every captured frame resolves
-        void prof_stop()
-        {
-            if (prof_now == prof_on && thread == GetCurrentThreadId() && stack.empty())
-            {
-                if (cur)
-                {
-                    HW.get_context(CHW::IMM_CTX_ID)->End(cur->disjoint);
-                    cur->pending = cur->ended;
-                    cur = nullptr;
-                }
-                prof_burst();
-                poll();
-            }
-            xrCriticalSectionGuard guard(prof_lock);
-            if (prof_now == prof_on)
-                prof_emit();
-            prof_reset();
-        }
-
-        // Optick calls this before it changes state, so the GPU row is filled while the capture is still on
-        bool prof_state_changed(Optick::State::Type state)
-        {
-            if (state == Optick::State::START_CAPTURE)
-            {
-                xrCriticalSectionGuard guard(prof_lock);
-                prof_reset();
-                prof_forced = !ps_r__gpu_timeline;
-                ps_r__gpu_timeline = 1;
-                prof_now = prof_starting;
-            }
-            else if (state == Optick::State::STOP_CAPTURE)
-                prof_stop();
-            else if (state == Optick::State::CANCEL_CAPTURE)
-            {
-                xrCriticalSectionGuard guard(prof_lock);
-                prof_reset();
-            }
-            return true;
-        }
-
-        const bool prof_hooked = Optick::SetStateChangedCallback(prof_state_changed);
-#endif
 
         float display_hz = 60.f;
         float eco_hz = 60.f;
@@ -1228,15 +848,6 @@ namespace gpu_timeline
                 // Frames left open while recording was off are stale, their slots are reused unread
                 cur->pending = cur->frame + 1 == Device.dwFrame;
             }
-#if XRCORE_PROFILER == PROFILER_OPTICK
-            // The start burst runs between frames, with no disjoint query open
-            if (prof_now == prof_starting)
-            {
-                prof_burst();
-                prof_first = Device.dwFrame;
-                prof_now = prof_on;
-            }
-#endif
             poll();
             if (log_requested.exchange(false))
                 write_log();
@@ -2052,15 +1663,6 @@ namespace gpu_timeline
             Device.frame_record_on = false;
             record_valid = false;
             Device.seqFrame.Remove(&drawer);
-#if XRCORE_PROFILER == PROFILER_OPTICK
-            // Running captures keep recording and turn it off when they end
-            if (recording_by_window && prof_now != prof_off)
-            {
-                xrCriticalSectionGuard guard(prof_lock);
-                prof_forced = true;
-                recording_by_window = false;
-            }
-#endif
             if (recording_by_window)
                 ps_r__gpu_timeline = 0;
             if (Device.imgui_shown())
@@ -2286,14 +1888,6 @@ namespace gpu_timeline
         {
             // Closing the window turns recording off again when opening it turned it on
             recording_by_window = !ps_r__gpu_timeline;
-#if XRCORE_PROFILER == PROFILER_OPTICK
-            // The window takes over recording a running capture turned on
-            {
-                xrCriticalSectionGuard guard(prof_lock);
-                recording_by_window = recording_by_window || prof_forced;
-                prof_forced = false;
-            }
-#endif
             ps_r__gpu_timeline = 1;
             window_open = true;
             tasks_stamped = 0;
@@ -2343,11 +1937,6 @@ namespace gpu_timeline
             s.followed = false;
             s.pending = false;
         }
-#if XRCORE_PROFILER == PROFILER_OPTICK
-        _RELEASE(prof_idle);
-        _RELEASE(prof_stamp);
-        _RELEASE(prof_disjoint);
-#endif
         _RELEASE(vram_adapter);
         vram_read = false;
         cur = nullptr;

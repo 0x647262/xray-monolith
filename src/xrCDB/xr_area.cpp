@@ -124,7 +124,7 @@ void CObjectSpace::Load(IReader* F, CDB::build_callback build_callback)
                                 {
                                     if (this_thread_id != GetCurrentThreadId())
                                     {
-                                        PROF_THREAD("X-Ray PPL Thread")
+                                        PROF_THREAD("X-Ray PPL Thread");
                                     }
                                     PROF_EVENT("Async cform tree build", PROF_CAT(Scene));
                                     Static.build_tree();

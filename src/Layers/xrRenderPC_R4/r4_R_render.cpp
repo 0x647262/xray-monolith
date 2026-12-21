@@ -11,6 +11,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderDX10/dx10GpuTimeline.h"
 #include "r4_scene.h"
+#include "../xrRenderDX10/dx10GpuProfiler.h"
 
 namespace
 {
@@ -562,18 +563,12 @@ void CRender::Render()
         Target->phase_combine();
     }
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
     // Device Begin resets these counters each frame, independently of rs_stats.
-    PROF_TAG("lights visible", stats.l_visible);
-    PROF_TAG("lights shadowed", stats.ls_shadowed_rendered);
-    PROF_TAG("occlusion queries", stats.o_queries);
-    PROF_TAG("occlusion culled", stats.o_culled);
-    PROF_TAG("local light queries issued", stats.light_queries_issued);
-    PROF_TAG("local light queries polled", stats.light_queries_polled);
-    PROF_TAG("local light queries visible", stats.light_queries_visible);
-    PROF_TAG("local light queries culled", stats.light_queries_culled);
-    PROF_TAG("local light queries not ready", stats.light_queries_not_ready);
-    PROF_TAG("local light queries failed", stats.light_queries_failed);
+    PROF_PLOT("lights visible", stats.l_visible);
+    PROF_PLOT("lights shadowed", stats.ls_shadowed_rendered);
+    PROF_PLOT("occlusion queries", stats.o_queries);
+    PROF_PLOT("occlusion culled", stats.o_culled);
 #endif
 }
 #include "../xrRender/CHudInitializer.h"
@@ -717,13 +712,51 @@ void CRender::RenderToTarget(RRT target)
     pBuffer->Release();
 }
 
+//	RENDER_SCOPE: a marker region for the capture tools plus, while the
+//	gpu_timeline window records, a GPU timestamp scope. Begin hands back the
+//	nesting depth it opened at and End closes the scope at the top of the stack,
+//	so a scope neither feature took returns no_scope and End does nothing for it.
+namespace
+{
+    constexpr u32 k_scope_max_depth = 16;
+    struct ScopeRecord
+    {
+        u32 gpu;    // gpu_timeline scope, no_scope when not timed
+        u32 prof;   // dx10GpuProfiler scope, no_scope when not profiled
+        bool event; // dx10_event_begin succeeded, so dx10_event_end is owed
+    };
+    ScopeRecord s_scopes[k_scope_max_depth];
+    u32 s_scope_depth = 0;
+} // namespace
+
 u32 CRender::ScopeBegin(LPCWSTR name)
 {
-    return ps_r__gpu_timeline ? gpu_timeline::scope_begin(name) : gpu_timeline::no_scope;
+    if (s_scope_depth >= k_scope_max_depth)
+        return gpu_timeline::no_scope;
+
+    const u32 gpu = ps_r__gpu_timeline ? gpu_timeline::scope_begin(name) : gpu_timeline::no_scope;
+    const bool event = dx10_event_begin(name);
+    const u32 prof = dx10GpuProfiler::BeginScope(name);
+    if (!event && gpu == gpu_timeline::no_scope && prof == dx10GpuProfiler::no_scope)
+        return gpu_timeline::no_scope;
+
+    s_scopes[s_scope_depth] = {gpu, prof, event};
+    return s_scope_depth++;
 }
 
 void CRender::ScopeEnd(u32 scope)
 {
-    if (scope != gpu_timeline::no_scope)
-        gpu_timeline::scope_end(scope);
+    if (scope == gpu_timeline::no_scope)
+        return;
+    //	Scopes are RAII-nested, so the one closing is the top. Anything else is a
+    //	caller that leaked a scope: leave the stack as it is rather than end a
+    //	scope that belongs to an outer one.
+    if (s_scope_depth == 0 || scope != s_scope_depth - 1)
+        return;
+    const ScopeRecord rec = s_scopes[--s_scope_depth];
+    dx10GpuProfiler::EndScope(rec.prof);
+    if (rec.event)
+        dx10_event_end();
+    if (rec.gpu != gpu_timeline::no_scope)
+        gpu_timeline::scope_end(rec.gpu);
 }

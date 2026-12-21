@@ -100,7 +100,7 @@ bool IGame_Level::Load(u32 dwNum)
     if (bReady)
         return TRUE;
     extern xr_task_group prefetch_task;
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
     {
         PROF_EVENT("IGame_Level::Load prefetch wait", PROF_CAT(Wait));
         prefetch_task.wait();

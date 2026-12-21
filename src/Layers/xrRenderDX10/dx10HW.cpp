@@ -18,6 +18,9 @@
 #include "../xrRender/xrRender_console.h"
 #include "StateManager/dx10SamplerStateCache.h"
 #include "StateManager/dx10StateCache.h"
+#ifdef USE_DX11
+#include "dx10GpuProfiler.h"
+#endif
 
 #ifndef _EDITOR
 void fill_vid_mode_list(CHW* _hw);
@@ -732,6 +735,10 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
         fill_vid_mode_list(this);
     }
 
+#ifdef USE_DX11
+    dx10GpuProfiler::Init(pDevice, pContext);
+#endif
+
     // #ifndef _EDITOR
     //    updateWindowProps(hwnd); // Reset() does this as well
     //    fill_vid_mode_list(this);
@@ -787,6 +794,7 @@ void CHW::DestroyDevice()
     _RELEASE(m_pSwapChain);
 
 #ifdef USE_DX11
+    dx10GpuProfiler::Destroy();
     for (u32 id = 0; id < D3DContextCount; ++id)
     {
         _SHOW_REF("refCount:pContext", d3d_contexts_pool[id]);

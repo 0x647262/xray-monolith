@@ -584,8 +584,8 @@ struct render_scope
     }
 };
 
-#define RENDER_SCOPE(Name)                  \
-    PROF_EVENT(#Name, PROF_CAT(Rendering)); \
+#define RENDER_SCOPE(Name)                      \
+    PROF_EVENT_AUX(#Name, PROF_CAT(Rendering)); \
     render_scope renderScope##Name(L#Name)
 
 #endif
