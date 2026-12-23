@@ -159,6 +159,8 @@ namespace xrProfiler
 #	define PROF_TAG(Name, Value) ZoneTextF("%s: %lld", Name, static_cast<long long>(Value))
 #	define PROF_THREAD(Name) ::xrProfiler::RegisterThread(Name)
 #	define PROF_FRAME(Name) FrameMark
+// A second frame set: each call ends one frame of the set and starts the next. Name must be a string literal
+#	define PROF_FRAME_NAMED(Name) FrameMarkNamed(Name)
 #	define PROF_PLOT(Name, Value) TracyPlot(Name, static_cast<int64_t>(Value))
 #	define PROF_PLOT_F(Name, Value) TracyPlot(Name, static_cast<double>(Value))
 #	define PROF_PLOT_MEM(Name, Value) TracyPlot(Name, static_cast<int64_t>(Value))
@@ -166,6 +168,9 @@ namespace xrProfiler
 // Text and Color are evaluated only while a viewer is connected, and a null text is dropped
 #	define PROF_MSG(Text) do { if (::xrProfiler::IsConnected()) { const char* xr_prof_text = (Text); if (xr_prof_text) TracyMessage(xr_prof_text, ::xrProfiler::MessageLength(xr_prof_text)); } } while (0)
 #	define PROF_MSG_C(Text, Color) do { if (::xrProfiler::IsConnected()) { const char* xr_prof_text = (Text); if (xr_prof_text) TracyMessageC(xr_prof_text, ::xrProfiler::MessageLength(xr_prof_text), Color); } } while (0)
+// Text for the viewer's info window. Tracy keeps it for the life of the process and replays it on every connection, so
+// send facts that hold for the whole run, never anything per frame
+#	define PROF_APP_INFO(Text) do { const char* xr_prof_text = (Text); if (xr_prof_text) TracyAppInfo(xr_prof_text, ::xrProfiler::MessageLength(xr_prof_text)); } while (0)
 #	define START_PROFILE(...) { PROF_EVENT(__VA_ARGS__)
 #	define STOP_PROFILE		}
 #else
@@ -180,12 +185,14 @@ namespace xrProfiler
 #	define PROF_TAG(Name, Value)
 #	define PROF_THREAD(Name)
 #	define PROF_FRAME(Name)
+#	define PROF_FRAME_NAMED(Name)
 #	define PROF_PLOT(Name, Value)
 #	define PROF_PLOT_F(Name, Value)
 #	define PROF_PLOT_MEM(Name, Value)
 #	define PROF_PLOT_CONFIG(Name, Format, Step, Fill, Color)
 #	define PROF_MSG(Text)
 #	define PROF_MSG_C(Text, Color)
+#	define PROF_APP_INFO(Text)
 #	define START_PROFILE(...) {
 #	define STOP_PROFILE		}
 #endif
