@@ -1649,6 +1649,38 @@ void VK_RenderTargets::TransitionForCompute(VkCommandBuffer cmd, VkImage image, 
 		r5_record_barriers(cmd, &b, 1);
 }
 
+void VK_RenderTargets::LendInGeneral(VkCommandBuffer cmd, VkImageView view, BOOL lend)
+{
+	VkImageMemoryBarrier2 b;
+	{
+		xrCriticalSectionGuard guard(m_guard);
+		auto it = m_records.find(view);
+		if (it == m_records.end())
+			return;
+		const Record& rec = it->second;
+		if (VK_IMAGE_LAYOUT_UNDEFINED == rec.layout || VK_IMAGE_LAYOUT_GENERAL == rec.layout)
+			return;
+
+		//	What the borrower does with the image is unknown, so its side of both barriers covers everything.
+		constexpr VkPipelineStageFlags2 any_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		constexpr VkAccessFlags2 any_access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+		const VkImageSubresourceRange range =
+			vk_barrier::Range(vk_format_aspect(rec.format), 0, rec.mips, 0, rec.layers);
+		if (lend)
+		{
+			VkPipelineStageFlags2 stage;
+			VkAccessFlags2 access;
+			r5_src_scope(rec.layout, rec.read_stages, stage, access);
+			b = vk_barrier::Image(rec.image, range, rec.layout, VK_IMAGE_LAYOUT_GENERAL, stage, access, any_stage,
+			                      any_access);
+		}
+		else
+			b = vk_barrier::Image(rec.image, range, VK_IMAGE_LAYOUT_GENERAL, rec.layout, any_stage, any_access,
+			                      any_stage, any_access);
+	}
+	r5_record_barriers(cmd, &b, 1);
+}
+
 u32 VK_RenderTargets::AppendTransitionForCompute(VkImage image, BOOL writing, VkImageMemoryBarrier2* out)
 {
 	xrCriticalSectionGuard guard(m_guard);

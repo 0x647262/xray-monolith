@@ -2,6 +2,8 @@
 
 #include "stdafx.h"
 #include "r5_reshade.h"
+#include "r5.h"
+#include "r5_rendertarget.h"
 #include "r5_rt_ops.h"
 #include "../xrRenderVK/vkDraw.h" // vk_draw_state_invalidate
 #include "../xrRenderVK/vkReShade.h"
@@ -9,6 +11,14 @@
 
 namespace
 {
+//	The scene depth, which ReShade's depth add-on picks for its effects while the render size is above about 54% of the
+//	output. Below that its default size test refuses this image; its "Multiples of resolution" setting accepts it again.
+VkImageView scene_depth()
+{
+	const CRenderTarget* const T = RImplementation.Target;
+	return T && T->rt_Depth ? (VkImageView)T->rt_Depth->pZRT : VK_NULL_HANDLE;
+}
+
 class ReShadeHost final : public ReShadeVulkanHost
 {
 public:
@@ -28,8 +38,14 @@ public:
 		FrameLoopVK.OpenPendingFrameScope();
 		if (!r5_rt_close_scope())
 			return;
-		m_pass.Execute(FrameLoopVK.current().cmd, FrameLoopVK.frame_index, FrameLoopVK.record_serial, image,
-		               FrameLoopVK.ActiveColorView());
+		//	The depth add-on cannot ask for the layout of the image. It copies the depth into a texture of its own,
+		//	moving the image to a copy source layout and back from the one ReShade's API gives a target that is both
+		//	attached and sampled, which is GENERAL.
+		const VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+		const VkImageView depth = scene_depth();
+		RenderTargetsVK.LendInGeneral(cmd, depth, TRUE);
+		m_pass.Execute(cmd, FrameLoopVK.frame_index, FrameLoopVK.record_serial, image, FrameLoopVK.ActiveColorView());
+		RenderTargetsVK.LendInGeneral(cmd, depth, FALSE);
 		vk_draw_state_invalidate();
 	}
 

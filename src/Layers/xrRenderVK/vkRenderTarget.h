@@ -341,6 +341,13 @@ public:
 	// depends on the new layout.
 	u32 AppendTransitionForCompute(VkImage image, BOOL writing, VkImageMemoryBarrier2* out);
 
+	// Lends a target to foreign code that records into the same frame and expects it in GENERAL, and takes it
+	// back: `lend` TRUE moves it from its tracked layout to GENERAL, FALSE moves it back. The record keeps the
+	// tracked layout throughout, so the two calls bracket the foreign commands and nothing in between may use the
+	// target through this registry. No-op for an unknown view and for a target without defined contents. Same
+	// legality as Transition(): no scope open.
+	void LendInGeneral(VkCommandBuffer cmd, VkImageView view, BOOL lend);
+
 	void DestroyAll();
 
 	// Frees retired targets whose last-use frame the timeline has passed. Called once per frame from where
