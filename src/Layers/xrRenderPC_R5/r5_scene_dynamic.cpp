@@ -291,7 +291,7 @@ static ShaderElement* r5_drawable_distort_element(const dxRender_Visual* V)
 
 //	Routes one particle visual (or one group item) to the scope its element fits. G-buffer class draws
 //	immediately (the caller runs inside the scene phase, so the G-buffer scope is open). Forward class is
-//	stashed for render_scene_particles. Mirrors add_Dynamic's group unwrap exactly, so the per-item
+//	stashed for render_scene_particles. Mirrors add_dynamic_particle_group's unwrap exactly, so the per-item
 //	decision matches the per-item draw.
 void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, const ISpatialShared& ref)
 {
@@ -525,6 +525,457 @@ static bool r5_ssa_discard_dynamic(dxRender_Visual* V, float distSQ)
 		(sh_d && sh_d->flags.bEmissive));
 }
 
+//	One leaf visual on its way through add_Dynamic's steps.
+struct R5DynamicLeaf
+{
+	dxRender_Visual* v;
+	const Fmatrix* xform;
+	//	Camera distance to the transformed bounding sphere centre, squared (plus EPS).
+	float distSQ;
+	//	A shadow capture (PHASE_SMAP).
+	bool smap;
+	//	i_mask[fl_cam]
+	BOOL cam;
+	//	The selected element (may be null) and the screen-space area, set by gate_dynamic_leaf.
+	ShaderElement* e = nullptr;
+	float ssa = 0.f;
+	//	Whether the visual is a particle, and the element's buckets (r5_element_route).
+	bool particle = false;
+	u32 route = 0;
+};
+
+//	A particle group owns no geometry and no shader of its own (the drawable effects hang off its item
+//	list), so it has to be unwrapped before the shader test below or it returns having drawn nothing.
+//	r__dsgraph_build.cpp walks it identically, under the same lock: the particle worker rebuilds items
+//	while the frame reads them.
+void CRender::add_dynamic_particle_group(dxRender_Visual* V, Fmatrix* xform)
+{
+	PS::CParticleGroup* pG = (PS::CParticleGroup*)V->dcast_ParticleCustom();
+	if (!pG)
+		return;
+
+	xrCriticalSectionGuard guard(&pG->onframe_lock);
+	for (PS::CParticleGroup::SItem& I : pG->items)
+	{
+		add_Dynamic(I._effect, xform);
+		for (dxRender_Visual* c : I._children_related)
+			add_Dynamic(c, xform);
+		for (dxRender_Visual* c : I._children_free)
+			add_Dynamic(c, xform);
+	}
+}
+
+//	Skeleton root: same recursive contract as MT_HIERRARHY.
+void CRender::add_dynamic_skeleton(CKinematics* pV, Fmatrix* xform, bool smap)
+{
+	//	m_lod proxy substitution, as R4: a distant skinned model swaps its full skeleton for a cheaper
+	//	static proxy visual below r_ssaLOD_A, measured against HALF the root sphere radius (R4's own
+	//	comment: "assume dynamics never consume full sphere"). Without it every skeleton would be drawn
+	//	at full skeletal detail (and bone-matrix upload cost) at every distance.
+	//	UI3D icons never substitute: R4 gates this on !get_UI3D() too.
+	const bool ui3d = get_UI3D();
+	BOOL use_lod = FALSE;
+	if (pV->m_lod && !ui3d)
+	{
+		Fvector Tpos;
+		xform->transform_tiny(Tpos, pV->vis.sphere.P);
+		const float half_r = pV->vis.sphere.R * 0.5f;
+		const float lod_ssa = half_r * half_r /
+			(Device.vCameraPosition.distance_to_sqr(Tpos) + EPS);
+		if (lod_ssa < r_ssaLOD_A)
+			use_lod = TRUE;
+	}
+	if (use_lod)
+	{
+		add_Dynamic(pV->m_lod, xform);
+	}
+	else
+	{
+		//	CalculateWallmarks mirrors R4's own gate: i_mask[fl_normal], i.e. NOT this shadow-capture
+		//	phase; a UI3D icon is no world surface to mark. An icon's pose is computed here, exactly (R4's
+		//	CalculateBones(TRUE)): nothing else ticks the skeleton of a CUI3dStatic model. A tagged
+		//	object's pose is computed here too while the object mask runs (HUD-only tags excluded), and an
+		//	object only the mask draws takes no wallmarks (R4's pair of gates, r__dsgraph_build.cpp).
+		const bool bus_pose = !smap && (val_busTag & ~ShaderBus::hud_mask_bits) && r5_bus_mask_runs();
+		if (ui3d || bus_pose)
+			pV->CalculateBones(TRUE);
+		if (!ui3d && !smap && !m_bus_mask_only)
+			pV->CalculateWallmarks();
+		for (IRenderVisual* rv : pV->children)
+			add_Dynamic(rv, xform);
+	}
+}
+
+bool CRender::gate_dynamic_leaf(R5DynamicLeaf& leaf)
+{
+	dxRender_Visual* V = leaf.v;
+	const Fmatrix* xform = leaf.xform;
+	const float distSQ = leaf.distSQ;
+	const bool smap = leaf.smap;
+	//	R4's second HOM probe, normal phase only, with its exemption for a mask-layer object's meshes.
+	if (!smap && r5_hom_box_hidden(V, *xform) &&
+	    !(g_r5_bus_layer &&
+	      ((val_busTag & g_r5_bus_layer) || (val_pObject && r5_bus_mask_layer_bypass(val_pObject))) &&
+	      !V->dcast_ParticleCustom()))
+		return false;
+	ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
+	const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
+	leaf.e = E;
+	leaf.ssa = ssa;
+	//	An object the game does not draw goes to the shader bus object mask alone (R4's bus_mask_only
+	//	insert, after its SSA discard): listed for the coverage redraw, never drawn.
+	if (m_bus_mask_only)
+	{
+		if (E)
+			r5_bus_mask_hidden_add(V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV,
+			                       val_busTag);
+		return false;
+	}
+	//	R4's shadow graphs admit priority 0 alone (i_mask in r_sun_cascades.h and light.h), and its insert rejects the
+	//	rest ahead of any routing
+	if (smap && E && E->flags.iPriority / 2 != 0)
+		return false;
+	return true;
+}
+
+void CRender::file_dynamic_distort(const R5DynamicLeaf& leaf)
+{
+	dxRender_Visual* V = leaf.v;
+	const Fmatrix* xform = leaf.xform;
+	const float distSQ = leaf.distSQ;
+	const bool smap = leaf.smap;
+	//	E[4] is the dedicated distortion element (Shader.h), not the selected element, which writes
+	//	colour: pushing the selected element would make a red-dot lens warp, since the combine reads its
+	//	red channel as a horizontal offset instead of E[4]'s encoded depth. The guard matches the static
+	//	walk. m_particles_draining: see render_scene_particles; r5_route_particle_item filed the entry.
+	//	Filed ahead of the 3DSS lens switch, as R4 does, so a lens keeps its distortion draw: it runs before
+	//	the reticle pass, and any depth it writes counts in the reticle's depth test where that uses the scene
+	//	depth (phase_3DSSReticle; phase_3DSSReticle_sss tests the HUD pass's own).
+	if (!smap && !m_particles_draining && o.distortion_enabled)
+	{
+		ShaderElement* Ed = V->shader->E[4]._get();
+		if (Ed && Ed->flags.bDistort)
+			m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
+	}
+}
+
+bool CRender::route_dynamic_lens(const R5DynamicLeaf& leaf)
+{
+	dxRender_Visual* V = leaf.v;
+	const Fmatrix* xform = leaf.xform;
+	ShaderElement* E = leaf.e;
+	const float distSQ = leaf.distSQ;
+	const float ssa = leaf.ssa;
+	//	3DSS (3D Shader Scopes) routing: R4's switch on SH->flags.iScopeLense, ahead of the emissive/wallmark/priority/
+	//	strict-B2F routing; a nonzero case returns immediately in R4 and must never reach m_forward here.
+	//	R5-local queues (ScopeLenseEntry in r5.h) stand in for R4's mapHUD/mapScopeHUD/
+	//	mapScopeHUDSorted, drained by render_scope_hud() (types 1/2) and render_ScopeSorted() (type 3). Routed only while
+	//	scope_3D_fake_enabled is on; with it OFF types 2 and 3 are swallowed (they must not surface as stray HUD geometry)
+	//	and type 1 falls through to the ordinary HUD draw, as R4's mapHUD does. Restricted to `m_in_hud`: every deployed
+	//	3DSS lens shader lives on a HUD weapon scope mesh, and the smap walk never sets m_in_hud.
+	if (m_in_hud && E && E->flags.iScopeLense)
+	{
+		if (!scope_3D_fake_enabled)
+		{
+			if (E->flags.iScopeLense != 1)
+				return true;
+		}
+		else
+		{
+			switch (E->flags.iScopeLense)
+			{
+			case 1: // back lens - R4's mapHUD.emplace_back(EPS, SSA, ...): front-pinned
+				m_scope_back.push_back({V, E, *xform, val_pObject, EPS, ssa, true, val_fCustomFOV});
+				return true;
+			case 2: // zwrite lens - R4's mapScopeHUD.emplace_back(distSQ, SSA, ...): ascending
+				m_scope_zwrite.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
+				return true;
+			case 3: // reticle - R4's mapScopeHUDSorted.emplace_back(distSQ, SSA, ...): strict B2F
+				m_scope_reticle.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
+				return true;
+			default:
+				break;
+			}
+		}
+	}
+	return false;
+}
+
+bool CRender::defer_dynamic_leaf(const R5DynamicLeaf& leaf)
+{
+	dxRender_Visual* V = leaf.v;
+	const Fmatrix* xform = leaf.xform;
+	ShaderElement* E = leaf.e;
+	const float distSQ = leaf.distSQ;
+	const float ssa = leaf.ssa;
+	const bool smap = leaf.smap;
+	const BOOL is_cam = leaf.cam;
+	const u32 route = leaf.route;
+	//	Self-illumination, same contract as the static walk (selected element's flag selects, E[4] renders, the visual
+	//	keeps drawing). The gate is R4's, arm for arm: on the HUD path both the strict-B2F and the plain branch file
+	//	emissive into mapHUDSorted.Emissive; off the HUD the strict-B2F return fires first, which particles are exempt
+	//	from. r5_element_route carries both exceptions.
+	//	HUD emissive is not bloom-only on R4: r_dsgraph_render_emissive draws mapHUDSorted.Emissive
+	//	unconditionally into the light accumulator, and the o.ssfx_bloom call into rt_ssfx_bloom_emissive is an extra
+	//	pass. Dropping it would cost illuminated reticles and sight inserts their glow in first person.
+	if (!smap && !m_particles_draining && (route & R5_ROUTE_EMISSIVE))
+	{
+		ShaderElement* Ee = V->shader->E[4]._get();
+		if (Ee)
+		{
+			//	R4's cam-attached emissive bucket, mapCamAttachedSorted.Emissive, is filled
+			//	(r__dsgraph_build.cpp) but never drawn: r_dsgraph_render_emissive drains only static,
+			//	dynamic and mapHUDSorted.Emissive. Parity is "R5 also does not draw them": the entry still
+			//	lands in the single m_emissive vector (no separate bucket) and counts toward
+			//	m_emissive_collected, but render_scene_emissive excludes em.cam from both hud_pass draws
+			//	(see the exclusion comment there).
+			m_emissive.push_back({V, Ee, *xform, m_in_hud, is_cam, val_pObject, ssa, val_fCustomFOV});
+		}
+	}
+	//	Blended geometry is held for the forward pass, which draws after the composite into the LDR image
+	//	(phase_forward_begin), where slot 0 is the colour buffer rather than rt_Position. World particles are EXEMPT, as in
+	//	R4 (its insert gate reads `bStrictB2F && !dcast_ParticleCustom()`; a HUD one is sorted like any HUD entry): a
+	//	strict-sorted world particle falls through to the per-priority bucket render_forward draws. Without the exemption
+	//	the draw is lost outright: a particle reaching here forward-class comes from render_scene_particles, which runs
+	//	inside render_scene_forward while it walks m_forward, so the pushed entry would never be drawn and would
+	//	invalidate that walk's iterators (shell casings use the
+	//	`particles\blend` blender, one of two particle blenders with Strict sorting set; the other is `particles\xblend`).
+	//	Under a shadow capture only a priority-0 strict element gets this far (a script's sorting(1, true)). It is R4's
+	//	bForward_Shadows set, which every light class sends through a second translucent pass (sun:
+	//	phase_smap_direct_tsh + r_dsgraph_render_sorted; local light: transluent=TRUE +
+	//	phase_smap_spot_tsh + the same drain). m_smap_tsh is the counterpart: the sun drains it inline per cascade, spot
+	//	and point through drain_smap_tsh. Never m_forward under smap: that list drains post-composite under the SCENE's
+	//	matrices, so an entry parked there would draw in the wrong place or too late.
+	if ((route & R5_ROUTE_FORWARD) && E->flags.bStrictB2F)
+	{
+		if (!smap)
+		{
+			//	R4 tests the custom field of view before HUD and cam-attached: such an entry joins
+			//	mapCustomFOVSorted.Sorted, drawn with the world's sorted lists and their depth range.
+			const bool custom_fov = val_fCustomFOV != 0.f;
+			m_forward.push_back({V, E, *xform, custom_fov ? FALSE : m_in_hud, custom_fov ? FALSE : is_cam, val_pObject,
+			                     ssa, val_busTag, val_fCustomFOV});
+		}
+		else
+		{
+			//	Two independent halves of R4's bForward_Shadows, both unconditional under a capture: the
+			//	flag records that this walk SAW a translucent caster (render_spot_smap/render_point_smap
+			//	read it for the accumulation-time SE_L_TRANSLUENT pick), and the collect arm is what gives
+			//	the depth map the caster itself. Observation stays independent of arming so the element pick
+			//	cannot change with it.
+			m_smap_dyn_forward_seen = true;
+			if (m_smap_tsh_collect)
+				m_smap_tsh.push_back({V, E, *xform, distSQ, val_pObject});
+		}
+		return true;
+	}
+	if (route & R5_ROUTE_FORWARD)
+	{
+		//	Non-strict forward-priority element (e.g. water, compiled sorting(2, false)): for world geometry R4
+		//	keys the deferred-vs-forward split on iPriority/2 before it looks at bStrictB2F, so this class
+		//	defers to the post-composite forward pass like a strict one. Its HUD branch returns first, into
+		//	mapHUD/mapCamAttached and HUDMask whatever the priority, so HUD entries are not filed here.
+		m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
+		return true;
+	}
+	if (!E)
+		return true;
+	//	R4's wallmark gate, reached only past the strict-B2F return above (a shader with both goes to the forward list,
+	//	never m_wmarks). Never under HUD: R4's HUD branch returns before this gate, so wallmark-flagged HUD geometry draws
+	//	as ordinary HUD. `is_cam` implies `m_in_hud` (CActor::RenderCamAttached brackets it inside set_HUD(TRUE)), so
+	//	the route's HUD test alone excludes both. A match files into m_wmarks and skips the ordinary draw, like the
+	//	static walk's wmark arm.
+	if (!smap && (route & R5_ROUTE_WMARK))
+	{
+		m_wmarks.push_back({V, E, *xform, TRUE, distSQ});
+		return true;
+	}
+	//	A non-strict-B2F cam-attached visual, of either priority, is filed for r5_render_cam_deferred and drawn there,
+	//	in the G-buffer HUD pass, not here: drawing it here would run under the HUD projection (inside
+	//	g_hud->Render_Last's CHudInitializer(true) bracket) while R4 draws it from mapCamAttached under the CAM
+	//	projection. One with its own field of view is in R4's mapCustomFOV, drawn inside the HUD bracket, so
+	//	draw_dynamic_leaf draws it. `!smap`: cam-attached is a HUD-time-only draw.
+	if (!smap && is_cam && val_fCustomFOV == 0.f)
+	{
+		g_r5_cam_deferred.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
+		return true;
+	}
+	return false;
+}
+
+void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
+{
+	dxRender_Visual* V = leaf.v;
+	const Fmatrix* xform = leaf.xform;
+	ShaderElement* E = leaf.e;
+	const float distSQ = leaf.distSQ;
+	const float ssa = leaf.ssa;
+	const bool smap = leaf.smap;
+	const bool is_particle = leaf.particle;
+	//	R4's HUDMask (r__dsgraph_build.cpp, `#if RENDER==R_R4`, filed with mapHUD for
+	//	non-cam-attached HUD geometry; custom-FOV attachments leave through mapCustomFOV before this
+	//	arm): the same entry is redrawn without jitter by the full-resolution HUD pass. R4 never
+	//	files the back lens (iScopeLense 1) there: its switch returns first, and the drain skips it
+	//	too. With the 3DSS cvar on route_dynamic_lens already took it, so this only matters with the
+	//	cvar off.
+	if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f && E->flags.iScopeLense != 1)
+		m_hud_mask.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
+	//	R4's plain mapHUD.emplace_back(distSQ,...) arm: the SAME container the type-1 back-lens arm of
+	//	route_dynamic_lens shares as mapHUD's EPS-keyed entry. Collected into m_scope_back instead of drawn immediately so
+	//	this entry and any type-1 lens entry sort into ONE ascending sortKey order and drain together in render_scope_hud()
+	//	(R4's single r_dsgraph_render_graph_sorted(mapHUD)). EPS is far below any real distSQ, so the lens back plate still
+	//	sorts ahead of ordinary HUD geometry, as in R4 (models_scope_back.s's zero/one blend + unconditional stencil replace
+	//	makes that order semantic). Only while m_in_hud AND armed: R4's mapHUD only holds HUD-flagged entries, and a type-1
+	//	lens is only reached through route_dynamic_lens's m_in_hud-gated switch. Otherwise this arm is never taken.
+	if (scope_3D_fake_enabled && m_in_hud)
+	{
+		//	The mask redraw of this plain HUD entry (the lens entries carry no tag)
+		if (r5_bus_mask_wants(true, val_busTag))
+			r5_bus_mask_capture(R5_BUSMASK_HUD, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
+			                    val_fCustomFOV, val_busTag);
+		m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
+	}
+	else
+	{
+		//	World content here is priority 0 or a particle (exempt from the forward list): forward_class stays false
+		//	under correct routing; it is a live regression check on the forward split, not an expected
+		//	true outcome. HUD content draws here whatever its priority, as in R4. See
+		//	r5_report_scope_mismatch.
+		const bool forward_class = !is_particle && !m_in_hud && (E->flags.iPriority / 2 != 0);
+		//	Shader bus object mask: a tagged opaque draw is recorded for the replay into the mask
+		//	targets (r5_bus_mask.h); a HUD draw replays inside the HUD bracket. Not under a shadow
+		//	capture; a forward-class particle drains after the replay site.
+		if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, val_busTag))
+			r5_bus_mask_capture(m_in_hud ? R5_BUSMASK_HUD : R5_BUSMASK_WORLD, V, E, *xform, val_pObject,
+			                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
+		//	A forward-class particle (drained by render_scene_particles) redraws into the particle
+		//	target; a HUD particle takes no tag.
+		if (m_particles_draining && is_particle && r5_bus_mask_wants_particle(val_busTag) &&
+		    !V->dcast_ParticleCustom()->GetHudMode())
+			r5_bus_mask_capture(R5_BUSMASK_PARTICLE, V, E, *xform, val_pObject,
+			                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
+		//	R4 files dynamic visuals into mapDynamicPasses per pass and renders every pass bucket
+		//	(r__dsgraph_build.cpp, r__dsgraph_render.cpp); drawing all passes here is the
+		//	immediate-mode equivalent. Null passes are skipped the same way, so a draw cannot go out
+		//	with stale state.
+		for (u32 iPass = 0; iPass < E->passes.size(); ++iPass)
+		{
+			if (E->passes[iPass] == nullptr)
+				continue;
+			if (!smap && RenderDebug::Enabled())
+				r5_report_scope_mismatch(E->passes[iPass]->ps._get(), r5_staged_color_count(), forward_class);
+			//	World before element (see r5_draw_stashed). Do not re-swap these two lines.
+			//	The object's own field of view (val_fCustomFOV, set by a script attachment), set
+			//	before the element so its table captures the custom projection. R4 draws a HUD entry
+			//	from mapCustomFOV inside the HUD bracket (near range already held) and a world entry
+			//	through the queue-0 packet draw, which takes the near range itself. Never under a
+			//	shadow capture, whose projection is the light's.
+			CCustomFOVInitializer fov_projection(smap ? 0.f : val_fCustomFOV, !m_in_hud);
+			RCache.set_xform_world(*xform);
+			RCache.set_Element(E, iPass);
+			//	A shadow caster skips apply_lmaterial (its outputs are dead for shadow element
+			//	shaders) but keeps the ROS pump: update_smooth feeds get_luminocity() and rain for
+			//	casters outside the camera frustum.
+			const bool smap_full = !smap;
+			if (smap_full)
+			{
+				apply_object(val_pObject);
+			}
+			else
+			{
+				//	apply_object's first act, kept: the obj_ lanes of this element's table and the
+				//	drawn-object pointer (particle tint) must follow the caster, or they carry the
+				//	previous draw's values.
+				RCache.bus_object.apply(val_pObject);
+				r5_ros_pump(val_pObject);
+			}
+			if (smap_full)
+				apply_lmaterial();
+			{
+				const float LOD = calcLOD(ssa, V->vis.sphere.R);
+				set_LOD(LOD);
+				//	Dynamic immediate admitted draw, stamped right before Render() below. This loop is
+				//	shared with render_smap_dynamic's caster capture (smap==true): a shadow caster is
+				//	still admitted work sampling E->passes[iPass]->T (e.g. an alpha-test shadow shader's
+				//	diffuse texture), so it is touched like the normal scene draw; no HUD projection is
+				//	active during a shadow capture, so the HUD flag stays off there. `ssa` is the value
+				//	that just fed calcLOD above.
+				r5_vk_demand_touch_pass(E->passes[iPass]._get(), ssa,
+				    r5_vk_demand_flags_for(V, E) | (m_in_hud ? vkDemandHUD : 0),
+				    V->Type == MT_PARTICLE_EFFECT ? EVkDemandPath::Particles : EVkDemandPath::Dynamic);
+				V->Render(LOD);
+			}
+			if (smap)
+				++m_smap_dyn_draws;
+		}
+	}
+}
+
+//	A leaf that reached add_Dynamic and drew nothing: no shader at all, or the selected element came back null. An
+//	SSA-discarded leaf is not part of this population (the discard returns before the draw block but still selects an
+//	element here). Containers never reach this point. Particle emitters (MT_PARTICLE_EFFECT) are not gated out: a
+//	one-shot effect is legitimately empty at collect time, while one that never draws is invisible content, and only
+//	the type histogram below separates those populations.
+//
+//	Two bounded lines, one sink: the per-leaf warning is budgeted at 8 through the shared report table (r5_report_once,
+//	keyed by the message), so a level transition re-arms it rather than a private static that fills during the loading
+//	screen and goes silent; the census line carries the whole population (both reasons plus the type histogram,
+//	cumulative since level load), one line per 10 s window and only while the population is still growing. The shared
+//	table never prints the count past its 8-line budget, so these counters keep every occurrence attributable.
+//
+//	A leaf whose only element is a drawable distortion one (E[4], see r5_drawable_distort_element) is not part of this
+//	population: it has no colour element by design and is filed into the distort pass at classification, and R4's insert
+//	drops its null colour element silently too.
+//
+//	add_Dynamic deliberately does not call this for a shadow capture. Under one, rimp_select_sh_dynamic selects
+//	E[SE_R2_SHADOW], which a forward-rendered material does not have (blender_deffer_model.cpp and
+//	Blender_Model_EbB.cpp skip it for any oBlend/oStrictSorting material; CResourceManager::_CreateElement returns 0
+//	for an empty pass list), and R4's leaf insert drops that null silently in every phase. A leaf with no element in
+//	the SCENE pass is invisible content, which is what this report exists to catch.
+void CRender::report_dynamic_nothing_drawn(dxRender_Visual* V, float distSQ)
+{
+	const bool no_shader = V->shader == nullptr;
+	const bool no_element = !no_shader && rimp_select_sh_dynamic(V, distSQ) == nullptr &&
+	    r5_drawable_distort_element(V) == nullptr;
+	if (no_shader || no_element)
+	{
+		if (no_shader)
+			++m_dyn_gap_no_shader;
+		else
+			++m_dyn_gap_no_element;
+		//	Bounds-checked rather than assumed: the histogram is sized like m_prof_type, and a visual
+		//	type past the enum would otherwise write past it. Such a leaf still counts in the reason
+		//	totals and lands in the line's `other` column.
+		if (u32(V->Type) < 16)
+			++m_dyn_gap_type[V->Type];
+		if (r5_report_once("VK add_Dynamic: nothing drawn", 8))
+		{
+			RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK add_Dynamic: visual type %u, shader %s - nothing drawn",
+			    u32(V->Type), V->shader ? "present" : "null");
+		}
+		if (RenderDebug::Throttled(m_dyn_gap_last, 10000))
+		{
+			const u32 total = m_dyn_gap_no_shader + m_dyn_gap_no_element;
+			//	`other` closes the histogram against the reason totals: the two must agree, so a type
+			//	this line does not name (or one past the histogram) is still counted rather than silently
+			//	dropped.
+			const u32 listed = m_dyn_gap_type[MT_NORMAL] + m_dyn_gap_type[MT_PROGRESSIVE] +
+			    m_dyn_gap_type[MT_SKELETON_GEOMDEF_ST] + m_dyn_gap_type[MT_SKELETON_GEOMDEF_PM] +
+			    m_dyn_gap_type[MT_LOD] + m_dyn_gap_type[MT_TREE_ST] + m_dyn_gap_type[MT_TREE_PM] +
+			    m_dyn_gap_type[MT_PARTICLE_EFFECT] + m_dyn_gap_type[MT_3DFLUIDVOLUME];
+			RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK add_Dynamic gap: %u nothing-drawn since level load (no shader %u, "
+			    "element null %u) | by type - normal %u, progressive %u, skeleton_st %u, "
+			    "skeleton_pm %u, lod %u, tree_st %u, tree_pm %u, particle %u, fluid %u, other %u",
+			    total, m_dyn_gap_no_shader, m_dyn_gap_no_element,
+			    m_dyn_gap_type[MT_NORMAL], m_dyn_gap_type[MT_PROGRESSIVE],
+			    m_dyn_gap_type[MT_SKELETON_GEOMDEF_ST], m_dyn_gap_type[MT_SKELETON_GEOMDEF_PM],
+			    m_dyn_gap_type[MT_LOD], m_dyn_gap_type[MT_TREE_ST], m_dyn_gap_type[MT_TREE_PM],
+			    m_dyn_gap_type[MT_PARTICLE_EFFECT], m_dyn_gap_type[MT_3DFLUIDVOLUME],
+			    total - listed);
+		}
+	}
+}
+
 void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 {
 	if (!piVisual || !xform)
@@ -559,25 +1010,9 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	//	cam-attached is a THIRD projection, not a flavour of HUD.
 	const BOOL is_cam = i_mask[fl_cam];
 
-	//	A particle group owns no geometry and no shader of its own (the drawable effects hang off its item
-	//	list), so it has to be unwrapped before the shader test below or it returns having drawn nothing.
-	//	r__dsgraph_build.cpp walks it identically, under the same lock: the particle worker rebuilds items
-	//	while the frame reads them.
 	if (V->Type == MT_PARTICLE_GROUP)
 	{
-		PS::CParticleGroup* pG = (PS::CParticleGroup*)V->dcast_ParticleCustom();
-		if (!pG)
-			return;
-
-		xrCriticalSectionGuard guard(&pG->onframe_lock);
-		for (PS::CParticleGroup::SItem& I : pG->items)
-		{
-			add_Dynamic(I._effect, xform);
-			for (dxRender_Visual* c : I._children_related)
-				add_Dynamic(c, xform);
-			for (dxRender_Visual* c : I._children_free)
-				add_Dynamic(c, xform);
-		}
+		add_dynamic_particle_group(V, xform);
 		return;
 	}
 
@@ -594,46 +1029,9 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		return;
 	}
 
-	//	Skeleton root: same recursive contract as MT_HIERRARHY.
 	if (V->Type == MT_SKELETON_ANIM || V->Type == MT_SKELETON_RIGID)
 	{
-		CKinematics* pV = static_cast<CKinematics*>(V);
-		//	m_lod proxy substitution, as R4: a distant skinned model swaps its full skeleton for a cheaper
-		//	static proxy visual below r_ssaLOD_A, measured against HALF the root sphere radius (R4's own
-		//	comment: "assume dynamics never consume full sphere"). Without it every skeleton would be drawn
-		//	at full skeletal detail (and bone-matrix upload cost) at every distance.
-		//	UI3D icons never substitute: R4 gates this on !get_UI3D() too.
-		const bool ui3d = get_UI3D();
-		BOOL use_lod = FALSE;
-		if (pV->m_lod && !ui3d)
-		{
-			Fvector Tpos;
-			xform->transform_tiny(Tpos, pV->vis.sphere.P);
-			const float half_r = pV->vis.sphere.R * 0.5f;
-			const float lod_ssa = half_r * half_r /
-				(Device.vCameraPosition.distance_to_sqr(Tpos) + EPS);
-			if (lod_ssa < r_ssaLOD_A)
-				use_lod = TRUE;
-		}
-		if (use_lod)
-		{
-			add_Dynamic(pV->m_lod, xform);
-		}
-		else
-		{
-			//	CalculateWallmarks mirrors R4's own gate: i_mask[fl_normal], i.e. NOT this shadow-capture
-			//	phase; a UI3D icon is no world surface to mark. An icon's pose is computed here, exactly (R4's
-			//	CalculateBones(TRUE)): nothing else ticks the skeleton of a CUI3dStatic model. A tagged
-			//	object's pose is computed here too while the object mask runs (HUD-only tags excluded), and an
-			//	object only the mask draws takes no wallmarks (R4's pair of gates, r__dsgraph_build.cpp).
-			const bool bus_pose = !smap && (val_busTag & ~ShaderBus::hud_mask_bits) && r5_bus_mask_runs();
-			if (ui3d || bus_pose)
-				pV->CalculateBones(TRUE);
-			if (!ui3d && !smap && !m_bus_mask_only)
-				pV->CalculateWallmarks();
-			for (IRenderVisual* rv : pV->children)
-				add_Dynamic(rv, xform);
-		}
+		add_dynamic_skeleton(static_cast<CKinematics*>(V), xform, smap);
 		return;
 	}
 
@@ -659,340 +1057,34 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	}
 	if (V->shader && !r5_ssa_discard_dynamic(V, distSQ))
 	{
-		//	R4's second HOM probe, normal phase only, with its exemption for a mask-layer object's meshes.
-		if (!smap && r5_hom_box_hidden(V, *xform) &&
-		    !(g_r5_bus_layer &&
-		      ((val_busTag & g_r5_bus_layer) || (val_pObject && r5_bus_mask_layer_bypass(val_pObject))) &&
-		      !V->dcast_ParticleCustom()))
+		R5DynamicLeaf leaf{V, xform, distSQ, smap, is_cam};
+		if (!gate_dynamic_leaf(leaf))
 			return;
-		ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
-		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
-		//	An object the game does not draw goes to the shader bus object mask alone (R4's bus_mask_only
-		//	insert, after its SSA discard): listed for the coverage redraw, never drawn.
-		if (m_bus_mask_only)
-		{
-			if (E)
-				r5_bus_mask_hidden_add(V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV,
-				                       val_busTag);
+		file_dynamic_distort(leaf);
+		if (route_dynamic_lens(leaf))
 			return;
-		}
-		//	R4's shadow graphs admit priority 0 alone (i_mask in r_sun_cascades.h and light.h), and its insert rejects the
-		//	rest ahead of any routing
-		if (smap && E && E->flags.iPriority / 2 != 0)
-			return;
-		//	E[4] is the dedicated distortion element (Shader.h), not the selected element, which writes
-		//	colour: pushing the selected element would make a red-dot lens warp, since the combine reads its
-		//	red channel as a horizontal offset instead of E[4]'s encoded depth. The guard matches the static
-		//	walk. m_particles_draining: see render_scene_particles; r5_route_particle_item filed the entry.
-		//	Filed ahead of the 3DSS lens switch, as R4 does, so a lens keeps its distortion draw: it runs before
-		//	the reticle pass, and any depth it writes counts in the reticle's depth test where that uses the scene
-		//	depth (phase_3DSSReticle; phase_3DSSReticle_sss tests the HUD pass's own).
-		if (!smap && !m_particles_draining && o.distortion_enabled)
-		{
-			ShaderElement* Ed = V->shader->E[4]._get();
-			if (Ed && Ed->flags.bDistort)
-				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
-		}
-		//	3DSS (3D Shader Scopes) routing: R4's switch on SH->flags.iScopeLense, ahead of the emissive/wallmark/priority/
-		//	strict-B2F routing; a nonzero case returns immediately in R4 and must never reach m_forward here.
-		//	R5-local queues (ScopeLenseEntry in r5.h) stand in for R4's mapHUD/mapScopeHUD/
-		//	mapScopeHUDSorted, drained by render_scope_hud() (types 1/2) and render_ScopeSorted() (type 3). Routed only while
-		//	scope_3D_fake_enabled is on; with it OFF types 2 and 3 are swallowed (they must not surface as stray HUD geometry)
-		//	and type 1 falls through to the ordinary HUD draw, as R4's mapHUD does. Restricted to `m_in_hud`: every deployed
-		//	3DSS lens shader lives on a HUD weapon scope mesh, and the smap walk never sets m_in_hud.
-		if (m_in_hud && E && E->flags.iScopeLense)
-		{
-			if (!scope_3D_fake_enabled)
-			{
-				if (E->flags.iScopeLense != 1)
-					return;
-			}
-			else
-			{
-				switch (E->flags.iScopeLense)
-				{
-				case 1: // back lens - R4's mapHUD.emplace_back(EPS, SSA, ...): front-pinned
-					m_scope_back.push_back({V, E, *xform, val_pObject, EPS, ssa, true, val_fCustomFOV});
-					return;
-				case 2: // zwrite lens - R4's mapScopeHUD.emplace_back(distSQ, SSA, ...): ascending
-					m_scope_zwrite.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
-					return;
-				case 3: // reticle - R4's mapScopeHUDSorted.emplace_back(distSQ, SSA, ...): strict B2F
-					m_scope_reticle.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
-					return;
-				default:
-					break;
-				}
-			}
-		}
-		const bool is_particle = (V->dcast_ParticleCustom() != nullptr);
+		leaf.particle = (V->dcast_ParticleCustom() != nullptr);
 		//	The buckets of the selected element. A shadow capture and a particle draining into the forward pass have no
 		//	afterupscaling queue.
-		const u32 route = E ? r5_element_route(*E, !!m_in_hud, is_particle,
-		                                       !smap && !m_particles_draining && o.ssfx_core)
-		                    : 0u;
+		leaf.route = leaf.e ? r5_element_route(*leaf.e, !!m_in_hud, leaf.particle,
+		                                      !smap && !m_particles_draining && o.ssfx_core)
+		                  : 0u;
 		//	afterupscaling(true) shaders (SSS24 reflex reticles, PDA overlay), R4's r__dsgraph_build.cpp arm:
 		//	past the lens switch and the distortion push, before the emissive/HUD/priority routing, and it
 		//	returns. Under o.ssfx_core the entry is drawn once, after TAA, by
 		//	CRenderTarget::phase_ssfx_afterupscaling; without it R4 never drains the queue, so the ordinary
 		//	routing below keeps drawing the element.
-		if (route & R5_ROUTE_AFTER_UPSCALING)
+		if (leaf.route & R5_ROUTE_AFTER_UPSCALING)
 		{
-			m_after_upscaling.push_back({V, E, *xform, val_pObject, EPS, ssa, false});
+			m_after_upscaling.push_back({V, leaf.e, *xform, val_pObject, EPS, leaf.ssa, false});
 			return;
 		}
-		//	Self-illumination, same contract as the static walk (selected element's flag selects, E[4] renders, the visual
-		//	keeps drawing). The gate is R4's, arm for arm: on the HUD path both the strict-B2F and the plain branch file
-		//	emissive into mapHUDSorted.Emissive; off the HUD the strict-B2F return fires first, which particles are exempt
-		//	from. r5_element_route carries both exceptions.
-		//	HUD emissive is not bloom-only on R4: r_dsgraph_render_emissive draws mapHUDSorted.Emissive
-		//	unconditionally into the light accumulator, and the o.ssfx_bloom call into rt_ssfx_bloom_emissive is an extra
-		//	pass. Dropping it would cost illuminated reticles and sight inserts their glow in first person.
-		if (!smap && !m_particles_draining && (route & R5_ROUTE_EMISSIVE))
-		{
-			ShaderElement* Ee = V->shader->E[4]._get();
-			if (Ee)
-			{
-				//	R4's cam-attached emissive bucket, mapCamAttachedSorted.Emissive, is filled
-				//	(r__dsgraph_build.cpp) but never drawn: r_dsgraph_render_emissive drains only static,
-				//	dynamic and mapHUDSorted.Emissive. Parity is "R5 also does not draw them": the entry still
-				//	lands in the single m_emissive vector (no separate bucket) and counts toward
-				//	m_emissive_collected, but render_scene_emissive excludes em.cam from both hud_pass draws
-				//	(see the exclusion comment there).
-				m_emissive.push_back({V, Ee, *xform, m_in_hud, is_cam, val_pObject, ssa, val_fCustomFOV});
-			}
-		}
-		//	Blended geometry is held for the forward pass, which draws after the composite into the LDR image
-		//	(phase_forward_begin), where slot 0 is the colour buffer rather than rt_Position. World particles are EXEMPT, as in
-		//	R4 (its insert gate reads `bStrictB2F && !dcast_ParticleCustom()`; a HUD one is sorted like any HUD entry): a
-		//	strict-sorted world particle falls through to the per-priority bucket render_forward draws. Without the exemption
-		//	the draw is lost outright: a particle reaching here forward-class comes from render_scene_particles, which runs
-		//	inside render_scene_forward while it walks m_forward, so the pushed entry would never be drawn and would
-		//	invalidate that walk's iterators (shell casings use the
-		//	`particles\blend` blender, one of two particle blenders with Strict sorting set; the other is `particles\xblend`).
-		//	Under a shadow capture only a priority-0 strict element gets this far (a script's sorting(1, true)). It is R4's
-		//	bForward_Shadows set, which every light class sends through a second translucent pass (sun:
-		//	phase_smap_direct_tsh + r_dsgraph_render_sorted; local light: transluent=TRUE +
-		//	phase_smap_spot_tsh + the same drain). m_smap_tsh is the counterpart: the sun drains it inline per cascade, spot
-		//	and point through drain_smap_tsh. Never m_forward under smap: that list drains post-composite under the SCENE's
-		//	matrices, so an entry parked there would draw in the wrong place or too late.
-		if ((route & R5_ROUTE_FORWARD) && E->flags.bStrictB2F)
-		{
-			if (!smap)
-			{
-				//	R4 tests the custom field of view before HUD and cam-attached: such an entry joins
-				//	mapCustomFOVSorted.Sorted, drawn with the world's sorted lists and their depth range.
-				const bool custom_fov = val_fCustomFOV != 0.f;
-				m_forward.push_back({V, E, *xform, custom_fov ? FALSE : m_in_hud, custom_fov ? FALSE : is_cam, val_pObject,
-				                     ssa, val_busTag, val_fCustomFOV});
-			}
-			else
-			{
-				//	Two independent halves of R4's bForward_Shadows, both unconditional under a capture: the
-				//	flag records that this walk SAW a translucent caster (render_spot_smap/render_point_smap
-				//	read it for the accumulation-time SE_L_TRANSLUENT pick), and the collect arm is what gives
-				//	the depth map the caster itself. Observation stays independent of arming so the element pick
-				//	cannot change with it.
-				m_smap_dyn_forward_seen = true;
-				if (m_smap_tsh_collect)
-					m_smap_tsh.push_back({V, E, *xform, distSQ, val_pObject});
-			}
-		}
-		else if (route & R5_ROUTE_FORWARD)
-		{
-			//	Non-strict forward-priority element (e.g. water, compiled sorting(2, false)): for world geometry R4
-			//	keys the deferred-vs-forward split on iPriority/2 before it looks at bStrictB2F, so this class
-			//	defers to the post-composite forward pass like a strict one. Its HUD branch returns first, into
-			//	mapHUD/mapCamAttached and HUDMask whatever the priority, so HUD entries take the arm below.
-			m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
-		}
-		else if (E)
-		{
-			//	R4's wallmark gate, reached only past the strict-B2F return above (a shader with both goes to the forward list,
-			//	never m_wmarks). Never under HUD: R4's HUD branch returns before this gate, so wallmark-flagged HUD geometry draws
-			//	as ordinary HUD. `is_cam` implies `m_in_hud` (CActor::RenderCamAttached brackets it inside set_HUD(TRUE)), so
-			//	the route's HUD test alone excludes both. A match files into m_wmarks and skips the ordinary draw, like the
-			//	static walk's wmark arm.
-			if (!smap && (route & R5_ROUTE_WMARK))
-			{
-				m_wmarks.push_back({V, E, *xform, TRUE, distSQ});
-			}
-			//	A non-strict-B2F cam-attached visual, of either priority, is filed for r5_render_cam_deferred and drawn there,
-			//	in the G-buffer HUD pass, not here: drawing it here would run under the HUD projection (inside
-			//	g_hud->Render_Last's CHudInitializer(true) bracket) while R4 draws it from mapCamAttached under the CAM
-			//	projection. One with its own field of view is in R4's mapCustomFOV, drawn inside the HUD bracket, and takes
-			//	the arm below. `!smap`: cam-attached is a HUD-time-only draw.
-			else if (!smap && is_cam && val_fCustomFOV == 0.f)
-			{
-				g_r5_cam_deferred.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
-			}
-			else
-			{
-				//	R4's HUDMask (r__dsgraph_build.cpp, `#if RENDER==R_R4`, filed with mapHUD for
-				//	non-cam-attached HUD geometry; custom-FOV attachments leave through mapCustomFOV before this
-				//	arm): the same entry is redrawn without jitter by the full-resolution HUD pass. R4 never
-				//	files the back lens (iScopeLense 1) there: its switch returns first, and the drain skips it
-				//	too. With the 3DSS cvar on the switch above already took it, so this only matters with the
-				//	cvar off.
-				if (o.ssfx_core && m_in_hud && val_fCustomFOV == 0.f && E->flags.iScopeLense != 1)
-					m_hud_mask.push_back({V, E, *xform, val_pObject, distSQ, ssa, false});
-				//	R4's plain mapHUD.emplace_back(distSQ,...) arm: the SAME container the type-1 back-lens arm above shares as
-				//	mapHUD's EPS-keyed entry. Collected into m_scope_back instead of drawn immediately so this entry and any type-1
-				//	lens entry sort into ONE ascending sortKey order and drain together in render_scope_hud() (R4's single
-				//	r_dsgraph_render_graph_sorted(mapHUD)). EPS is far below any real distSQ, so the lens back plate still sorts ahead
-				//	of ordinary HUD geometry, as in R4 (models_scope_back.s's zero/one blend + unconditional stencil replace makes that
-				//	order semantic). Only while m_in_hud AND armed: R4's mapHUD only holds HUD-flagged entries, and a type-1 lens is
-				//	only reached through the m_in_hud-gated switch above. Otherwise this arm is never taken.
-				if (scope_3D_fake_enabled && m_in_hud)
-				{
-					//	The mask redraw of this plain HUD entry (the lens entries above carry no tag)
-					if (r5_bus_mask_wants(true, val_busTag))
-						r5_bus_mask_capture(R5_BUSMASK_HUD, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
-						                    val_fCustomFOV, val_busTag);
-					m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
-				}
-				else
-				{
-					//	World content here is priority 0 or a particle (exempt above): forward_class stays false
-					//	under correct routing; it is a live regression check on the split above, not an expected
-					//	true outcome. HUD content draws here whatever its priority, as in R4. See
-					//	r5_report_scope_mismatch.
-					const bool forward_class = !is_particle && !m_in_hud && (E->flags.iPriority / 2 != 0);
-					//	Shader bus object mask: a tagged opaque draw is recorded for the replay into the mask
-					//	targets (r5_bus_mask.h); a HUD draw replays inside the HUD bracket. Not under a shadow
-					//	capture; a forward-class particle drains after the replay site.
-					if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, val_busTag))
-						r5_bus_mask_capture(m_in_hud ? R5_BUSMASK_HUD : R5_BUSMASK_WORLD, V, E, *xform, val_pObject,
-						                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
-					//	A forward-class particle (drained by render_scene_particles) redraws into the particle
-					//	target; a HUD particle takes no tag.
-					if (m_particles_draining && is_particle && r5_bus_mask_wants_particle(val_busTag) &&
-					    !V->dcast_ParticleCustom()->GetHudMode())
-						r5_bus_mask_capture(R5_BUSMASK_PARTICLE, V, E, *xform, val_pObject,
-						                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
-					//	R4 files dynamic visuals into mapDynamicPasses per pass and renders every pass bucket
-					//	(r__dsgraph_build.cpp, r__dsgraph_render.cpp); drawing all passes here is the
-					//	immediate-mode equivalent. Null passes are skipped the same way, so a draw cannot go out
-					//	with stale state.
-					for (u32 iPass = 0; iPass < E->passes.size(); ++iPass)
-					{
-						if (E->passes[iPass] == nullptr)
-							continue;
-						if (!smap && RenderDebug::Enabled())
-							r5_report_scope_mismatch(E->passes[iPass]->ps._get(), r5_staged_color_count(), forward_class);
-						//	World before element (see r5_draw_stashed). Do not re-swap these two lines.
-						//	The object's own field of view (val_fCustomFOV, set by a script attachment), set
-						//	before the element so its table captures the custom projection. R4 draws a HUD entry
-						//	from mapCustomFOV inside the HUD bracket (near range already held) and a world entry
-						//	through the queue-0 packet draw, which takes the near range itself. Never under a
-						//	shadow capture, whose projection is the light's.
-						CCustomFOVInitializer fov_projection(smap ? 0.f : val_fCustomFOV, !m_in_hud);
-						RCache.set_xform_world(*xform);
-						RCache.set_Element(E, iPass);
-						//	A shadow caster skips apply_lmaterial (its outputs are dead for shadow element
-						//	shaders) but keeps the ROS pump: update_smooth feeds get_luminocity() and rain for
-						//	casters outside the camera frustum.
-						const bool smap_full = !smap;
-						if (smap_full)
-						{
-							apply_object(val_pObject);
-						}
-						else
-						{
-							//	apply_object's first act, kept: the obj_ lanes of this element's table and the
-							//	drawn-object pointer (particle tint) must follow the caster, or they carry the
-							//	previous draw's values.
-							RCache.bus_object.apply(val_pObject);
-							r5_ros_pump(val_pObject);
-						}
-						if (smap_full)
-							apply_lmaterial();
-						{
-							const float LOD = calcLOD(ssa, V->vis.sphere.R);
-							set_LOD(LOD);
-							//	Dynamic immediate admitted draw, stamped right before Render() below. This loop is
-							//	shared with render_smap_dynamic's caster capture (smap==true): a shadow caster is
-							//	still admitted work sampling E->passes[iPass]->T (e.g. an alpha-test shadow shader's
-							//	diffuse texture), so it is touched like the normal scene draw; no HUD projection is
-							//	active during a shadow capture, so the HUD flag stays off there. `ssa` is the value
-							//	that just fed calcLOD above.
-							r5_vk_demand_touch_pass(E->passes[iPass]._get(), ssa,
-							    r5_vk_demand_flags_for(V, E) | (m_in_hud ? vkDemandHUD : 0),
-							    V->Type == MT_PARTICLE_EFFECT ? EVkDemandPath::Particles : EVkDemandPath::Dynamic);
-							V->Render(LOD);
-						}
-						if (smap)
-							++m_smap_dyn_draws;
-					}
-				}
-			}
-		}
+		if (!defer_dynamic_leaf(leaf))
+			draw_dynamic_leaf(leaf);
 	}
 
-	//	A leaf that reached add_Dynamic and drew nothing: no shader at all, or the selected element came back null. An
-	//	SSA-discarded leaf is not part of this population (the discard returns before the draw block but still selects an
-	//	element here). Containers never reach this point. Particle emitters (MT_PARTICLE_EFFECT) are not gated out: a
-	//	one-shot effect is legitimately empty at collect time, while one that never draws is invisible content, and only
-	//	the type histogram below separates those populations.
-	//
-	//	Two bounded lines, one sink: the per-leaf warning is budgeted at 8 through the shared report table (r5_report_once,
-	//	keyed by the message), so a level transition re-arms it rather than a private static that fills during the loading
-	//	screen and goes silent; the census line carries the whole population (both reasons plus the type histogram,
-	//	cumulative since level load), one line per 10 s window and only while the population is still growing. The shared
-	//	table never prints the count past its 8-line budget, so these counters keep every occurrence attributable.
-	//
-	//	A leaf whose only element is a drawable distortion one (E[4], see r5_drawable_distort_element) is not part of this
-	//	population: it has no colour element by design and is filed into the distort pass at classification, and R4's insert
-	//	drops its null colour element silently too.
-	//
-	//	`!smap` is a deliberate exclusion. Under a capture rimp_select_sh_dynamic selects E[SE_R2_SHADOW], which a
-	//	forward-rendered material does not have (blender_deffer_model.cpp and Blender_Model_EbB.cpp skip it for any
-	//	oBlend/oStrictSorting material; CResourceManager::_CreateElement returns 0 for an empty pass list), and R4's leaf
-	//	insert drops that null silently in every phase. A leaf with no element in the SCENE pass is invisible content,
-	//	which is what this report exists to catch.
 	if (!smap && RenderDebug::Enabled())
-	{
-		const bool no_shader = V->shader == nullptr;
-		const bool no_element = !no_shader && rimp_select_sh_dynamic(V, distSQ) == nullptr &&
-		    r5_drawable_distort_element(V) == nullptr;
-		if (no_shader || no_element)
-		{
-			if (no_shader)
-				++m_dyn_gap_no_shader;
-			else
-				++m_dyn_gap_no_element;
-			//	Bounds-checked rather than assumed: the histogram is sized like m_prof_type, and a visual
-			//	type past the enum would otherwise write past it. Such a leaf still counts in the reason
-			//	totals and lands in the line's `other` column.
-			if (u32(V->Type) < 16)
-				++m_dyn_gap_type[V->Type];
-			if (r5_report_once("VK add_Dynamic: nothing drawn", 8))
-			{
-				RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK add_Dynamic: visual type %u, shader %s - nothing drawn",
-				    u32(V->Type), V->shader ? "present" : "null");
-			}
-			if (RenderDebug::Throttled(m_dyn_gap_last, 10000))
-			{
-				const u32 total = m_dyn_gap_no_shader + m_dyn_gap_no_element;
-				//	`other` closes the histogram against the reason totals: the two must agree, so a type
-				//	this line does not name (or one past the histogram) is still counted rather than silently
-				//	dropped.
-				const u32 listed = m_dyn_gap_type[MT_NORMAL] + m_dyn_gap_type[MT_PROGRESSIVE] +
-				    m_dyn_gap_type[MT_SKELETON_GEOMDEF_ST] + m_dyn_gap_type[MT_SKELETON_GEOMDEF_PM] +
-				    m_dyn_gap_type[MT_LOD] + m_dyn_gap_type[MT_TREE_ST] + m_dyn_gap_type[MT_TREE_PM] +
-				    m_dyn_gap_type[MT_PARTICLE_EFFECT] + m_dyn_gap_type[MT_3DFLUIDVOLUME];
-				RendererLog(ELogCategory::Gap, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK add_Dynamic gap: %u nothing-drawn since level load (no shader %u, "
-				    "element null %u) | by type - normal %u, progressive %u, skeleton_st %u, "
-				    "skeleton_pm %u, lod %u, tree_st %u, tree_pm %u, particle %u, fluid %u, other %u",
-				    total, m_dyn_gap_no_shader, m_dyn_gap_no_element,
-				    m_dyn_gap_type[MT_NORMAL], m_dyn_gap_type[MT_PROGRESSIVE],
-				    m_dyn_gap_type[MT_SKELETON_GEOMDEF_ST], m_dyn_gap_type[MT_SKELETON_GEOMDEF_PM],
-				    m_dyn_gap_type[MT_LOD], m_dyn_gap_type[MT_TREE_ST], m_dyn_gap_type[MT_TREE_PM],
-				    m_dyn_gap_type[MT_PARTICLE_EFFECT], m_dyn_gap_type[MT_3DFLUIDVOLUME],
-				    total - listed);
-			}
-		}
-	}
+		report_dynamic_nothing_drawn(V, distSQ);
 }
 
 //	R4's icon classification and SSA test (r_dsgraph_insert_dynamic), which sit outside the world's HOM

@@ -171,6 +171,9 @@
     <ClInclude Include="r5_rendertarget_internal.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_rendertarget_accum_internal.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -867,6 +870,24 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_rendertarget_accum.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_accum_volume.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_ao.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_occq.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_rain.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_sun.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_rendertarget_volumetric.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_rendertarget_pp.cpp">

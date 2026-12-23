@@ -634,8 +634,8 @@ BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, LPCSTR 
 		{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
 		{"smp_base", D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
 		//	Sampled through a locally declared "smp_point" by ssfx_taa.ps/ssfx_taa_sharp.ps (motion blur's own smp_point
-		//	declaration is dead in that shader's body and deliberately left unbound). Same point/no-mip/clamp semantics as
-		//	smp_nofilter, X-Ray's naming for this filter combination under a different declared name in this corpus family.
+		//	declaration is dead in that shader's body and deliberately left unbound). R4 wraps this one, so its TAA and
+		//	sharpening read the opposite edge of the screen along the border. Clamped here, as smp_nofilter is.
 		{"smp_point", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 	};
 	BOOL found_required = FALSE, found_any = FALSE;

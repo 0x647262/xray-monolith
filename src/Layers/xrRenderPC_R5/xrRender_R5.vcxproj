@@ -105,6 +105,7 @@
     <ClInclude Include="r5_fluid_internal.h" />
     <ClInclude Include="r5_rendertarget.h" />
     <ClInclude Include="r5_rendertarget_internal.h" />
+    <ClInclude Include="r5_rendertarget_accum_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h" />
     <ClInclude Include="r5_engine_interface.h" />
     <ClInclude Include="r5_engine_interface_internal.h" />
@@ -348,6 +349,12 @@
     <ClCompile Include="r5_fluid_sim.cpp" />
     <ClCompile Include="r5_rendertarget.cpp" />
     <ClCompile Include="r5_rendertarget_accum.cpp" />
+    <ClCompile Include="r5_rendertarget_accum_volume.cpp" />
+    <ClCompile Include="r5_rendertarget_ao.cpp" />
+    <ClCompile Include="r5_rendertarget_occq.cpp" />
+    <ClCompile Include="r5_rendertarget_rain.cpp" />
+    <ClCompile Include="r5_rendertarget_sun.cpp" />
+    <ClCompile Include="r5_rendertarget_volumetric.cpp" />
     <ClCompile Include="r5_rendertarget_pp.cpp" />
     <ClCompile Include="r5_rendertarget_ssfx.cpp" />
     <ClCompile Include="r5_debug_render.cpp" />

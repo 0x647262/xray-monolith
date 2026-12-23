@@ -169,8 +169,8 @@ bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::st
     sss24.defines.push_back(ssfxBloom);
 
     // One preset per shadow-map bucket. The engine compiles the point-face shadow-sampling
-    // elements and the volumetric passes once per SMAP_size rung (s_smap_bucket_sizes in
-    // r5_rendertarget_accum.cpp), so every rung is its own compile target: the 2048 default
+    // elements and the volumetric passes once per SMAP_size rung (g_r5_smap_bucket_sizes in
+    // r5_rendertarget_accum_volume.cpp), so every rung is its own compile target: the 2048 default
     // above (the spot atlas edge) never reaches the 768, 1280 or 1536 bodies. Each rung is
     // emitted as plain decimal (never %04d).
     static const uint32_t smapBuckets[] = {768, 1024, 1280, 1536};

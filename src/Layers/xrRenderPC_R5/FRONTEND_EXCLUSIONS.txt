@@ -6,7 +6,7 @@ each. Keep this file in step with xrRender_R5.vcxproj when a source is added to
 or removed from either renderer.
 
 Compared: ClCompile items of src/Layers/xrRenderPC_R4/xrRender_R4.vcxproj (232)
-against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (188). 138 R4 sources are
+against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (196). 138 R4 sources are
 not in R5; the other 94 are compiled by both. R5 compiles shared files
 only where they are API neutral or carry a USE_VK arm.
 
@@ -127,7 +127,7 @@ dx10GpuProfiler.cpp, dx10GpuTimeline.cpp
                            vkGpuProfiler.cpp, vkGpuPhaseTimer.cpp.
 dx10DetailManager_VS.cpp   R5: r5_detail_manager_vs.cpp.
 3DFluid/*                  R5: r5_fluid.cpp, r5_fluid_sim.cpp.
-DX10 Rain/dx10RainBlender.cpp  R5: rain accumulation in r5_rendertarget_accum.cpp.
+DX10 Rain/dx10RainBlender.cpp  R5: rain accumulation in r5_rendertarget_rain.cpp.
 MSAA/dx10MSAABlender.cpp   R5 has no MSAA (r5_shader_options.cpp pins it off).
 
 E. R4 renderer proper (xrRenderPC_R4/)
@@ -140,7 +140,8 @@ stdafx.cpp, xrRender_R4.cpp
 r4_rendertarget*.cpp, r4_rendertarget_accum_*.cpp, r4_rendertarget_phase_*.cpp,
 r4_rendertarget_create_minmaxSM.cpp, _draw_*.cpp, _enable_scissor.cpp,
 _mark_msaa_edges.cpp, dx11HDAOCSBlender.cpp, dx11MinMaxSMBlender.cpp
-                           r5_rendertarget.cpp, r5_rendertarget_accum.cpp,
+                           r5_rendertarget.cpp, r5_rendertarget_accum*.cpp,
+                           r5_rendertarget_{occq,sun,volumetric,ao,rain}.cpp,
                            r5_rendertarget_pp.cpp, r5_rendertarget_ssfx.cpp,
                            r5_rt_ops.cpp.
 blender_*.cpp (bloom, blur, combine, dof, gasmask, hdr10, light_*, luminance,
@@ -154,7 +155,7 @@ light_GI.cpp               light::gi_generate on D3D light objects. R5:
 ComputeShader.cpp, CSCompiler.cpp
                            D3D compute compile/dispatch. R5: vkShaderCompiler.cpp
                            (DXC to SPIR-V) and RCache.set_CS in
-                           r5_rendertarget_accum.cpp.
+                           r5_rendertarget_ao.cpp.
 FSR3Wrapper.cpp            R5: vkUpscalerFsr.cpp.
 NGXWrapper.cpp             R5: vkStreamline.cpp.
 R_Backend_LOD.cpp          R5: R_LOD curve ported into r5.cpp (set_LOD).
@@ -171,7 +172,7 @@ Sharing candidates still open
 - Spot and point shadow matrices: light.cpp (R4) against build_spot_xform and
   build_point_xform in r5_smap_light.cpp. Needs light.cpp's owner to extract.
 - Sun accumulation hull: r4_rendertarget_accum_direct.cpp against
-  g_sun_hull_corners in r5_rendertarget_accum.cpp (same corner and face table
+  g_sun_hull_corners in r5_rendertarget_sun.cpp (same corner and face table
   as R_sun_fit.h's clip_corners/clip_facetable).
 - Rain shadow fit: r4_R_rain.cpp against render_rain_smap in r5_smap_rain.cpp
   (the same wform/cuboid pattern as the sun).

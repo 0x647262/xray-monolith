@@ -250,7 +250,7 @@ public:
 		m_type = type;
 	}
 	virtual LT get_type() { return m_type; }
-	//	Occlusion state access. Public because CRenderTarget::phase_occq (r5_rendertarget_accum.cpp) writes it; CRender's
+	//	Occlusion state access. Public because CRenderTarget::phase_occq (r5_rendertarget_occq.cpp) writes it; CRender's
 	//	harvest and accessor use the same entry points. `slot` < R5_OCCQ_FACE_SLOTS: point face 0..5, or 0 for a spot.
 	OccqFace& occq_face(u32 slot) { return m_occq_face[slot]; }
 	const OccqFace& occq_face(u32 slot) const { return m_occq_face[slot]; }

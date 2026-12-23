@@ -263,7 +263,7 @@ static void r5_probe_minmax_sm(R5_ShaderOptions& o)
 				o.dx10_minmax_sm = CRender::MMSM_AUTODETECT;
 		}
 		//	R4 also sets o.dx10_minmax_sm_screenarea_threshold here; R5's frame gate (r5_use_minmax_sm_this_frame,
-		//	r5_rendertarget_accum.cpp) resolves the same per-vendor threshold locally.
+		//	r5_rendertarget_sun.cpp) resolves the same per-vendor threshold locally.
 	}
 }
 

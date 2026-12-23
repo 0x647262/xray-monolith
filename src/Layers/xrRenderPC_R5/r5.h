@@ -30,10 +30,12 @@
 //	r5_scene_static.cpp and r5_scene.cpp.
 struct R5StaticFrame;
 struct R5RenderFrame;
+struct R5DynamicLeaf;
 
 class IBlender;
 class CModelPool;
 class dxRender_Visual;
+class CKinematics;
 class CRenderTarget;
 class CDetailManager;
 class IRender_DetailModel;
@@ -835,10 +837,10 @@ public:
 	//	immediately: a lens element never reaches R4's HUD/cam-attached containers the ordinary way and must never reach m_forward
 	//	here. R5 has no dsgraph, so these three stand in for R4's mapHUD/mapScopeHUD/mapScopeHUDSorted. `key` is EPS for the back
 	//	lens (R4 front-pins it) or distSQ for the other two (ascending / strict-descending back-to-front).
-	//	No hud/cam flags: every lens shader lives on a weapon scope mesh, reached through add_Dynamic's switch (gated on m_in_hud
+	//	No hud/cam flags: every lens shader lives on a weapon scope mesh, reached through route_dynamic_lens (gated on m_in_hud
 	//	there). render_scene_static carries the identical switch, ungated on m_in_hud, as a defensive counterpart R4 lacks.
 	//	R4's mapHUD is also where ordinary (non-strict-B2F, non-wallmark, non-cam) HUD geometry lands, with the same EPS-vs-distSQ
-	//	ascending sort and single drain as type 1. `is_lens` is the discriminator: add_Dynamic's plain-HUD arm collects into
+	//	ascending sort and single drain as type 1. `is_lens` is the discriminator: draw_dynamic_leaf's plain-HUD arm collects into
 	//	m_scope_back with is_lens=false and so drains alongside type 1. EPS is far below any real distSQ, so a type-1 entry sorts first.
 	struct ScopeLenseEntry
 	{
@@ -852,13 +854,13 @@ public:
 		//	never recomputed here.
 		float ssa;
 		//	m_scope_back only: TRUE for a type-1 lens entry (the single-pass draw_scope shape, key=EPS), FALSE for an ordinary HUD
-		//	entry deferred from add_Dynamic's plain `else` arm (the pass-loop shape, key=distSQ); see render_scope_hud(). Ignored by
+		//	entry deferred by draw_dynamic_leaf (the pass-loop shape, key=distSQ); see render_scope_hud(). Ignored by
 		//	m_scope_zwrite/m_scope_reticle, which never mix entry shapes.
 		bool is_lens;
 		//	val_fCustomFOV at push time (R4's item.fov on mapHUD/mapScopeHUD/mapScopeHUDSorted); 0 for the static walk's entries.
 		float fov = 0.f;
 	};
-	//	Type 1: back lens, and ordinary HUD geometry deferred from add_Dynamic's plain `else` arm. R4's mapHUD is one container
+	//	Type 1: back lens, and ordinary HUD geometry deferred by draw_dynamic_leaf. R4's mapHUD is one container
 	//	for both (see ScopeLenseEntry and render_scope_hud() for how they share one sort and drain).
 	xr_vector<ScopeLenseEntry> m_scope_back;
 	//	Type 2: zwrite lens. R4's mapScopeHUD: drained under HUD projection with G-buffer colour slot 3 redirected to
@@ -867,7 +869,7 @@ public:
 	//	Type 3: reticle. R4's mapScopeHUDSorted, drained strict back-to-front by phase_3DSSReticle, between motion blur and the
 	//	blur-pyramid rebuild.
 	xr_vector<ScopeLenseEntry> m_scope_reticle;
-	//	o.ssfx_core only. R4's HUDMask: the ordinary opaque HUD geometry add_Dynamic's final arm draws into the G-buffer (not
+	//	o.ssfx_core only. R4's HUDMask: the ordinary opaque HUD geometry draw_dynamic_leaf draws into the G-buffer (not
 	//	cam-attached, not a custom-FOV attachment, not a lens), collected a second time so the post-TAA full-resolution HUD pass
 	//	(CRenderTarget::phase_ssfx_hudfull) can redraw it without jitter into rt_ssfx_taa + rt_tempzb. Ascending key = distSQ, as
 	//	R4's mapDSGraphItems sort; cleared by render_hudfull and with the other walk lists.
@@ -1562,6 +1564,20 @@ protected:
 	virtual void ScreenshotImpl(ScreenshotMode, LPCSTR, CMemoryWriter*);
 
 private:
+	//	add_Dynamic's steps (r5_scene_dynamic.cpp): the two containers that unwrap into further add_Dynamic calls, then
+	//	a leaf's steps in call order.
+	void add_dynamic_particle_group(dxRender_Visual* V, Fmatrix* xform);
+	void add_dynamic_skeleton(CKinematics* pV, Fmatrix* xform, bool smap);
+	//	False when the leaf takes no further part; else leaf.e and leaf.ssa are set.
+	bool gate_dynamic_leaf(R5DynamicLeaf& leaf);
+	void file_dynamic_distort(const R5DynamicLeaf& leaf);
+	//	True when the 3DSS lens switch took the leaf (queued or swallowed).
+	bool route_dynamic_lens(const R5DynamicLeaf& leaf);
+	//	True when nothing is left to draw now: the leaf was filed for a later pass, has no element, or is a blended caster
+	//	that this shadow capture only notes.
+	bool defer_dynamic_leaf(const R5DynamicLeaf& leaf);
+	void draw_dynamic_leaf(const R5DynamicLeaf& leaf);
+	void report_dynamic_nothing_drawn(dxRender_Visual* V, float distSQ);
 	//	render_scene_static's phases, in call order (r5_scene_static.cpp).
 	void render_static_reset();
 	void render_static_level_tables();

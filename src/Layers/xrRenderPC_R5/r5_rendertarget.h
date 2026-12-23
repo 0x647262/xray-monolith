@@ -104,7 +104,7 @@ struct SPass;
 void r5_prewarm_emit_spass(R5PrewarmEmitFn emit, void* ctx, SPass* pass, const SDeclaration* decl, VkFormat color);
 
 //	phase_accumulate's per-frame and per-light state, shared by its step routines
-//	(r5_rendertarget_accum.cpp), and the elements it draws through.
+//	(r5_rendertarget_accum_internal.h), and the elements it draws through.
 class CLight_R5;
 struct R5AccumPass;
 struct R5AccumFrame;

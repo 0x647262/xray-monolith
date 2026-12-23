@@ -358,6 +358,164 @@ static void r5_render_hud_ui3d()
 	}
 }
 
+//	Distance squared from the camera to the entry's bounding-sphere centre in world space.
+static float r5_forward_dist_sq(const CRender::ForwardEntry& f)
+{
+	Fvector c;
+	f.xform.transform_tiny(c, f.v->vis.sphere.P);
+	return c.distance_to_sqr(Device.vCameraPosition);
+}
+
+//	Only the strict-B2F half is depth-ordered, as in R4: R4 sorts non-strict forward elements by a pointer-built sortKey
+//	(r__dsgraph_types.h), not distance, and only the strict list (mapDynamicSorted.Sorted) is back to front. Sorting
+//	the whole list would reorder the iPriority/2 half (water, the R1-era `vert` fences) against DX11. stable_partition
+//	keeps the non-strict elements first in insertion order, an approximation (R4's order depends on allocator placement
+//	and is not stable there either) that differs only where two non-strict blended elements overlap. Non-strict then
+//	strict is R4's order. Back to front for the strict tail is what bStrictB2F means: these elements test depth but do
+//	not write it, so draw order alone resolves two blended layers (unsorted, a weapon lens and its reticle can land in
+//	either order). Distance is to the visual's bounding-sphere centre in world space. R4 drains its static strict list,
+//	then its dynamic one, then the custom-FOV one (r_dsgraph_render_sorted); only the static walk files entries without
+//	an object.
+//	Returns where the strict-B2F tail begins.
+static auto r5_sort_forward(xr_vector<CRender::ForwardEntry>& forward)
+{
+	const auto strict_list = [](const CRender::ForwardEntry& f) { return !f.robj ? 0 : f.fov == 0.f ? 1 : 2; };
+	const auto strict_begin =
+		std::stable_partition(forward.begin(), forward.end(),
+		                      [](const CRender::ForwardEntry& f) { return !f.e->flags.bStrictB2F; });
+	std::sort(strict_begin, forward.end(),
+	          [&](const CRender::ForwardEntry& a, const CRender::ForwardEntry& b)
+	          {
+		          const int list_a = strict_list(a), list_b = strict_list(b);
+		          if (list_a != list_b)
+			          return list_a < list_b;
+		          return r5_forward_dist_sq(a) > r5_forward_dist_sq(b);
+	          });
+	return strict_begin;
+}
+
+//	Third bucket: eSA_CamAttached attachments without a field of view of their own, all strict-B2F here (R4's
+//	mapCamAttachedSorted.Sorted slot, the tail of r_dsgraph_render_sorted after the sorted HUD; the non-strict ones draw
+//	in r5_render_cam_deferred). They carry hud==TRUE too (RenderCamAttached holds set_HUD(TRUE)) but need the CAM
+//	projection, so they are excluded from render_scene_forward's hud passes and drawn under
+//	CHudInitializer(2) (the int overload, which alone reaches SetCamMode).
+static void r5_draw_forward_cam(const xr_vector<CRender::ForwardEntry>& forward)
+{
+	bool any_cam = false;
+	for (const CRender::ForwardEntry& f : forward)
+		if (f.cam) { any_cam = true; break; }
+	if (any_cam)
+	{
+		CHudInitializer cam_xform(2);
+		RImplementation.rmNear();
+		for (const CRender::ForwardEntry& f : forward)
+		{
+			if (!f.cam)
+				continue;
+			//	Flagged HUD: CHudInitializer(2) is the CAM projection, HUD-adjacent.
+			r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, vkDemandHUD, EVkDemandPath::Forward);
+		}
+		RImplementation.rmNormal();
+	}
+}
+
+//	Which pass each blended element drew in, and the two constants the reticle shader reads. The reticle is a pure
+//	screen-space fetch (s_base.Load(pos2d.xyz) sized from screen_res and m_hud_params), so a wrong factor walks the Load
+//	off the 512px texture and returns zero, which looks like depth occlusion. hud 0 means the element never got the HUD
+//	depth range (depth is live); hud non-zero exonerates depth, leaving the constants.
+static void r5_report_forward(const xr_vector<CRender::ForwardEntry>& forward, u32 fade_portals_drained)
+{
+	static u32 s_fwd_last = 0;
+	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_fwd_last, 10000))
+	{
+		u32 world = 0, hud = 0, cam = 0, water_drawn = 0;
+		//	Count unique water visuals (entries with distinct v pointers). Small fixed-size table because
+		//	this runs inside a wall-clock gate and the list is bounded per frame. Unique ~ total means
+		//	distinct tiles; unique << total means repeated draws.
+		const dxRender_Visual* wv_seen[256] = {};
+		u32 water_unique = 0;
+		for (const CRender::ForwardEntry& f : forward)
+		{
+			//	Cam is checked first: cam entries carry hud==TRUE too (see ForwardEntry), so this must stay an if/else-if chain or a
+			//	cam entry counts in both buckets.
+			if (f.cam)
+				++cam;
+			else if (f.hud)
+				++hud;
+			else
+				++world;
+			if (f.e->flags.isWater)
+			{
+				++water_drawn;
+				u32 j = 0;
+				for (; j < water_unique; ++j)
+					if (wv_seen[j] == f.v) break;
+				if (j == water_unique && water_unique < 256)
+					wv_seen[water_unique++] = f.v;
+			}
+		}
+		const Fvector4& hp = g_pGamePersistent->m_pGShaderConstants->hud_params;
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK forward: %u world, %u hud, %u cam | water %u drawn (%u unique visuals) | "
+		    "screen_res %ux%u | hud_params %.4f %.4f %.4f %.4f | "
+		    "heap-pressure mip skip %u | fade portals %u",
+		    world, hud, cam, water_drawn, water_unique,
+		    Device.dwWidth, Device.dwHeight, hp.x, hp.y, hp.z, hp.w,
+		    HWVK.HeapPressureSkip(), fade_portals_drained);
+
+		//	Every texture the HUD forward elements sample, with its ACTUAL extent. The reticle shader sizes its lookup from a
+		//	hardcoded 512.0 and reads with s_base.Load, so a texture that arrived smaller (r5_load_dds does that under heap
+		//	pressure, also on UI textures) sends the Load off the image and returns zero, which looks like depth occlusion.
+		for (const CRender::ForwardEntry& f : forward)
+		{
+			if (!f.hud || !f.e || f.e->passes.empty())
+				continue;
+			SPass& P = *f.e->passes[0];
+			if (!P.T._get() || P.T->empty())
+				continue;
+			for (u32 i = 0; i < P.T->size(); ++i)
+			{
+				CTexture* t = (*P.T)[i].second._get();
+				if (!t)
+					continue;
+				//	IScopeLense is the field to read. add_Dynamic routes a HUD lens into the scope queues while scope_3D_fake_enabled
+				//	is on, and drops types 2 and 3 while it is off, so a non-zero value here is a type-1 lens drawn as ordinary HUD
+				//	geometry, distance-sorted against the glass in front of it: look at the sort, not the depth range.
+				RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK hud tex: '%s' slot %u  %ux%u | scope lens %u%s",
+				    t->cName.c_str(), (*P.T)[i].first, t->get_Width(), t->get_Height(),
+				    u32(f.e->flags.iScopeLense),
+				    (512 == t->get_Width() || 0 == t->get_Width() || strstr(t->cName.c_str(), "$user$"))
+				        ? "" : "  <-- not 512, Load will miss");
+			}
+		}
+	}
+}
+
+//	Shader bus object masks, forward and sorted world meshes into the coverage targets, then forward HUD
+//	meshes under the HUD projection (R4's r_dsgraph_render_bus_forward; the HUD part extends it to the
+//	strict HUD entries R5 keeps in this list). Cam-attached entries are not redrawn here.
+static void r5_replay_forward_bus_mask(const xr_vector<CRender::ForwardEntry>& forward)
+{
+	if (g_r5_bus_forward)
+	{
+		bool hud_any = false;
+		for (const CRender::ForwardEntry& f : forward)
+			if (!f.cam && r5_bus_mask_wants_forward(f.bus_tag))
+			{
+				hud_any = hud_any || f.hud;
+				r5_bus_mask_capture(f.hud ? R5_BUSMASK_FORWARD_HUD : R5_BUSMASK_FORWARD, f.v, f.e, f.xform, f.robj,
+				                    calcLOD(f.ssa, f.v->vis.sphere.R), f.fov, f.bus_tag);
+			}
+		if (hud_any)
+		{
+			CHudInitializer hud_xform(true);
+			RImplementation.rmNear();
+			r5_bus_mask_replay_forward_hud();
+			RImplementation.rmNormal();
+		}
+	}
+	r5_bus_mask_replay_forward();
+}
+
 //	Forward-blended geometry held back from the G-buffer. These write alpha-blended colour into the LDR
 //	image AFTER the composite has tonemapped it (R4's rt_Generic_0; rt_scene here, the swapchain without bloom), so
 //	they never pass through the tonemap curve, exposure or fog. The caller binds that image at slot 0 with rt_Depth
@@ -377,12 +535,6 @@ void CRender::render_scene_forward()
 		render_scene_particles();
 		fade_portals_render();
 		render_renderable_ui();
-	};
-	const auto dist_sq = [](const ForwardEntry& f)
-	{
-		Fvector c;
-		f.xform.transform_tiny(c, f.v->vis.sphere.P);
-		return c.distance_to_sqr(Device.vCameraPosition);
 	};
 	//	R4's fluid volume is a strict-sorted static visual (shader "fluid3d_stub", sorting(2, true)), so it draws back to
 	//	front among the static strict entries and ahead of every dynamic one. A volume draw changes targets, so the
@@ -412,31 +564,10 @@ void CRender::render_scene_forward()
 		r5_bus_mask_replay_forward();
 		return;
 	}
-	//	Only the strict-B2F half is depth-ordered, as in R4: R4 sorts non-strict forward elements by a pointer-built sortKey
-	//	(r__dsgraph_types.h), not distance, and only the strict list (mapDynamicSorted.Sorted) is back to front. Sorting
-	//	the whole list would reorder the iPriority/2 half (water, the R1-era `vert` fences) against DX11. stable_partition
-	//	keeps the non-strict elements first in insertion order, an approximation (R4's order depends on allocator placement
-	//	and is not stable there either) that differs only where two non-strict blended elements overlap. Non-strict then
-	//	strict is R4's order. Back to front for the strict tail is what bStrictB2F means: these elements test depth but do
-	//	not write it, so draw order alone resolves two blended layers (unsorted, a weapon lens and its reticle can land in
-	//	either order). Distance is to the visual's bounding-sphere centre in world space. R4 drains its static strict list,
-	//	then its dynamic one, then the custom-FOV one (r_dsgraph_render_sorted); only the static walk files entries without
-	//	an object.
-	const auto strict_list = [](const ForwardEntry& f) { return !f.robj ? 0 : f.fov == 0.f ? 1 : 2; };
-	const auto strict_begin =
-		std::stable_partition(m_forward.begin(), m_forward.end(),
-		                      [](const ForwardEntry& f) { return !f.e->flags.bStrictB2F; });
-	std::sort(strict_begin, m_forward.end(),
-	          [&](const ForwardEntry& a, const ForwardEntry& b)
-	          {
-		          const int list_a = strict_list(a), list_b = strict_list(b);
-		          if (list_a != list_b)
-			          return list_a < list_b;
-		          return dist_sq(a) > dist_sq(b);
-	          });
+	const auto strict_begin = r5_sort_forward(m_forward);
 
 	//	Census: fade_portals_render() below clears m_faded_portals the moment it drains it, so the count is
-	//	snapshotted before the hud_pass loop reaches it (the '* VK forward:' line below carries it).
+	//	snapshotted before the hud_pass loop reaches it (r5_report_forward prints it).
 	const u32 fade_portals_drained = u32(m_faded_portals.size());
 	for (int hud_pass = 0; hud_pass < 2; ++hud_pass)
 	{
@@ -493,7 +624,7 @@ void CRender::render_scene_forward()
 				continue;
 			//	Every volume precedes the first dynamic entry
 			if (!hud_pass)
-				draw_fluids(f.robj ? 0.f : dist_sq(f));
+				draw_fluids(f.robj ? 0.f : r5_forward_dist_sq(f));
 			draw_entry(f);
 		}
 		if (hud_pass)
@@ -502,119 +633,9 @@ void CRender::render_scene_forward()
 			draw_fluids(0.f);
 	}
 
-	//	Third bucket: eSA_CamAttached attachments without a field of view of their own, all strict-B2F here (R4's
-	//	mapCamAttachedSorted.Sorted slot, the tail of r_dsgraph_render_sorted after the sorted HUD; the non-strict ones draw
-	//	in r5_render_cam_deferred). They carry hud==TRUE too (RenderCamAttached holds set_HUD(TRUE)) but need the CAM
-	//	projection, so they are excluded from the hud pass above and drawn under CHudInitializer(2) (the int overload, which
-	//	alone reaches SetCamMode).
-	{
-		bool any_cam = false;
-		for (const ForwardEntry& f : m_forward)
-			if (f.cam) { any_cam = true; break; }
-		if (any_cam)
-		{
-			CHudInitializer cam_xform(2);
-			rmNear();
-			for (const ForwardEntry& f : m_forward)
-			{
-				if (!f.cam)
-					continue;
-				//	Flagged HUD: CHudInitializer(2) is the CAM projection, HUD-adjacent.
-				r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, vkDemandHUD, EVkDemandPath::Forward);
-			}
-			rmNormal();
-		}
-	}
-
-	//	Which pass each blended element drew in, and the two constants the reticle shader reads. The reticle is a pure
-	//	screen-space fetch (s_base.Load(pos2d.xyz) sized from screen_res and m_hud_params), so a wrong factor walks the Load
-	//	off the 512px texture and returns zero, which looks like depth occlusion. hud 0 means the element never got the HUD
-	//	depth range (depth is live); hud non-zero exonerates depth, leaving the constants.
-	static u32 s_fwd_last = 0;
-	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_fwd_last, 10000))
-	{
-		u32 world = 0, hud = 0, cam = 0, water_drawn = 0;
-		//	Count unique water visuals (entries with distinct v pointers). Small fixed-size table because
-		//	this runs inside a wall-clock gate and the list is bounded per frame. Unique ~ total means
-		//	distinct tiles; unique << total means repeated draws.
-		const dxRender_Visual* wv_seen[256] = {};
-		u32 water_unique = 0;
-		for (const ForwardEntry& f : m_forward)
-		{
-			//	Cam is checked first: cam entries carry hud==TRUE too (see ForwardEntry), so this must stay an if/else-if chain or a
-			//	cam entry counts in both buckets.
-			if (f.cam)
-				++cam;
-			else if (f.hud)
-				++hud;
-			else
-				++world;
-			if (f.e->flags.isWater)
-			{
-				++water_drawn;
-				u32 j = 0;
-				for (; j < water_unique; ++j)
-					if (wv_seen[j] == f.v) break;
-				if (j == water_unique && water_unique < 256)
-					wv_seen[water_unique++] = f.v;
-			}
-		}
-		const Fvector4& hp = g_pGamePersistent->m_pGShaderConstants->hud_params;
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK forward: %u world, %u hud, %u cam | water %u drawn (%u unique visuals) | "
-		    "screen_res %ux%u | hud_params %.4f %.4f %.4f %.4f | "
-		    "heap-pressure mip skip %u | fade portals %u",
-		    world, hud, cam, water_drawn, water_unique,
-		    Device.dwWidth, Device.dwHeight, hp.x, hp.y, hp.z, hp.w,
-		    HWVK.HeapPressureSkip(), fade_portals_drained);
-
-		//	Every texture the HUD forward elements sample, with its ACTUAL extent. The reticle shader sizes its lookup from a
-		//	hardcoded 512.0 and reads with s_base.Load, so a texture that arrived smaller (r5_load_dds does that under heap
-		//	pressure, also on UI textures) sends the Load off the image and returns zero, which looks like depth occlusion.
-		for (const ForwardEntry& f : m_forward)
-		{
-			if (!f.hud || !f.e || f.e->passes.empty())
-				continue;
-			SPass& P = *f.e->passes[0];
-			if (!P.T._get() || P.T->empty())
-				continue;
-			for (u32 i = 0; i < P.T->size(); ++i)
-			{
-				CTexture* t = (*P.T)[i].second._get();
-				if (!t)
-					continue;
-				//	IScopeLense is the field to read. add_Dynamic routes a HUD lens into the scope queues while scope_3D_fake_enabled
-				//	is on, and drops types 2 and 3 while it is off, so a non-zero value here is a type-1 lens drawn as ordinary HUD
-				//	geometry, distance-sorted against the glass in front of it: look at the sort, not the depth range.
-				RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK hud tex: '%s' slot %u  %ux%u | scope lens %u%s",
-				    t->cName.c_str(), (*P.T)[i].first, t->get_Width(), t->get_Height(),
-				    u32(f.e->flags.iScopeLense),
-				    (512 == t->get_Width() || 0 == t->get_Width() || strstr(t->cName.c_str(), "$user$"))
-				        ? "" : "  <-- not 512, Load will miss");
-			}
-		}
-	}
-	//	Shader bus object masks, forward and sorted world meshes into the coverage targets, then forward HUD
-	//	meshes under the HUD projection (R4's r_dsgraph_render_bus_forward; the HUD part extends it to the
-	//	strict HUD entries R5 keeps in this list). Cam-attached entries redrew above.
-	if (g_r5_bus_forward)
-	{
-		bool hud_any = false;
-		for (const ForwardEntry& f : m_forward)
-			if (!f.cam && r5_bus_mask_wants_forward(f.bus_tag))
-			{
-				hud_any = hud_any || f.hud;
-				r5_bus_mask_capture(f.hud ? R5_BUSMASK_FORWARD_HUD : R5_BUSMASK_FORWARD, f.v, f.e, f.xform, f.robj,
-				                    calcLOD(f.ssa, f.v->vis.sphere.R), f.fov, f.bus_tag);
-			}
-		if (hud_any)
-		{
-			CHudInitializer hud_xform(true);
-			rmNear();
-			r5_bus_mask_replay_forward_hud();
-			rmNormal();
-		}
-	}
-	r5_bus_mask_replay_forward();
+	r5_draw_forward_cam(m_forward);
+	r5_report_forward(m_forward, fade_portals_drained);
+	r5_replay_forward_bus_mask(m_forward);
 	m_forward_count = (u32)m_forward.size();
 	m_forward.clear();
 }
@@ -664,7 +685,7 @@ void r5_render_cam_deferred()
 //	3DSS types 1/2 (back/zwrite lens), R4's r_dsgraph_render_hud. Called from the R5P_hud block right after
 //	g_hud->Render_Last() returns, while its CHudInitializer(true) bracket is still live (R4 holds it for the whole of
 //	r_dsgraph_render_hud). Type 1 (m_scope_back) drains under that block's rmNear(), ahead of its rmNormal(), matching
-//	R4's mapHUD drain under the first rmNear()/rmNormal() pair. m_scope_back is R4's mapHUD itself: add_Dynamic's plain
+//	R4's mapHUD drain under the first rmNear()/rmNormal() pair. m_scope_back is R4's mapHUD itself: draw_dynamic_leaf's plain
 //	HUD arm collects into the SAME list, keyed on distSQ, so it sorts and drains here alongside type 1 in one pass (R4's
 //	single r_dsgraph_render_graph_sorted(mapHUD); see ScopeLenseEntry in r5.h). Type 2 (m_scope_zwrite) drains AFTER
 //	this function's rmNormal(): R4's mapScopeHUD block runs after the first rmNormal(), under the NORMAL depth range
@@ -691,7 +712,7 @@ void CRender::render_scope_hud()
 	if (!m_scope_back.empty())
 	{
 		//	This list mixes type-1 lens entries (key=EPS, is_lens=true) with ordinary HUD geometry deferred
-		//	from add_Dynamic's plain `else` arm (key=distSQ, is_lens=false); R4's mapHUD shares both.
+		//	from draw_dynamic_leaf (key=distSQ, is_lens=false); R4's mapHUD shares both.
 		//	DSGraphItem<float,false>::operator< (R4's mapHUD is Reverse=false) is plain ascending sortKey,
 		//	matching R4's single std::sort(mapHUD) call. EPS is many orders of magnitude below any real
 		//	distSQ, so every lens entry sorts ahead of every ordinary entry, as in R4.
@@ -721,7 +742,7 @@ void CRender::render_scope_hud()
 				apply_lmaterial();
 				const float LOD = calcLOD(s.ssa, s.v->vis.sphere.R);
 				set_LOD(LOD);
-				//	Ordinary HUD entry replay of add_Dynamic's own per-pass draw arm: real ssa (s.ssa),
+				//	Ordinary HUD entry replay of draw_dynamic_leaf's own per-pass draw loop: real ssa (s.ssa),
 				//	touched per pass like the dynamic immediate site.
 				r5_vk_demand_touch_pass(s.e->passes[iPass]._get(), s.ssa,
 				    r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::ScopeHud);

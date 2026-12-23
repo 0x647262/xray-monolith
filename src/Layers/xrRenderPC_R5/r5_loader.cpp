@@ -1078,94 +1078,53 @@ struct R5WarmEnvironment
 	}
 };
 
-void CRender::PrewarmPipelines()
+extern int r__vk_prewarm_ms;
+
+//	The manager's running totals before the walk, which the report subtracts.
+struct R5PipelineTotals
 {
-	//	Budget and on/off switch, in milliseconds of load time; 0 is off. A pre-warm that doubles level load is
-	//	a worse trade than the hitch it removes, so the walk stops at the budget and logs how far it got. A
-	//	cold VkPipelineCache is the expensive case; the next load of the same level reads the driver's blobs
-	//	back and finishes well inside the budget.
-	extern int r__vk_prewarm_ms;
-	if (r__vk_prewarm_ms <= 0 || !Target || Visuals.empty())
-		return;
+	u32 builds = PipelineManagerVK.builds;
+	u32 misses = PipelineManagerVK.misses;
+	u32 failures = PipelineManagerVK.failures;
+	u32 hits = PipelineManagerVK.hits;
+	u32 fb_valid = PipelineManagerVK.feedback_valid.load();
+	u32 fb_hits = PipelineManagerVK.feedback_cache_hits.load();
+};
 
-	//	The scopes every pass below draws into (r5_build_warm_scopes has the
-	//	phase-by-phase derivation); nothing to warm without a G-buffer.
-	R5WarmScopes scopes;
-	if (!r5_build_warm_scopes(*this, scopes))
-		return;
-	const R5WarmScope& gbuf = scopes.gbuf;
-	const VkFormat* const gcolor = gbuf.color;
-	const u32 gcount = gbuf.count;
-	const VkFormat gdepth = gbuf.depth;
-	const R5WarmScope& shadow = scopes.shadow;
-	const VkFormat sdepth = shadow.depth;
-
-	//	Every element rimp_select_sh_static can hand back in PHASE_NORMAL: HQ, LQ
-	//	and E[3], the far-terrain element the landscape arm selects past 240 m.
-	//	The shadow walk always gets SE_R2_SHADOW, handled separately below.
-	static const int scene_elements[3] = {SE_R2_NORMAL_HQ, SE_R2_NORMAL_LQ, 3};
-	//	rimp_select_sh_dynamic's two PHASE_NORMAL picks; dynamics never get E[3].
-	static const int dynamic_elements[2] = {SE_R2_NORMAL_HQ, SE_R2_NORMAL_LQ};
-
-	const R5WarmScope& fwd = scopes.fwd;
-	const R5WarmScope& fwd_water = scopes.fwd_water;
-	const R5WarmScope& wmark = scopes.wmark;
-	const R5WarmScope& accum = scopes.accum;
-	const R5WarmScope& bloom_emissive = scopes.bloom_emissive;
-
-	//	`t` is the walk-and-drain budget clock, started after the built-in passes are collected: collecting
-	//	compiles any missing built-in shader (DXC on a cold cache), which must not eat the budget the drain is
-	//	meant to spend. `t_total` times the whole call for the summary line.
-	CTimer t_total;
-	t_total.Start();
+//	One level pre-warm (CRender::PrewarmPipelines): what its steps share and the steps, one per content class, in the
+//	order they run. Each step only queues; Drain builds.
+struct R5LevelWarm
+{
+	CRender& R;
+	const R5WarmScopes& scopes;
+	//	The same water routing predicate render_scene_static applies
+	//	(o.ssfx_water || ssfx_ice_on()). The ice material resolves lazily, so
+	//	on a first load this is usually false and the ordinary path is warmed.
+	bool ice_routed = false;
+	//	The walk-and-drain budget clock, started by the caller after the built-in passes are collected.
 	CTimer t;
-	const u32 builds_before = PipelineManagerVK.builds;
-	const u32 misses_before = PipelineManagerVK.misses;
-	const u32 failures_before = PipelineManagerVK.failures;
-	const u32 hits_before = PipelineManagerVK.hits;
-	const u32 fb_valid_before = PipelineManagerVK.feedback_valid.load();
-	const u32 fb_hits_before = PipelineManagerVK.feedback_cache_hits.load();
 	u32 visited = 0, attempted = 0;
 	u32 skipped_decl = 0;
 	bool budget_hit = false;
 	R5WarmSeen seen;
 	R5WarmQueue queue;
-	queue.items.reserve(1024);
-	//	Built-in lighting/SSFX/post passes first: they are few, the most expensive to
-	//	compile, and every frame that uses a new light type or effect stalls on them,
-	//	so they head the queue the drain pulls from. Collecting only resolves shaders
-	//	and states; it builds nothing.
-	{
-		R5RawWarmCtx builtin_ctx{&seen, &queue, R5W_BUILTIN};
-		Target->CollectPrewarmPasses(r5_raw_warm_emit, &builtin_ctx);
-		r5_ui3d_atlas_offer_pp(r5_raw_warm_emit, &builtin_ctx);
-		//	Compiles the icon material here, outside the walk's budget
-		if (scopes.icons.ok)
-			Target->ui_icons_shader(-1);
-	}
-	//	Held for the whole call, like particle_geom below: queued keys name these declarations.
-	R5WarmEnvironment environment;
-	environment.Collect(scopes, o.ssfx_rain != 0, seen, queue, skipped_decl);
-	const float collect_ms = t_total.GetElapsed_ms_f();
-	t.Start();
-	//	Held for the whole call, not scoped to pass 4b: queued keys name the
-	//	F_LIT declaration this creates, and the drain runs after the walk.
-	ref_geom particle_geom;
+
+	//	Every element rimp_select_sh_static can hand back in PHASE_NORMAL: HQ, LQ
+	//	and E[3], the far-terrain element the landscape arm selects past 240 m.
+	//	The shadow walk always gets SE_R2_SHADOW, handled separately.
+	static constexpr int scene_elements[3] = {SE_R2_NORMAL_HQ, SE_R2_NORMAL_LQ, 3};
 
 	//	One budget for every pass: the first check to see it spent latches
 	//	budget_hit and every later pass falls through.
-	auto over_budget = [&]() -> bool
+	bool over_budget()
 	{
 		if (!budget_hit && t.GetElapsed_ms() >= u32(r__vk_prewarm_ms))
 			budget_hit = true;
 		return budget_hit;
-	};
-	//	The same water routing predicate render_scene_static applies
-	//	(o.ssfx_water || ssfx_ice_on()). The ice material resolves lazily, so
-	//	on a first load this is usually false and the ordinary path is warmed.
-	const bool ice_routed = ssfx_ice_on();
-	auto warm_element = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 category,
-	                        u32 pass_count = u32(-1))
+	}
+
+	void warm_element(ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 category,
+	                  u32 pass_count = u32(-1))
 	{
 		if (!E || !decl || !sc.ok)
 			return;
@@ -1176,74 +1135,98 @@ void CRender::PrewarmPipelines()
 			r5_warm_pass(*E->passes[p], decl, sc.count, sc.color, sc.depth, seen, true, queue, category,
 			             &skipped_decl);
 		}
-	};
+	}
 
-	for (dxRender_Visual* V : Visuals)
+	//	Built-in lighting/SSFX/post passes first: they are few, the most expensive to
+	//	compile, and every frame that uses a new light type or effect stalls on them,
+	//	so they head the queue the drain pulls from. Collecting only resolves shaders
+	//	and states; it builds nothing.
+	void WarmBuiltinPasses()
 	{
-		if (t.GetElapsed_ms() >= u32(r__vk_prewarm_ms))
-		{
-			budget_hit = true;
-			break;
-		}
-		if (!V || !V->shader)
-			continue;
-		//	The declaration lives on the visual's mesh. MT_HIERRARHY carries no
-		//	geometry and MT_LOD draws in the impostor pass; everything else in a
-		//	level's Visuals[] is one of these two mesh classes.
-		IRender_Mesh* M = nullptr;
-		switch (V->Type)
-		{
-		case MT_NORMAL:
-		case MT_PROGRESSIVE: M = static_cast<Fvisual*>(V); break;
-		case MT_TREE_ST:
-		case MT_TREE_PM: M = static_cast<FTreeVisual*>(V); break;
-		default: continue;
-		}
-		if (!M->rm_geom || !M->rm_geom->dcl)
-			continue;
-		const SDeclaration* decl = M->rm_geom->dcl._get();
-		++visited;
+		R5RawWarmCtx builtin_ctx{&seen, &queue, R5W_BUILTIN};
+		R.Target->CollectPrewarmPasses(r5_raw_warm_emit, &builtin_ctx);
+		r5_ui3d_atlas_offer_pp(r5_raw_warm_emit, &builtin_ctx);
+		//	Compiles the icon material here, outside the walk's budget
+		if (scopes.icons.ok)
+			R.Target->ui_icons_shader(-1);
+	}
 
-		for (int id : scene_elements)
+	//	Pass 1 - the static world: every level visual in the G-buffer scope and the shadow scope.
+	void WarmStaticBase()
+	{
+		const R5WarmScope& gbuf = scopes.gbuf;
+		const VkFormat* const gcolor = gbuf.color;
+		const u32 gcount = gbuf.count;
+		const VkFormat gdepth = gbuf.depth;
+		const VkFormat sdepth = scopes.shadow.depth;
+
+		for (dxRender_Visual* V : R.Visuals)
 		{
-			ShaderElement* E = V->shader->E[id]._get();
-			if (!E)
-				continue;
-			//	render_scene_static's routing, so the G-buffer formats are only
-			//	applied to elements that actually draw into the G-buffer.
-			if ((r5_element_route(*E, false, false, false) & (R5_ROUTE_FORWARD | R5_ROUTE_WMARK)) ||
-				(E->flags.isWater && (o.ssfx_water || ice_routed)))
-				continue;
-			for (u32 p = 0; p < E->passes.size(); ++p)
+			if (t.GetElapsed_ms() >= u32(r__vk_prewarm_ms))
 			{
-				if (!E->passes[p])
+				budget_hit = true;
+				break;
+			}
+			if (!V || !V->shader)
+				continue;
+			//	The declaration lives on the visual's mesh. MT_HIERRARHY carries no
+			//	geometry and MT_LOD draws in the impostor pass; everything else in a
+			//	level's Visuals[] is one of these two mesh classes.
+			IRender_Mesh* M = nullptr;
+			switch (V->Type)
+			{
+			case MT_NORMAL:
+			case MT_PROGRESSIVE: M = static_cast<Fvisual*>(V); break;
+			case MT_TREE_ST:
+			case MT_TREE_PM: M = static_cast<FTreeVisual*>(V); break;
+			default: continue;
+			}
+			if (!M->rm_geom || !M->rm_geom->dcl)
+				continue;
+			const SDeclaration* decl = M->rm_geom->dcl._get();
+			++visited;
+
+			for (int id : scene_elements)
+			{
+				ShaderElement* E = V->shader->E[id]._get();
+				if (!E)
 					continue;
-				r5_warm_pass(*E->passes[p], decl, gcount, gcolor, gdepth, seen, false, queue, R5W_BASE);
-				++attempted;
-			}
-		}
-
-		if (VK_FORMAT_UNDEFINED != sdepth)
-		{
-			//	Fvisual::Render draws the shadow pass from the slim position-only mesh when the level has one,
-			//	so that mesh's declaration is the one the shadow pipeline is keyed on.
-			const SDeclaration* shadow_decl = decl;
-			if (MT_NORMAL == V->Type || MT_PROGRESSIVE == V->Type)
-			{
-				const Fvisual* FV = static_cast<Fvisual*>(V);
-				if (FV->m_fast && FV->m_fast->rm_geom && FV->m_fast->rm_geom->dcl)
-					shadow_decl = FV->m_fast->rm_geom->dcl._get();
-			}
-			//	The shadow walk admits priority 0 alone.
-			ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
-			if (E && E->flags.iPriority / 2 == 0)
+				//	render_scene_static's routing, so the G-buffer formats are only
+				//	applied to elements that actually draw into the G-buffer.
+				if ((r5_element_route(*E, false, false, false) & (R5_ROUTE_FORWARD | R5_ROUTE_WMARK)) ||
+					(E->flags.isWater && (R.o.ssfx_water || ice_routed)))
+					continue;
 				for (u32 p = 0; p < E->passes.size(); ++p)
 				{
 					if (!E->passes[p])
 						continue;
-					r5_warm_pass(*E->passes[p], shadow_decl, 0, nullptr, sdepth, seen, false, queue, R5W_BASE);
+					r5_warm_pass(*E->passes[p], decl, gcount, gcolor, gdepth, seen, false, queue, R5W_BASE);
 					++attempted;
 				}
+			}
+
+			if (VK_FORMAT_UNDEFINED != sdepth)
+			{
+				//	Fvisual::Render draws the shadow pass from the slim position-only mesh when the level has one,
+				//	so that mesh's declaration is the one the shadow pipeline is keyed on.
+				const SDeclaration* shadow_decl = decl;
+				if (MT_NORMAL == V->Type || MT_PROGRESSIVE == V->Type)
+				{
+					const Fvisual* FV = static_cast<Fvisual*>(V);
+					if (FV->m_fast && FV->m_fast->rm_geom && FV->m_fast->rm_geom->dcl)
+						shadow_decl = FV->m_fast->rm_geom->dcl._get();
+				}
+				//	The shadow walk admits priority 0 alone.
+				ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
+				if (E && E->flags.iPriority / 2 == 0)
+					for (u32 p = 0; p < E->passes.size(); ++p)
+					{
+						if (!E->passes[p])
+							continue;
+						r5_warm_pass(*E->passes[p], shadow_decl, 0, nullptr, sdepth, seen, false, queue, R5W_BASE);
+						++attempted;
+					}
+			}
 		}
 	}
 
@@ -1254,16 +1237,23 @@ void CRender::PrewarmPipelines()
 	//	and wallmark.
 	//	Elements carrying a 3DSS scope-lens routing draw into the scope's own
 	//	targets and are left alone.
-	if (!budget_hit)
+	void WarmStaticRouted()
 	{
+		const R5WarmScope& gbuf = scopes.gbuf;
+		const R5WarmScope& fwd = scopes.fwd;
+		const R5WarmScope& fwd_water = scopes.fwd_water;
+		const R5WarmScope& wmark = scopes.wmark;
+		const R5WarmScope& accum = scopes.accum;
+		const R5WarmScope& bloom_emissive = scopes.bloom_emissive;
+
 		//	Null until the first ssfx water draw resolves it, so on a first
 		//	load this arm simply has nothing to warm.
-		ShaderElement* ssfx_e = (o.ssfx_water && Target->s_ssfx_water._get())
-			? Target->s_ssfx_water->E[0]._get() : nullptr;
+		ShaderElement* ssfx_e = (R.o.ssfx_water && R.Target->s_ssfx_water._get())
+			? R.Target->s_ssfx_water->E[0]._get() : nullptr;
 		//	Ice water is drawn with its own material into the G-buffer scope
 		//	(render_scene_water(true)), not the forward water scope.
-		ShaderElement* ice_e = ice_routed ? Target->s_ssfx_ice->E[0]._get() : nullptr;
-		for (dxRender_Visual* V : Visuals)
+		ShaderElement* ice_e = ice_routed ? R.Target->s_ssfx_ice->E[0]._get() : nullptr;
+		for (dxRender_Visual* V : R.Visuals)
 		{
 			if (over_budget())
 				break;
@@ -1295,7 +1285,7 @@ void CRender::PrewarmPipelines()
 				ShaderElement* E = V->shader->E[id]._get();
 				if (!E || E->flags.iScopeLense)
 					continue;
-				if (E->flags.isWater && (o.ssfx_water || ice_routed))
+				if (E->flags.isWater && (R.o.ssfx_water || ice_routed))
 				{
 					if (ice_routed)
 						warm_element(ice_e, decl, gbuf, R5W_NONGBUF);
@@ -1335,10 +1325,13 @@ void CRender::PrewarmPipelines()
 	//	wave dump, i.e. E[0] in the shadow scope. The declaration is the object's
 	//	own mesh for a shader that reads its blades by instance, else the batched
 	//	buffer's, which exists only when some shader needs it.
-	if (!budget_hit && has_details() && psDeviceFlags.is(rsDetails))
+	void WarmDetails()
 	{
+		const R5WarmScope& gbuf = scopes.gbuf;
+		const R5WarmScope& shadow = scopes.shadow;
+
 		const bool grass_shadow = psDeviceFlags2.test(rsGrassShadow) && ps_ssfx_grass_shadows.x >= 0.f;
-		for (CDetail* D : Details->objects)
+		for (CDetail* D : R.Details->objects)
 		{
 			if (over_budget())
 				break;
@@ -1350,7 +1343,7 @@ void CRender::PrewarmPipelines()
 				if (!E || E->passes.empty())
 					continue;
 				R_constant_table* T = E->passes[0]->constants._get();
-				const ref_geom& G = (T && T->get("detail_buffer")) ? D->hw_Geom : Details->hw_Geom;
+				const ref_geom& G = (T && T->get("detail_buffer")) ? D->hw_Geom : R.Details->hw_Geom;
 				if (!G || !G->dcl)
 					continue;
 				warm_element(E, G->dcl._get(), gbuf, R5W_DETAILS);
@@ -1360,17 +1353,10 @@ void CRender::PrewarmPipelines()
 		}
 	}
 
-	//	Pass 4a - dynamic models already registered in the model pool (the leaves are collected under the
-	//	pool's shared lock, then built outside it), routed by r5_route_dynamic_leaf. A model first loaded after
-	//	this point builds in-frame, or through r5_prewarm_model.
-	if (!budget_hit && Models)
+	//	Pass 4a - dynamic models already registered in the model pool (`leaves`), routed by
+	//	r5_route_dynamic_leaf. A model first loaded after this point builds in-frame, or through r5_prewarm_model.
+	void WarmDynamicModels(const xr_vector<dxRender_Visual*>& leaves)
 	{
-		xr_vector<dxRender_Visual*> leaves;
-		{
-			xrSRWLockGuard g(Models->ModelsLock, true);
-			for (auto& def : Models->Models)
-				r5_collect_model_leaves(def.model, leaves, 0);
-		}
 		R5RawWarmCtx raw{&seen, &queue, R5W_DYNAMIC};
 		for (dxRender_Visual* V : leaves)
 		{
@@ -1387,13 +1373,20 @@ void CRender::PrewarmPipelines()
 	//	(PSLibrary.OnCreate), long before this point. A pixel shader with more
 	//	than one output is the G-buffer (SET blend) class, everything else draws
 	//	in the forward scope - the same split r5_route_particle_item makes.
-	if (!budget_hit && RCache.Vertex.Buffer() && RCache.QuadIB)
+	void WarmParticles(ref_geom& particle_geom)
 	{
+		const R5WarmScope& gbuf = scopes.gbuf;
+		const R5WarmScope& fwd = scopes.fwd;
+		const R5WarmScope& accum = scopes.accum;
+		const R5WarmScope& bloom_emissive = scopes.bloom_emissive;
+		//	rimp_select_sh_dynamic's two PHASE_NORMAL picks; dynamics never get E[3].
+		static const int dynamic_elements[2] = {SE_R2_NORMAL_HQ, SE_R2_NORMAL_LQ};
+
 		particle_geom.create(FVF::F_LIT, RCache.Vertex.Buffer(), RCache.QuadIB);
 		if (particle_geom && particle_geom->dcl)
 		{
 			const SDeclaration* pdecl = particle_geom->dcl._get();
-			for (PS::PEDIt it = PSLibrary.FirstPED(); it != PSLibrary.LastPED(); ++it)
+			for (PS::PEDIt it = R.PSLibrary.FirstPED(); it != R.PSLibrary.LastPED(); ++it)
 			{
 				if (over_budget())
 					break;
@@ -1424,7 +1417,7 @@ void CRender::PrewarmPipelines()
 							    P->vs->cName.c_str(), in->semantic.c_str());
 					}
 					//	A HUD particle draws with the same keys: its projection and depth range are not pipeline state.
-					const u32 route = r5_element_route(*E, false, true, !!o.ssfx_core);
+					const u32 route = r5_element_route(*E, false, true, !!R.o.ssfx_core);
 					//	A G-buffer-class particle with an afterupscaling element never reaches the G-buffer: add_Dynamic
 					//	queues it, and phase_ssfx_afterupscaling draws its first pass into the resolved scene. A
 					//	forward-class one draws with the forward set whatever the flag says.
@@ -1459,7 +1452,7 @@ void CRender::PrewarmPipelines()
 	//	returns after every worker is done, so the manager's counters (written under its lock) and the
 	//	per-category partials read below are complete, and nothing is still building when PrewarmPipelines
 	//	returns (its caller persists pipeline.cache next).
-	u32 executed[R5W_COUNT] = {};
+	void Drain(u32 (&executed)[R5W_COUNT])
 	{
 		const u32 workers = std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads));
 		if (r5_warm_run(queue.items, t, u32(r__vk_prewarm_ms), workers, executed))
@@ -1474,66 +1467,128 @@ void CRender::PrewarmPipelines()
 			}
 	}
 
-	//	MainAndDedicated, not gated on RenderDebug::Enabled(): this walk runs once per level load and is
-	//	already bounded by the budget, so it stays visible on a plain run. "attempted combinations", not "keys":
-	//	every accepted pass adds one, so the same VK_PipelineKey can be counted more than once;
-	//	misses/built/failed are the actual GetGraphics outcomes for those attempts, from the manager's own
-	//	counters (vkPipeline.h).
-	RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-	    "VK prewarm: %u visuals, %u attempted combinations, %u unique misses, %u built, %u failed in %.0f ms (%.0f ms collecting built-in passes, %.0f ms walk and drain)%s",
-	    visited, attempted, PipelineManagerVK.misses - misses_before,
-	    PipelineManagerVK.builds - builds_before, PipelineManagerVK.failures - failures_before,
-	    t_total.GetElapsed_ms_f(), collect_ms, t.GetElapsed_ms_f(),
-	    budget_hit ? " (BUDGET REACHED - the rest build in-frame)" : "");
-#if XR_PROFILER_ENABLED
-	if (budget_hit)
+	//	The summary, per-class and pipeline census lines.
+	void Report(const R5PipelineTotals& before, const CTimer& t_total, float collect_ms,
+	            const u32 (&executed)[R5W_COUNT])
 	{
-		size_t drained_items = 0;
-		for (u32 n : executed)
-			drained_items += n;
-		char msg[256];
-		xr_sprintf(msg, sizeof(msg), "VK prewarm budget hit: %u built, %zu of %zu queued left, %u visuals walked",
-		    PipelineManagerVK.builds - builds_before,
-		    size_t(queue.items.size()) - std::min<size_t>(drained_items, queue.items.size()), size_t(queue.items.size()),
-		    visited);
-		PROF_MSG_C(msg, 0xFFA500);
-	}
+		//	MainAndDedicated, not gated on RenderDebug::Enabled(): this walk runs once per level load and is
+		//	already bounded by the budget, so it stays visible on a plain run. "attempted combinations", not "keys":
+		//	every accepted pass adds one, so the same VK_PipelineKey can be counted more than once;
+		//	misses/built/failed are the actual GetGraphics outcomes for those attempts, from the manager's own
+		//	counters (vkPipeline.h).
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+		    "VK prewarm: %u visuals, %u attempted combinations, %u unique misses, %u built, %u failed in %.0f ms (%.0f ms collecting built-in passes, %.0f ms walk and drain)%s",
+		    visited, attempted, PipelineManagerVK.misses - before.misses,
+		    PipelineManagerVK.builds - before.builds, PipelineManagerVK.failures - before.failures,
+		    t_total.GetElapsed_ms_f(), collect_ms, t.GetElapsed_ms_f(),
+		    budget_hit ? " (BUDGET REACHED - the rest build in-frame)" : "");
+#if XR_PROFILER_ENABLED
+		if (budget_hit)
+		{
+			size_t drained_items = 0;
+			for (u32 n : executed)
+				drained_items += n;
+			char msg[256];
+			xr_sprintf(msg, sizeof(msg), "VK prewarm budget hit: %u built, %zu of %zu queued left, %u visuals walked",
+			    PipelineManagerVK.builds - before.builds,
+			    size_t(queue.items.size()) - std::min<size_t>(drained_items, queue.items.size()), size_t(queue.items.size()),
+			    visited);
+			PROF_MSG_C(msg, 0xFFA500);
+		}
 #endif
-	//	Passes 2-4 are counted here, not in the line above: that line's
-	//	"attempted combinations" stays pass 1's, and its misses/built/failed
-	//	deltas already cover every pass. These are GetGraphics calls after
-	//	VK_PipelineKey dedup, so a key reachable from two passes counts once.
-	RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-	    "VK prewarm passes 2-4 (distinct keys): %u static non-G-buffer, %u details, %u dynamic models, %u particles, %u built-in passes, %u skipped (decl mismatch)",
-	    executed[R5W_NONGBUF], executed[R5W_DETAILS], executed[R5W_DYNAMIC], executed[R5W_PARTICLES],
-	    executed[R5W_BUILTIN], skipped_decl);
-	//	Cumulative whole-run totals, next to the prewarm line above so the two denominators read together: that
-	//	line's misses/built/failed are deltas over this walk, these are running totals since process start and
-	//	include every in-frame build. Two caches sit behind a pipeline create. `memo hits` is the manager's
-	//	in-memory key->pipeline memo. Reuse of the warm on-disk VkPipelineCache blob is not a memo hit (such a
-	//	create still calls vkCreateGraphicsPipelines); it is read from the VkPipelineCreationFeedback the
-	//	manager chains into its creates (APPLICATION_PIPELINE_CACHE_HIT) as hits/valid, where `valid` counts
-	//	the creates the driver reported feedback for: zero valid is "no signal" (n/a), not "no reuse".
-	const u32 fb_valid_run = PipelineManagerVK.feedback_valid.load();
-	const u32 fb_hits_run = PipelineManagerVK.feedback_cache_hits.load();
-	const u32 fb_valid_load = fb_valid_run - fb_valid_before;
-	const u32 fb_hits_load = fb_hits_run - fb_hits_before;
-	char reuse_load[32], reuse_run[32];
-	if (fb_valid_load)
-		xr_sprintf(reuse_load, sizeof(reuse_load), "%u/%u", fb_hits_load, fb_valid_load);
-	else
-		xr_strcpy(reuse_load, sizeof(reuse_load), "n/a");
-	if (fb_valid_run)
-		xr_sprintf(reuse_run, sizeof(reuse_run), "%u/%u", fb_hits_run, fb_valid_run);
-	else
-		xr_strcpy(reuse_run, sizeof(reuse_run), "n/a");
-	RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-	    "VK pipeline census: this load %u pairs created, %u memo hits, %u failures, disk cache reuse %s;"
-	    " whole run %u created, %u memo hits, %u failures, disk cache reuse %s"
-	    " (graphics+compute)",
-	    PipelineManagerVK.builds - builds_before, PipelineManagerVK.hits - hits_before,
-	    PipelineManagerVK.failures - failures_before, reuse_load,
-	    u32(PipelineManagerVK.builds), u32(PipelineManagerVK.hits), u32(PipelineManagerVK.failures), reuse_run);
+		//	Passes 2-4 are counted here, not in the line above: that line's
+		//	"attempted combinations" stays pass 1's, and its misses/built/failed
+		//	deltas already cover every pass. These are GetGraphics calls after
+		//	VK_PipelineKey dedup, so a key reachable from two passes counts once.
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+		    "VK prewarm passes 2-4 (distinct keys): %u static non-G-buffer, %u details, %u dynamic models, %u particles, %u built-in passes, %u skipped (decl mismatch)",
+		    executed[R5W_NONGBUF], executed[R5W_DETAILS], executed[R5W_DYNAMIC], executed[R5W_PARTICLES],
+		    executed[R5W_BUILTIN], skipped_decl);
+		//	Cumulative whole-run totals, next to the prewarm line above so the two denominators read together: that
+		//	line's misses/built/failed are deltas over this walk, these are running totals since process start and
+		//	include every in-frame build. Two caches sit behind a pipeline create. `memo hits` is the manager's
+		//	in-memory key->pipeline memo. Reuse of the warm on-disk VkPipelineCache blob is not a memo hit (such a
+		//	create still calls vkCreateGraphicsPipelines); it is read from the VkPipelineCreationFeedback the
+		//	manager chains into its creates (APPLICATION_PIPELINE_CACHE_HIT) as hits/valid, where `valid` counts
+		//	the creates the driver reported feedback for: zero valid is "no signal" (n/a), not "no reuse".
+		const u32 fb_valid_run = PipelineManagerVK.feedback_valid.load();
+		const u32 fb_hits_run = PipelineManagerVK.feedback_cache_hits.load();
+		const u32 fb_valid_load = fb_valid_run - before.fb_valid;
+		const u32 fb_hits_load = fb_hits_run - before.fb_hits;
+		char reuse_load[32], reuse_run[32];
+		if (fb_valid_load)
+			xr_sprintf(reuse_load, sizeof(reuse_load), "%u/%u", fb_hits_load, fb_valid_load);
+		else
+			xr_strcpy(reuse_load, sizeof(reuse_load), "n/a");
+		if (fb_valid_run)
+			xr_sprintf(reuse_run, sizeof(reuse_run), "%u/%u", fb_hits_run, fb_valid_run);
+		else
+			xr_strcpy(reuse_run, sizeof(reuse_run), "n/a");
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "VK pipeline census: this load %u pairs created, %u memo hits, %u failures, disk cache reuse %s;"
+		    " whole run %u created, %u memo hits, %u failures, disk cache reuse %s"
+		    " (graphics+compute)",
+		    PipelineManagerVK.builds - before.builds, PipelineManagerVK.hits - before.hits,
+		    PipelineManagerVK.failures - before.failures, reuse_load,
+		    u32(PipelineManagerVK.builds), u32(PipelineManagerVK.hits), u32(PipelineManagerVK.failures), reuse_run);
+	}
+};
+
+void CRender::PrewarmPipelines()
+{
+	//	Budget and on/off switch, in milliseconds of load time; 0 is off. A pre-warm that doubles level load is
+	//	a worse trade than the hitch it removes, so the walk stops at the budget and logs how far it got. A
+	//	cold VkPipelineCache is the expensive case; the next load of the same level reads the driver's blobs
+	//	back and finishes well inside the budget.
+	if (r__vk_prewarm_ms <= 0 || !Target || Visuals.empty())
+		return;
+
+	//	The scopes every step draws into (r5_build_warm_scopes has the
+	//	phase-by-phase derivation); nothing to warm without a G-buffer.
+	R5WarmScopes scopes;
+	if (!r5_build_warm_scopes(*this, scopes))
+		return;
+
+	//	`t` in R5LevelWarm is the walk-and-drain budget clock, started after the built-in passes are collected:
+	//	collecting compiles any missing built-in shader (DXC on a cold cache), which must not eat the budget the drain
+	//	is meant to spend. `t_total` times the whole call for the summary line.
+	CTimer t_total;
+	t_total.Start();
+	const R5PipelineTotals before;
+	R5LevelWarm w{*this, scopes};
+	w.queue.items.reserve(1024);
+	w.WarmBuiltinPasses();
+	//	Both are held for the whole call: queued keys name the declarations they create, and the drain runs after
+	//	the walk.
+	R5WarmEnvironment environment;
+	environment.Collect(scopes, o.ssfx_rain != 0, w.seen, w.queue, w.skipped_decl);
+	ref_geom particle_geom;
+	const float collect_ms = t_total.GetElapsed_ms_f();
+	w.t.Start();
+	w.ice_routed = ssfx_ice_on();
+
+	w.WarmStaticBase();
+	if (!w.budget_hit)
+		w.WarmStaticRouted();
+	if (!w.budget_hit && has_details() && psDeviceFlags.is(rsDetails))
+		w.WarmDetails();
+	if (!w.budget_hit && Models)
+	{
+		//	Collected here (CRender is the pool's friend) under the pool's shared lock, built outside it.
+		xr_vector<dxRender_Visual*> leaves;
+		{
+			xrSRWLockGuard g(Models->ModelsLock, true);
+			for (auto& def : Models->Models)
+				r5_collect_model_leaves(def.model, leaves, 0);
+		}
+		w.WarmDynamicModels(leaves);
+	}
+	if (!w.budget_hit && RCache.Vertex.Buffer() && RCache.QuadIB)
+		w.WarmParticles(particle_geom);
+
+	u32 executed[R5W_COUNT] = {};
+	w.Drain(executed);
+	w.Report(before, t_total, collect_ms, executed);
 }
 
 //	True when the scene walk has an element to draw this shader with: the

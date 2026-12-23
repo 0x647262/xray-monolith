@@ -79,6 +79,24 @@ inline void r5_bind_loaded_tex(STextureList& list, R_constant_table& table, LPCS
 		r5_bind_tex(list, table, name, tex);
 }
 
+//	Appends a texture that is required only if the mounted shader reads it: a name `table` lacks is skipped. FALSE,
+//	after logging, when `table` has it and `tex` is null; `pass_name` names the pass in that line.
+inline BOOL r5_bind_declared_tex(STextureList& list, R_constant_table& table, LPCSTR pass_name, LPCSTR name,
+                                 const ref_texture& tex)
+{
+	const R_constant* C = table.get(name);
+	if (!C)
+		return TRUE;
+	if (!tex)
+	{
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK %s: '%s' declared but its source is unavailable", pass_name, name);
+		return FALSE;
+	}
+	r5_bind_tex(list, *C, tex);
+	return TRUE;
+}
+
 //	Appends a render target the pass cannot run without, creating `list` on first use. FALSE, after
 //	logging, when `table` lacks `name`; `pass_name` names the pass in that line.
 inline BOOL r5_bind_required_rt(R_constant_table& table, STextureList*& list, LPCSTR pass_name,
@@ -184,25 +202,29 @@ extern u32 g_sector_admission_not_visible;
 //	Defined in xrRender_console.cpp; the console header does not declare it.
 extern Fvector4 ps_ssfx_fog;
 
-//	Defined in r5_rendertarget_accum.cpp.
+//	Defined in r5_rendertarget_volumetric.cpp.
 extern R5Pass<> g_ssfxvolcombine;
 
-//	Defined in r5_rendertarget_accum.cpp.
-ref_texture& r5_shared_sunmask();
+//	Defined in r5_rendertarget_accum_volume.cpp.
 ref_texture& r5_shared_material_lut();
-ref_texture& r5_shared_sun_jitter();
-ref_texture& r5_shared_ssao_jitter(u32 index);
-ref_texture& r5_shared_ssao_jitter_mipped();
-
-//	Defined in r5_rendertarget_accum.cpp.
 BOOL r5_material_lut_ensure();
 void r5_prog_smp_material(R_constant_table& table, SimulatorStates& code);
+
+//	Defined in r5_rendertarget_ao.cpp.
+ref_texture& r5_shared_ssao_jitter(u32 index);
+ref_texture& r5_shared_ssao_jitter_mipped();
+BOOL r5_ssao_jitter_ensure();
+
+//	Defined in r5_rendertarget_sun.cpp.
+ref_texture& r5_shared_sunmask();
+ref_texture& r5_shared_sun_jitter();
 BOOL r5_sun_jitter_ensure();
 const Fmatrix& r5_sun_clouds_xform(bool advance);
 void r5_sun_accum_shutdown();
+
+//	Defined in r5_rendertarget_volumetric.cpp.
 void r5_vol_spot_shutdown();
 void r5_vol_lv_shutdown();
-BOOL r5_ssao_jitter_ensure();
 void r5_volsun_shutdown();
 
 // Teardown chunks of r5_composite_shutdown (r5_rendertarget.cpp), called from it in order.
@@ -210,7 +232,7 @@ void r5_volsun_shutdown();
 void r5_pp_release_final();
 
 // Teardown chunks of r5_composite_shutdown (r5_rendertarget.cpp), called from it in order.
-// Defined in r5_rendertarget_accum.cpp.
+// Defined in r5_rendertarget_accum.cpp and, for the rain, r5_rendertarget_rain.cpp.
 void r5_accum_release_textures();
 void r5_accum_release_lights();
 void r5_accum_release_rain();

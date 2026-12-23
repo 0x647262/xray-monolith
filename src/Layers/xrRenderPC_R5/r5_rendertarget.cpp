@@ -9,8 +9,8 @@
 //	added keeps that split: if R4 loads a body for it, mount the same name; never re-derive the
 //	formula in a C-string. Declarations are in r5_rendertarget.h.
 //
-//	The pass families live in sibling files: r5_rendertarget_accum.cpp (light accumulation,
-//	shadows, AO, volumetrics, rain), r5_rendertarget_ssfx.cpp (every SSFX pass) and
+//	The pass families live in sibling files: r5_rendertarget_{accum,accum_volume,occq,sun,
+//	volumetric,ao,rain}.cpp (lighting, AO, volumetrics, rain), r5_rendertarget_ssfx.cpp (every SSFX pass) and
 //	r5_rendertarget_pp.cpp (final combine and the post-process chain). This file keeps target
 //	creation/teardown, the scene composite, metering and the helpers they share, declared in
 //	r5_rendertarget_internal.h.
@@ -2021,26 +2021,12 @@ BOOL CRenderTarget::composite_init()
 		xr_delete(g_scene_combine.tex[parity]);
 		g_scene_combine.tex[parity] = xr_new<STextureList>();
 		STextureList* list = g_scene_combine.tex[parity];
-		auto bind_req = [&](LPCSTR name, const ref_texture& tex) -> BOOL
-		{
-			R_constant* C = g_scene_combine.table.get(name);
-			if (!C)
-				return TRUE;
-			if (!tex)
-			{
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK scene combine: '%s' declared but its source is unavailable", name);
-				return FALSE;
-			}
-			r5_bind_tex(*list, *C, tex);
-			return TRUE;
-		};
 		auto bind_opt = [&](LPCSTR name, const ref_texture& tex)
 		{
 			r5_bind_loaded_tex(*list, g_scene_combine.table, name, tex);
 		};
-		if (!bind_req("s_position", rt_Position->pTexture) ||
-		    !bind_req("s_diffuse", rt_Color->pTexture))
+		if (!r5_bind_declared_tex(*list, g_scene_combine.table, "scene combine", "s_position", rt_Position->pTexture) ||
+		    !r5_bind_declared_tex(*list, g_scene_combine.table, "scene combine", "s_diffuse", rt_Color->pTexture))
 			return FALSE;
 		bind_opt("s_accumulator", rt_Accumulator ? rt_Accumulator->pTexture : ref_texture());
 		bind_opt("s_depth", rt_Depth->pTexture);
@@ -2067,7 +2053,7 @@ BOOL CRenderTarget::composite_init()
 		//	loop applies: the demand above already created the table for this
 		//	closure, so an image missing HERE is a real failure and never a
 		//	slot to leave resolving to the black stand-in.
-		if (!bind_req("s_material", r5_shared_material_lut()))
+		if (!r5_bind_declared_tex(*list, g_scene_combine.table, "scene combine", "s_material", r5_shared_material_lut()))
 			return FALSE;
 		bind_opt("jitter0", r5_shared_sun_jitter());
 		for (u32 j = 1; j < TEX_jitter_count; ++j)

@@ -84,7 +84,7 @@
 
 // R4's sun far distance: the shared console layer externs this symbol to register "r2_sun_far", so R5 defines it. R5 builds
 // its own sun transform, but the volumetric sun passes this value to its shader as the `volume_range` constant
-// (r5_rendertarget_accum.cpp), so r2_sun_far is live.
+// (r5_rendertarget_volumetric.cpp), so r2_sun_far is live.
 float OLES_SUN_LIMIT_27_01_07 = 100.f;
 
 //////////////////////////////////////////////////////////////////////////
