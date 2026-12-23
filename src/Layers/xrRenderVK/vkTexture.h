@@ -80,8 +80,8 @@ public:
 	// How a normal DDS/PNG load meets the soft device-local streaming target (CreateFromDDS /
 	// CreatePrepared). Normal: charged against the target and shed up to two top mips when the candidate
 	// does not fit. NoShed: charged the same, never shed, for textures whose shaders read a fixed mip-0
-	// window (HUD reticles, CTexture::m_vk_eager). Bypass: neither charged nor shed, for explicit
-	// residency promotion.
+	// window (HUD reticles, CTexture::m_vk_eager) or whose size the UI divides by. Bypass: neither
+	// charged nor shed, for explicit residency promotion.
 	enum class EAdmission : u8
 	{
 		Normal = 0,
@@ -104,6 +104,8 @@ public:
 		// and the view presents it as (1,1,1,R), which is what a shader sampling .a expects.
 		VkComponentMapping swizzle{VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
 		                           VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+		// Payload-less create only: what every texel holds until the first upload. Uncompressed formats only.
+		VkClearColorValue initial{};
 	};
 
 	VkImage Create(LPCSTR debug_name, const Desc& desc, const void* payload, size_t payload_size,
@@ -352,7 +354,9 @@ public:
 	// Staging is a ring of one more slice than frames in flight, advanced once per recorded copy: the
 	// frame that records a copy is not waited on until R5_FRAMES_IN_FLIGHT frames later, so the CPU must
 	// not rewrite that slice before then, and there is no validation message for that race.
-	VkImage CreateVideo(LPCSTR debug_name, u32 width, u32 height);
+	// yuv: the frames are raw YUV for the movie shader, not RGB. Decides what reads as black until the
+	// first decoded frame arrives.
+	VkImage CreateVideo(LPCSTR debug_name, u32 width, u32 height, bool yuv);
 
 	// Where the decoder should write this frame. Null if the handle is not a video texture.
 	// out_row_pixels is the row stride in pixels, which is what CTheoraSurface::DecompressFrame wants.
@@ -420,9 +424,9 @@ private:
 
 	BOOL Upload(Record& rec, const void* const* mips_data);
 	BOOL UploadPayload(Record& rec, const void* payload, size_t payload_size);
-	// Makes a contentless image legal to sample. FALSE when the transition could not be recorded or
-	// submitted.
-	BOOL TransitionToShaderRead(Record& rec);
+	// Fills a contentless image with `color` and makes it legal to sample. FALSE when that could not be
+	// recorded or submitted.
+	BOOL ClearToShaderRead(Record& rec, const VkClearColorValue& color);
 	// A 2D or 2D-array record's view of type `want` (one of those two). Caller holds m_guard.
 	// VK_NULL_HANDLE when the second view cannot be created.
 	VkImageView SlotView2D(Record& rec, VkImageViewType want);

@@ -526,6 +526,7 @@ namespace
 		// Read-only snapshot range checks below. The final commit guard also validates generation, load
 		// state and surface identity before admitting work.
 	u32 original_mips, current_skip, observed_generation;
+	bool cancelled_build = false;
 	{
 		xrCriticalSectionGuard guard(s_vk_residency_guard);
 		if (CTexture::SVkResidency::Unloading == t->vk_residency.state)
@@ -537,6 +538,20 @@ namespace
 		original_mips = t->vk_residency.original_mips;
 		current_skip = t->vk_residency.resident_skip;
 		observed_generation = t->vk_residency_generation;
+		//	The operator asked for the resident level, so that is the floor. A build still in flight would
+		//	publish another level: the generation bump makes the tick discard it.
+		if (is_manual && skip == current_skip)
+		{
+			t->vk_residency.requested_skip = skip;
+			t->vk_residency.wanted_skip = wanted_to_record;
+			if (CTexture::SVkResidency::Building == t->vk_residency.state)
+			{
+				++t->vk_residency_generation;
+				t->vk_residency.state = CTexture::SVkResidency::Idle;
+				t->vk_residency.pending_skip = 0;
+				cancelled_build = true;
+			}
+		}
 	}
 
 		if (original_mips <= 1)
@@ -546,7 +561,8 @@ namespace
 		}
 		if (skip == current_skip)
 		{
-			if (is_manual) Msg("- vk_residency: '%s' already resident at skip %u", name, skip);
+			if (is_manual) Msg("- vk_residency: '%s' already resident at skip %u%s", name, skip,
+				cancelled_build ? " (pending build cancelled)" : "");
 			return EAdmitResult::NoOpAlready;
 		}
 		if (skip >= original_mips)
@@ -1677,12 +1693,10 @@ namespace
 			}
 
 			u32 original_mips, requested_skip, resident_skip, last_transition;
-			CTexture::SVkResidency::EState residency_state;
 			{
 				xrCriticalSectionGuard guard(s_vk_residency_guard);
-				residency_state = t->vk_residency.state;
-				if (CTexture::SVkResidency::Unloading == residency_state ||
-					CTexture::SVkResidency::Building == residency_state)
+				if (CTexture::SVkResidency::Unloading == t->vk_residency.state ||
+					CTexture::SVkResidency::Building == t->vk_residency.state)
 				{
 					++tally.reject_pending;
 					continue;
@@ -1713,8 +1727,10 @@ namespace
 			// when it is under-resident (promotion target) and resident_skip itself otherwise, so
 			// neither the over-resident branch, the census recoverable sum, nor the floor lane's
 			// at-wanted bytes can see it as reclaimable.
+			//	The controller never demotes a UI texture either (r5_texture_sized_by_ui), but a cold one
+			//	stays an emergency candidate.
 			const bool hud_exempt = r5_residency_hud_exempt(t);
-			const u32 wanted = hud_exempt
+			const u32 wanted = hud_exempt || r5_texture_sized_by_ui(t)
 				? _min(requested_skip, resident_skip)
 				: r5_vk_residency_auto_wanted(t, width, height, resident_skip, requested_skip, original_mips, now);
 			// The floor lane ("VK vram floor:" eligible_now/eligible_at_wanted) and the per-sweep record
@@ -1742,19 +1758,18 @@ namespace
 
 			// Emergency candidate, independent of the demote/promote branch above (a texture may qualify
 			// for both; the pools serve different last-resort purposes). "Plain file texture / not $user$ /
-			// not video-seq-gif / loaded" holds from the eligibility filters above, "not
-			// pending/Building/Unloading" from the state check, and Failed is excluded explicitly (a
-			// texture whose last op just failed is not a safe cold-eviction target). "Invisible" is
+			// not video-seq-gif / loaded" holds from the eligibility filters above, and "not
+			// pending/Building/Unloading" from the state check. A Failed texture qualifies: its build is
+			// over, the old image is intact, and the usual failure is running out of memory. "Invisible" is
 			// !fresh_demand; "stale beyond recent+dwell" is age >= k_auto_emergency_stale_frames. Do not
 			// inherit EvictStalledTextures' ui-name/refcount exclusions: residency keeps the logical
 			// CTexture identity alive and reloads on the next real bind, and a cold UI atlas can itself be
 			// the resource that is out of memory; categorical UI or refcount protection can leave free=0
 			// forever. Safety comes from the facts above (no fresh demand, no bind for
-			// k_auto_emergency_stale_frames, Idle, not loading/pending/media/$user$) and a strong snapshot
+			// k_auto_emergency_stale_frames, not loading/pending/media/$user$) and a strong snapshot
 			// ref while Unload runs. A still-referenced texture retains its identity and needs no
 			// resident GPU backing while unused.
-			if (!hud_exempt && CTexture::SVkResidency::Idle == residency_state && 0 != t->dwLastUsedFrame &&
-				!fresh_demand && age >= k_auto_emergency_stale_frames)
+			if (!hud_exempt && 0 != t->dwLastUsedFrame && !fresh_demand && age >= k_auto_emergency_stale_frames)
 			{
 				const u64 bytes = snap.bytes;
 				bool better = !best_emergency.t;
@@ -1955,8 +1970,12 @@ namespace
 		// reached or every open lane is exhausted or blocked. A single pick per tick would serialize
 		// recovery of a large under-resident backlog even when the standing worker pool has room for
 		// several concurrent builds (see k_auto_actions_per_scan).
+		//	An empty pool takes one build of any size: a candidate above the byte cap could otherwise never
+		//	be admitted and would block its lane.
 		auto pool_room_for = [&](u64 bytes)
 		{
+			if (0 == in_flight_count)
+				return true;
 			return in_flight_count + 1 <= k_auto_candidate_pool_count &&
 				in_flight_bytes < k_auto_candidate_pool_bytes &&
 				bytes <= k_auto_candidate_pool_bytes - in_flight_bytes;
@@ -2133,11 +2152,13 @@ namespace
 			// This candidate is resource-fit, but admitting it would push the scan past its own byte
 			// budget: stop the whole loop (a scan-wide resource, not a per-lane one) rather than admit it
 			// and notice the overshoot on the next iteration. The index is untouched: the candidate is
-			// deferred, not consumed, so the next scan still ranks it. Overflow-safe: picked_commit_bytes
-			// can be the saturating u64(-1) sentinel from the promotion byte-bound math, so this is a
-			// subtraction-based comparison, never an addition that sentinel could wrap.
-			if (bytes_committed >= k_auto_scan_byte_budget_bytes ||
-				picked_commit_bytes > k_auto_scan_byte_budget_bytes - bytes_committed)
+			// deferred, not consumed, so the next scan still ranks it. The first admission of a scan may
+			// exceed the budget by itself, or a candidate larger than the whole budget would be deferred
+			// forever. Overflow-safe: picked_commit_bytes can be the saturating u64(-1) sentinel from the
+			// promotion byte-bound math, so this is a subtraction-based comparison, never an addition that
+			// sentinel could wrap.
+			if (bytes_committed && (bytes_committed >= k_auto_scan_byte_budget_bytes ||
+				picked_commit_bytes > k_auto_scan_byte_budget_bytes - bytes_committed))
 			{
 				adm.byte_cap_hit = true;
 				reason = "scan byte budget reached - remaining ranked candidate deferred to next scan";
@@ -2508,8 +2529,8 @@ namespace
 		// scanned texture, up to k_auto_scan_batch), so reserve upfront instead of growing via push_back.
 		demote_pool.reserve(k_auto_scan_batch);
 		promote_pool.reserve(k_auto_scan_batch);
-		// Emergency last-resort candidate: a plain file texture, Idle, loaded, with no fresh demand and
-		// stale well beyond both the "recently used" window and a full dwell period, collected in this same
+		// Emergency last-resort candidate: a plain file texture, loaded, no build in flight, no fresh demand
+		// and stale well beyond both the "recently used" window and a full dwell period, collected in this same
 		// pass so no second scan is needed. Ranked oldest first, then largest bytes, then lowest retention
 		// priority (priority is always 0 here in practice; the tiebreak stays for completeness). Single
 		// shot, unlike the pools above: a destructive last resort, gated on the whole controller pool
@@ -3237,7 +3258,7 @@ void r5_vk_residency_stop_and_wait()
 	//	device reset as well as final shutdown, so a session can log several snapshots; the ordinal+frame
 	//	tag makes each self-identifying (the log's last is the session-final state).
 	static u32 s_stop_snapshot_ordinal = 0;
-	string1024 status;
+	string4096 status; // as r5_console.cpp: the line outgrows 1024
 	r5_vk_residency_auto_status(status, sizeof(status));
 	RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    "VK residency auto (stop snapshot #%u @frame %u): %s",

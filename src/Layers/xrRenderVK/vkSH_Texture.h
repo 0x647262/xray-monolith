@@ -82,6 +82,15 @@ void r5_ram_payload_snapshot(u32& out_count, u64& out_bytes);
 // renderer calls it whenever it derives its options.
 void vk_texture_set_ram_first(bool enabled);
 
+// UI code turns pixel coordinates into UVs with get_Width()/get_Height() of the resident image, so
+// pressure and residency never shrink a UI texture below its content skip. Same name rule as the age
+// evictor (CResourceManager::EvictStalledTextures).
+inline bool r5_texture_sized_by_ui(const CTexture* t)
+{
+	LPCSTR name = t->cName.c_str();
+	return name && (0 == strncmp(name, "ui\\", 3) || 0 == strncmp(name, "ui/", 3));
+}
+
 // Bare store: `t` was evaluated for a shader descriptor this draw/dispatch. Called from vkDraw.cpp's
 // graphics descriptor assembly (both the full rebuild and the per-part cache-hit reuse check) and its
 // compute dispatch, for every non-null CTexture actually bound, including a slot whose texture has no

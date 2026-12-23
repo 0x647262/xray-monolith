@@ -30,7 +30,7 @@ VK_TextureRegistry TexturesVK;
 // stays externally synchronized (on hardware without a dedicated transfer family it is the graphics
 // queue, shared with the buffer uploads and the frame loop).
 //
-// Every one-shot upload here (Upload, UploadPayload, TransitionToShaderRead, CreateStorageFallback)
+// Every one-shot upload here (Upload, UploadPayload, ClearToShaderRead, CreateStorageFallback)
 // takes its staging from HWVK's persistent ring (StagingAcquire, before the upload span because it may
 // wait on the GPU) and submits through a VK_UploadBatchScope (AllocateUploadCmd ... SubmitUploadCmdAsync,
 // vkHW.h). Nothing host-waits, so no lock is held across a GPU wait: the images are consumed by later
@@ -773,6 +773,18 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 		return VK_NULL_HANDLE;
 	}
 
+	const VkPhysicalDeviceLimits& limits = HWVK.physical_device_props.limits;
+	const u32 max_extent = desc.depth > 1 ? limits.maxImageDimension3D
+		: desc.cube ? limits.maxImageDimensionCube : limits.maxImageDimension2D;
+	if (desc.width > max_extent || desc.height > max_extent || desc.depth > max_extent ||
+		desc.layers > limits.maxImageArrayLayers)
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK textures: '%s' is %ux%ux%u x%u layers; this device allows extent %u and %u layers",
+		    debug_name, desc.width, desc.height, desc.depth, desc.layers, max_extent, limits.maxImageArrayLayers);
+		return VK_NULL_HANDLE;
+	}
+
 	Record rec;
 	rec.name = debug_name;
 	rec.format = desc.format;
@@ -842,10 +854,10 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 	r5_name_image(rec.image, rec.view, debug_name);
 
 	//	A payload-less image is still a bindable texture (video surfaces exist for frames before the
-	//	first decode), so the descriptor naming it needs a legal layout. UploadPayload leaves the image
+	//	first decode), so it needs defined contents and a legal layout. UploadPayload leaves the image
 	//	shader-readable; without a payload nothing would, and it would sit at UNDEFINED, a draw-time
 	//	error on every frame until its first upload.
-	if (!payload && !TransitionToShaderRead(rec))
+	if (!payload && !ClearToShaderRead(rec, desc.initial))
 	{
 		FreeRecord(rec);
 		return VK_NULL_HANDLE;
@@ -862,12 +874,12 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
 	return rec.image;
 }
 
-// Puts a freshly created image into the shader-read resting layout with no contents. Same one-shot pool
-// and upload span the uploads use; submitted without a host wait (see the file banner).
+// Clears a freshly created image and puts it into the shader-read resting layout. Same one-shot pool and
+// upload span the uploads use; submitted without a host wait (see the file banner).
 //
-// FALSE when the transition did not reach the batch: the image would stay at UNDEFINED, which no
+// FALSE when the commands did not reach the batch: the image would stay at UNDEFINED, which no
 // descriptor may name, so Create fails instead of registering it.
-BOOL VK_TextureRegistry::TransitionToShaderRead(Record& rec)
+BOOL VK_TextureRegistry::ClearToShaderRead(Record& rec, const VkClearColorValue& color)
 {
 	VK_UploadBatchScope span;
 	if (!span.valid())
@@ -877,10 +889,19 @@ BOOL VK_TextureRegistry::TransitionToShaderRead(Record& rec)
 	}
 	const VkCommandBuffer cmd = span.cmd();
 
+	vk_barrier::Record(cmd, vk_barrier::Image(rec.image, vk_barrier::ColorRange(0, rec.mips, 0, rec.layers),
+	                                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	                                          VK_PIPELINE_STAGE_2_NONE, 0,
+	                                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT));
+
+	const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, rec.mips, 0, rec.layers};
+	vkCmdClearColorImage(cmd, rec.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+
 	//	Rest layout, visible to the stages that sample it.
 	vk_barrier::Record(cmd, vk_barrier::Image(rec.image, vk_barrier::ColorRange(0, rec.mips, 0, rec.layers),
-	                                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-	                                          VK_PIPELINE_STAGE_2_NONE, 0, HWVK.UploadConsumerStages(),
+	                                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+	                                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+	                                          HWVK.UploadConsumerStages(),
 	                                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT));
 
 	if (!span.SubmitAsync(nullptr))
@@ -1565,6 +1586,20 @@ static void r5_flush_admission_telemetry()
 		device_n, forced_n, overrun, skip0, skip1, skip2, (unsigned long long)(peak >> 20));
 }
 
+// The mip count the loader creates: the header's, capped at the full chain its extents allow. Levels past
+// that are left unread.
+static u32 r5_dds_mip_count(const DDS_HEADER& h)
+{
+	const u32 declared = h.mipMapCount ? h.mipMapCount : 1;
+	u32 extent = _max(h.width, h.height);
+	if ((h.flags & 0x00800000u /*DDSD_DEPTH*/) && h.depth > 1)
+		extent = _max(extent, h.depth);
+	u32 full = 1;
+	for (; extent > 1; extent >>= 1)
+		++full;
+	return _min(declared, full);
+}
+
 static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u32 skip_mips, R5DecodedTexture& out)
 {
 	out = R5DecodedTexture{};
@@ -1581,19 +1616,19 @@ static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u
 	VK_TextureRegistry::Desc desc;
 	desc.width = h->width;
 	desc.height = h->height;
-	desc.mips = h->mipMapCount ? h->mipMapCount : 1;
-	// Captured before either skip mechanism below mutates desc.mips: the DDS-declared top level that
-	// out_effective_skip (vkTexture.h) measures every skip from.
-	const u32 top_level_mips = desc.mips;
-	// A u32 dimension cannot express more than 32 halving levels; this also bounds every later
-	// source/target mip walk before it touches bytes.
-	if (!desc.width || !desc.height || desc.mips > 32)
+	const u32 declared_mips = h->mipMapCount ? h->mipMapCount : 1;
+	// A u32 dimension cannot express more than 32 halving levels.
+	if (!desc.width || !desc.height || declared_mips > 32)
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK textures: DDS parser failure for '%s': invalid %ux%u, %u mips", debug_name,
-			desc.width, desc.height, desc.mips);
+			desc.width, desc.height, declared_mips);
 		return FALSE;
 	}
+	desc.mips = r5_dds_mip_count(*h);
+	// Captured before either skip mechanism below mutates desc.mips: the file's top level that
+	// out_effective_skip (vkTexture.h) measures every skip from.
+	const u32 top_level_mips = desc.mips;
 
 	enum class EExpand { None, RGB24, R5G6B5, Legacy16 };
 	EExpand expansion = EExpand::None;
@@ -1698,6 +1733,16 @@ static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u
 		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			"VK textures: volume '%s' %ux%ux%u, %u mips, fmt %u", debug_name,
 			desc.width, desc.height, desc.depth, desc.mips, u32(desc.format));
+	}
+
+	//	Layers are stored one after another, so a chain longer than the extents allow would shift every
+	//	following layer.
+	if (desc.layers > 1 && desc.mips != declared_mips)
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			"VK textures: DDS parser failure for '%s': %u layers of %ux%u declare %u mips, the full chain has %u",
+			debug_name, desc.layers, desc.width, desc.height, declared_mips, desc.mips);
+		return FALSE;
 	}
 
 	auto source_mip_bytes = [&](u32 width, u32 height, u32 depth, size_t& bytes) -> bool
@@ -1999,7 +2044,7 @@ u32 VK_TextureRegistry::PeekDDSMips(const void* dds, size_t dds_size, u32* out_w
 		*out_width = h->width;
 	if (out_height)
 		*out_height = h->height;
-	return h->mipMapCount ? h->mipMapCount : 1;
+	return r5_dds_mip_count(*h);
 }
 
 // ---------------------------------------------------------------------------
@@ -2011,7 +2056,7 @@ u32 VK_TextureRegistry::PeekDDSMips(const void* dds, size_t dds_size, u32* out_w
 // repeats every R5_FRAMES_IN_FLIGHT frames.
 static constexpr u32 k_video_staging_slices = R5_FRAMES_IN_FLIGHT + 1;
 
-VkImage VK_TextureRegistry::CreateVideo(LPCSTR debug_name, u32 width, u32 height)
+VkImage VK_TextureRegistry::CreateVideo(LPCSTR debug_name, u32 width, u32 height, bool yuv)
 {
 	//	R8G8B8A8, deliberately: DecompressFrame's shader path packs 255<<24 | y<<16 | u<<8 | v, which on
 	//	a little-endian host is the byte sequence [v, u, y, 255]. yuv2rgb.ps reads Y from .z, U from .y
@@ -2022,6 +2067,10 @@ VkImage VK_TextureRegistry::CreateVideo(LPCSTR debug_name, u32 width, u32 height
 	desc.width = width;
 	desc.height = height;
 	desc.format = VK_FORMAT_R8G8B8A8_UNORM;
+	//	Black until the first frame arrives. In YUV that is luma 16 with both chroma at 128, in the .r=V,
+	//	.g=U, .b=Y order above; frames sampled directly need opaque RGB black.
+	desc.initial = yuv ? VkClearColorValue{{128.f / 255.f, 128.f / 255.f, 16.f / 255.f, 1.f}}
+	                   : VkClearColorValue{{0.f, 0.f, 0.f, 1.f}};
 
 	VkImage image = Create(debug_name, desc, nullptr, 0);
 	if (VK_NULL_HANDLE == image)

@@ -8,6 +8,7 @@
 // advance frames.
 
 #include "stdafx.h"
+#include <algorithm>
 #include <mutex>
 #include "../xrRenderVK/vkDebugGate.h"
 #include "../xrRender/ResourceManager.h"
@@ -499,10 +500,10 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 		return nullptr;
 
 	u32 mem = 0;
-	//	A HUD model's texture keeps its full chain under pressure (see r5_load_dds).
-	const bool hud_exempt = m_vk_eager.load(std::memory_order_relaxed);
-	const u32 pressure_skip = hud_exempt ? 0 : HWVK.HeapPressureSkip();
-	const VK_TextureRegistry::EAdmission admission = hud_exempt
+	//	HUD model and UI textures keep their full chain under pressure (see r5_load_dds).
+	const bool no_shed = m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this);
+	const u32 pressure_skip = no_shed ? 0 : HWVK.HeapPressureSkip();
+	const VK_TextureRegistry::EAdmission admission = no_shed
 		? VK_TextureRegistry::EAdmission::NoShed : VK_TextureRegistry::EAdmission::Normal;
 	u32 effective_skip = payload->skipped_mips;
 	VkImage img;
@@ -1164,10 +1165,11 @@ static BOOL r5_resolve_dds_path(LPCSTR name, string_path& out_fname, string_path
 //	VK_TextureRegistry::PeekDDSMips against the SAME already-open blob `file` holds, so the recorder
 //	never performs filesystem I/O under vkResidency.cpp's own lock.
 //
-//	hud_exempt is CTexture::m_vk_eager: a HUD model's texture gets no pressure skip and no admission
-//	shed, only the texture_lod content skip R4 applies too. Its shaders (BaS reticles) read a fixed mip-0
-//	window, so a smaller top mip shifts the image rather than just blurring it.
-static VkImage r5_load_dds(LPCSTR name, u32& mem, bool hud_exempt, u32* out_content_skip = nullptr,
+//	no_shed: no pressure skip and no admission shed, only the texture_lod content skip R4 applies too. Set
+//	for a HUD model's texture (CTexture::m_vk_eager), whose shaders (BaS reticles) read a fixed mip-0
+//	window, so a smaller top mip shifts the image rather than just blurring it, and for a UI texture
+//	(r5_texture_sized_by_ui), whose pixel size the UI divides by.
+static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content_skip = nullptr,
 	u32* out_total_skip = nullptr, u32* out_original_mips = nullptr)
 {
 	mem = 0;
@@ -1191,8 +1193,8 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool hud_exempt, u32* out_cont
 		return VK_NULL_HANDLE;
 	}
 	const u32 content_skip = r5_texture_content_skip(fn);
-	const u32 pressure_skip = hud_exempt ? 0 : HWVK.HeapPressureSkip();
-	const VK_TextureRegistry::EAdmission admission = hud_exempt
+	const u32 pressure_skip = no_shed ? 0 : HWVK.HeapPressureSkip();
+	const VK_TextureRegistry::EAdmission admission = no_shed
 		? VK_TextureRegistry::EAdmission::NoShed : VK_TextureRegistry::EAdmission::Normal;
 	const u32 total_skip = content_skip > u32(-1) - pressure_skip ? u32(-1) : content_skip + pressure_skip;
 	const u32 original_mips = VK_TextureRegistry::PeekDDSMips(file->pointer(), file->length());
@@ -1438,16 +1440,39 @@ void CTexture::Load()
 			seqMSPF = (fps > 0) ? u32(1000 / fps) : 1000;
 
 			u32 total = 0;
+			const bool no_shed = m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this);
+			//	Resolved name of each seqDATA entry. A frame file that repeats is loaded once: later entries
+			//	share its image, each holding its own reference, so Unload() still releases every entry
+			//	once. MemoryUsage counts it once.
+			xr_vector<shared_str> seq_names;
 			while (!_fs->eof())
 			{
 				_fs->r_string(buffer, sizeof(buffer));
 				_Trim(buffer);
 				if (!buffer[0])
 					continue;
+
+				string_path resolved;
+				xr_strcpy(resolved, buffer);
+				fix_texture_name(resolved);
+				xr_strlwr(resolved);
+				const shared_str name = resolved;
+
+				const auto it = std::find(seq_names.begin(), seq_names.end(), name);
+				if (it != seq_names.end())
+				{
+					ID3DBaseTexture* const first = seqDATA[it - seq_names.begin()];
+					TexturesVK.AddRef((VkImage)first);
+					seqDATA.push_back(first);
+					seq_names.push_back(name);
+					continue;
+				}
+
 				u32 mem = 0;
-				if (VkImage frame = r5_load_dds(buffer, mem, m_vk_eager.load(std::memory_order_relaxed)))
+				if (VkImage frame = r5_load_dds(buffer, mem, no_shed))
 				{
 					seqDATA.push_back(frame);
+					seq_names.push_back(name);
 					total += mem;
 				}
 			}
@@ -1492,7 +1517,7 @@ void CTexture::Load()
 			//	that wide and the shader's texture coordinates cover the real Width(true) portion.
 			const u32 w = pTheora->Width(false);
 			const u32 h = pTheora->Height(false);
-			VkImage img = TexturesVK.CreateVideo(fname, w, h);
+			VkImage img = TexturesVK.CreateVideo(fname, w, h, /*yuv=*/true);
 			if (img)
 			{
 				invalidate_vk_view_cache();
@@ -1525,7 +1550,7 @@ void CTexture::Load()
 		{
 			const u32 w = pAVI->m_dwWidth;
 			const u32 h = pAVI->m_dwHeight;
-			VkImage img = TexturesVK.CreateVideo(fname, w, h);
+			VkImage img = TexturesVK.CreateVideo(fname, w, h, /*yuv=*/false);
 			if (img)
 			{
 				invalidate_vk_view_cache();
@@ -1603,7 +1628,8 @@ void CTexture::Load()
 	}
 
 	u32 mem = 0, content_skip = 0, total_skip = 0, original_mips = 0;
-	VkImage img = r5_load_dds(fname, mem, m_vk_eager.load(std::memory_order_relaxed),
+	VkImage img = r5_load_dds(fname, mem,
+		m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this),
 		&content_skip, &total_skip, &original_mips);
 	if (img)
 	{
