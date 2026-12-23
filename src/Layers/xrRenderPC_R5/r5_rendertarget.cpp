@@ -1060,7 +1060,7 @@ void CRenderTarget::create_ssfx_scratch_targets(D3DFORMAT fmt_hdr_f16)
 	r5_ssfx_water_data_create(m_width, m_height);
 	const bool waves_owned = r5_ssfx_water_waves_owned();
 	if (!waves_owned)
-		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
+		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8, 1, false, true); // mip chain
 	if (!r5_rt_has_image(rt_ssfx_water) || (!waves_owned && !r5_rt_has_image(rt_ssfx_water_waves)))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX water scratch unavailable, phase_ssfx_water_blur/waves will stay idle");
 }

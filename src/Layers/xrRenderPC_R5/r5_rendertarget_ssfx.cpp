@@ -2056,7 +2056,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			float sss_sphere_R;
 			L->registration_sphere(sss_sphere_P, sss_sphere_R);
 			//	R4 slots only lights of LP.v_shadowed, which passed the view-frustum and sector tests. A HUD
-			//	light is exempt: its position is still HUD-space here and it rides the camera.
+			//	light is exempt: registration_sphere() is still HUD-space here and the light rides the camera.
 			if (!L->get_hud_mode() && (!RImplementation.ViewBase.testSphere_dirty(sss_sphere_P, sss_sphere_R) ||
 			    !RImplementation.light_visible_from_sectors(L)))
 				continue;
@@ -2064,7 +2064,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			const float dist_sq = Device.vCameraPosition.distance_to_sqr(sss_sphere_P);
 			if (dist_sq >= 800.f)
 				continue;
-			const float dist = Device.vCameraPosition.distance_to(L->get_position());
+			const float dist = Device.vCameraPosition.distance_to(L->get_world_position());
 			if (dist > L->get_range() * FadeOut)
 				continue;
 			SSSExtCandidate c;
@@ -2177,7 +2177,8 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			}
 		}
 
-		const float dist = Device.vCameraPosition.distance_to(L->get_position());
+		const Fvector world_pos = L->get_world_position();
+		const float dist = Device.vCameraPosition.distance_to(world_pos);
 		if (dist > L->get_range() * FadeOut)
 			remove = true;
 		//	R4's last-check visibility gate.
@@ -2190,7 +2191,7 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		else
 		{
 			Fvector l_pos;
-			Device.mView.transform_tiny(l_pos, L->get_position());
+			Device.mView.transform_tiny(l_pos, world_pos);
 						//	R4's MaxAtte reads LightSlot[slot]->distance, the same squared, sphere-metered
 						//	quantity the admission test uses (R4 refreshes it with get_LOD() elsewhere; R5 has
 						//	no such member, so it is recomputed here). It differs from the linear
@@ -2970,6 +2971,7 @@ void CRenderTarget::phase_ssfx_water_waves()
 	//	them to clip space through the extent uploaded with them.
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+	r5_rt_mips(rt_ssfx_water_waves._get());
 }
 
 //////////////////////////////////////////////////////////////////////////

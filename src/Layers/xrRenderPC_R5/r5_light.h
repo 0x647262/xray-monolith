@@ -102,16 +102,13 @@ private:
 	//	destruction). A pending entry whose recorded generation differs is dropped at harvest instead of applied.
 	u32 m_occq_gen = 1;
 
-	//	R4's hud_light_apply/hud_light_restore save slot (lights_render.cpp). A HUD-mode light's owner authors position/direction
-	//	in the HUD projection, while everything downstream of the light walk reads world space, so the walk transforms once at its
-	//	top and restores once at its bottom (CRender::Render); the HUD-space value is what the owner's setters compare against
-	//	next tick. R4 keeps this in a per-call xr_map; here it lives on the light, so no allocation.
-	//	stored_right is transformed alongside them: R4's bracket saves only position and direction and leaves the roll
-	//	reference in the owner's space. Transforming keeps the basis consistent (a world-space aim crossed with a HUD-space
-	//	right would roll the cookie and shadow frustum) but applies a roll R4 never does, so a HUD light's cone is framed
-	//	differently from R4 by construction.
-	//	m_hud_xformed makes restore exact rather than flag-dependent: R4 re-tests get_hud_mode() on the way out, so a light
-	//	whose owner clears the flag mid-walk keeps its transformed position forever.
+	//	A HUD-mode light's owner authors position/direction/right in the HUD projection, while everything downstream reads
+	//	world space. R4 converts in the setters and keeps the owner's value beside the converted one (light.cpp,
+	//	position_internal). R5 stores the owner's value alone and converts it around the light walk: hud_to_world_apply at its
+	//	top, hud_to_world_restore at its bottom (CRender::render_lighting), with the owner's value saved here meanwhile. The
+	//	setters compare against that value next tick. A reader outside the walk uses get_world_position().
+	//	m_hud_xformed makes restore exact rather than flag-dependent: a light whose owner clears the flag mid-walk is still
+	//	restored.
 	Fvector m_hud_saved_position = {0, 0, 0};
 	Fvector m_hud_saved_direction = {0, 0, 0};
 	Fvector m_hud_saved_right = {0, 0, 0};
@@ -492,6 +489,15 @@ public:
 	//	Accumulation accessors. R4 transforms the position to view space in accum_point/accum_spot via Device.mView; R5 does the
 	//	same in phase_accumulate before upload.
 	virtual const Fvector& get_position() const { return stored_position; }
+	//	The world-space position, also outside the walk's hud_to_world bracket, where a HUD-mode light's get_position() is
+	//	still in the HUD projection.
+	Fvector get_world_position() const
+	{
+		Fvector P = stored_position;
+		if (m_hud && !m_hud_xformed)
+			Device.hud_to_world(P);
+		return P;
+	}
 	const Fvector& get_direction() const { return stored_direction; }
 	//	IRender_Light::get_rotation: as R4's light::get_rotation, the unit direction passed to set_rotation (the same value as
 	//	stored_direction), not the roll vector (that is get_right).
@@ -516,9 +522,8 @@ public:
 	float get_volumetric_quality() const { return m_volumetric_quality; }
 	float get_volumetric_distance() const { return m_volumetric_distance; }
 	virtual bool get_hud_mode() { return m_hud; }
-	//	R4's hud_light_apply/hud_light_restore, called once each by CRender::Render around the whole light walk; the
-	//	m_hud_saved_* fields carry the contract. Idempotent both ways: a second apply cannot double-transform and a restore
-	//	without an apply is a no-op.
+	//	Called once each by CRender::render_lighting around the whole light walk; the m_hud_saved_* fields carry the
+	//	contract. Idempotent both ways: a second apply cannot double-transform and a restore without an apply is a no-op.
 	void hud_to_world_apply()
 	{
 		if (!get_hud_mode() || m_hud_xformed)
@@ -533,16 +538,13 @@ public:
 		Device.hud_to_world(stored_position);
 		Device.hud_to_world_dir(stored_direction);
 		Device.hud_to_world_dir(stored_right);
-		//	The settle counter is not reset merely because the bracket ran. R4's hud_light_apply (lights_render.cpp) assigns
-		//	position/direction as fields, reaching none of the paths that zero m_moving_frames (spatial_move(), or the
-		//	m_bFirstFrameAfterReset arm of CRender::Render): an R4 HUD light refreshes its static casters through its ordinary settle
-		//	window and then freezes. Zeroing on every bracket would pin the counter at 0 and pay a full sector traverse plus static walk
-		//	every frame.
-		//	It is reset when the transformed basis itself moved. R4 builds a HUD light's shadow frustum in light::export_ (frame-guarded
-		//	xform_calc, reached from CLight_DB::add_light before hud_light_apply), so it freezes its list against the frustum that
-		//	gathered it. R5's build_spot_xform/build_point_xform read get_position()/get_direction() live inside this bracket every
-		//	frame, so without this gate a frozen list could be replayed under a frustum that has since moved. The epsilon is the
-		//	eps-gated setters' own, so a bracket that reproduces the same world basis costs nothing.
+		//	The settle counter is not reset merely because the bracket ran: that would pin it at 0 and pay a full sector traverse
+		//	plus static walk every frame, where a light at rest refreshes its static casters through the settle window and then
+		//	freezes.
+		//	It is reset when the transformed basis itself moved. R4 converts in the setter, so its world-space basis changes only
+		//	together with the move that restarts the window. R5's build_spot_xform/build_point_xform read the basis converted here
+		//	with this frame's camera, so without this gate a frozen list could be replayed under a frustum that has since moved. The
+		//	epsilon is the eps-gated setters' own, so a bracket that reproduces the same world basis costs nothing.
 		//	The sector seed and the GI photon set reset with it: R5 rebuilds all three from the transformed basis inside this bracket
 		//	(resolve_smap_sector() seeds the re-enabled static walk; gi_generate() ray-casts from stored_position/stored_direction),
 		//	where R4 computes its equivalents outside, in spatial_move(). Nothing else refreshes them for a light placed once.

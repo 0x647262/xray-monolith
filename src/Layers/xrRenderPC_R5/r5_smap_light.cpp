@@ -178,9 +178,7 @@ u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
 	constexpr u32 SMAP_adapt_max = R5_SMAP_ADAPT_MAX;
 
 	//	R4's optimize_smap_size returns before touching anything for a HUD-mode light (light.cpp), so X.S.size keeps
-	//	whatever it held. The adaptation is a camera-relative heuristic (screen area and duelling-frusta dot) and a
-	//	weapon light's world-space placement exists only inside the walk's hud_to_world bracket, so R4 declines to
-	//	adapt it. "Whatever it held" is the contract, not a shortcut to the ceiling: set_hud_mode is live state (a
+	//	whatever it held. "Whatever it held" is the contract, not a shortcut to the ceiling: set_hud_mode is live state (a
 	//	script can flip it on a light that has been adapting for minutes), and R4's skip preserves that light's last
 	//	adapted bucket rather than upsizing it. m_smap_size[slot] is R5's X.S.size, with 0 meaning "never computed",
 	//	the state R4's constructor leaves X.S.size = SMAP_adapt_max in, so a cold slot resolves to the same ceiling.

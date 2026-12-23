@@ -595,20 +595,12 @@ void CRender::render_lighting()
 	//	Dynamic light accumulation. Reads the G-buffer (rt_Position, rt_Color) and writes every visible point and spot light
 	//	into rt_Accumulator, additive. Runs before the composite so scene_lit() consumes it in the same frame.
 	//
-	//	R4's hud_light_apply/hud_light_restore bracket (lights_render.cpp) around its entire per-light walk: a HUD-mode
-	//	light's owner authors position/direction in the HUD projection, while the accumulation constants, volume hull,
-	//	scissor sphere, volumetric march, shadow LOD and sector seed read them as world space. phase_accumulate IS R5's whole
-	//	walk, so it is the whole bracket. Other R5 reads of a light (the static-light fog gate, the fluid light gather,
-	//	phase_ssfx_sss_ext) have an R4 call site outside render_lights too, so they stay HUD-space on both renderers.
-	//
-	//	OPEN divergence: R4 builds a light's shadow view, projection, frustum and world matrix in light::xform_calc while the
-	//	light is CAPTURED, before render_lights applies the HUD transform (and xform_calc's once-per-frame guard makes the
-	//	later call in R4's spot accumulate a no-op). So on R4 only the accumulation-time position/direction and the
-	//	caster-traverse origin see the transformed values; the smap frustum, cookie projection and caster gather use the
-	//	untransformed HUD-space basis. R5 has no capture pass: build_spot_xform reads position/direction live inside this
-	//	bracket, so all of them use the transformed basis. R5 is self-consistent, R4 is the authority; the difference is
-	//	unmeasured, so the pre-bracket basis must not be snapshotted on this reasoning alone (a paired flashlight capture
-	//	decides).
+	//	A HUD-mode light's owner authors position/direction in the HUD projection, while the accumulation constants, volume
+	//	hull, shadow frustum, scissor sphere, volumetric march, shadow LOD and sector seed read them as world space. R4
+	//	converts in the light's setters, so everything it reads later is world space. R5 converts around phase_accumulate,
+	//	which is its whole light walk. Readers outside the bracket (the fluid light gather, phase_ssfx_sss_ext) take
+	//	CLight_R5::get_world_position(). The distance and LOD tests of phase_ssfx_sss_ext still use registration_sphere(),
+	//	which is in HUD space for such a light.
 	{
 		R5_PHASE(R5P_accum);
 		PROF_EVENT("R5::PhaseAccumulate", PROF_CAT(Rendering));

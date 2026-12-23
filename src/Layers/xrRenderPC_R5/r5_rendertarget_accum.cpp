@@ -206,8 +206,8 @@ static BOOL r5_accum_build_state(R5AccumPass& pass, D3DBLEND dest = D3DBLEND_ONE
 		{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
-		{"smp_base", D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
-		//	R4's semantics for this name: point min/mag, NO mip filter, wrapped because the table
+		//	No smp_base: R4's light elements register none, and an unprogrammed slot gets D3D11's default state.
+		//	smp_jitter, R4's semantics: point min/mag, NO mip filter, wrapped because the table
 		//	tiles across the screen. The noise is a sample table; filtering would blend unrelated
 		//	offset pairs into one tap.
 		{"smp_jitter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_WRAP},

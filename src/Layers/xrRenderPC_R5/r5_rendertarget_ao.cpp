@@ -358,9 +358,10 @@ BOOL CRenderTarget::ssao_init()
 			{"smp_jitter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_WRAP},
 			{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 			{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
-			{"smp_base", D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
 		};
-		u32 programmed = 0;
+		//	smp_base counts as known but stays unprogrammed: R4's SSAO elements register none, so it samples through
+		//	D3D11's default state there and through the equal fallback sampler here.
+		u32 programmed = g_ssao.table.get("smp_base") ? 1 : 0;
 		for (const SampSpec& s : bank)
 		{
 			const R_constant* C = g_ssao.table.get(s.name);

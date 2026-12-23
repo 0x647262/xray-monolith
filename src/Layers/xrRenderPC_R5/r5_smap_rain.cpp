@@ -5,11 +5,20 @@
 
 R5RainWalk r5_rain_walk_state;
 
+//	R4's shelter box radius (r4_R_rain.cpp, fBoundingSphereRadius): the sphere through the apex and the far corners
+//	of a view pyramid of height `range`, with R4's own half-angles.
+static float r5_rain_box_radius(float range)
+{
+	const float a = tanf(deg2rad(Device.fFOV) * 0.5f);
+	const float c = tanf(deg2rad(Device.fFOV * Device.fASPECT) * 0.5f);
+	return range * (1.f + a * a + c * c) * 0.5f;
+}
+
 //	The rain shelter map's box for this frame (apex `eye`, world->clip `xform`); false when no map is drawn.
-//	R4's render_rain smap half (r4_R_rain.cpp) in R5's box idiom: R4 fits an ortho to the view frustum hull and
-//	rents a sub-rect of the sun's map, because it shares that map and re-renders the sun afterwards. A dedicated
-//	target needs neither economy, so this is the sun walk's shape pointed straight down over the wet range ahead
-//	of the camera. The texel snap is kept from R4: without it the shelter mask crawls when the camera strafes.
+//	R4's render_rain smap half (r4_R_rain.cpp): a square looking straight down, r5_rain_box_radius to each side and
+//	centred that far ahead of the camera. R4 rents a sub-rect of the sun's map and re-renders the sun afterwards; the
+//	dedicated target here and the depth range below are the differences. The texel snap is R4's: without it the
+//	shelter mask crawls when the camera strafes.
 static bool r5_rain_fit(const CRenderTarget& T, Fvector& eye, Fmatrix& xform)
 {
 	if (!r5_rt_has_image(T.rt_rain_smap))
@@ -28,11 +37,11 @@ static bool r5_rain_fit(const CRenderTarget& T, Fvector& eye, Fmatrix& xform)
 	//	gloss-method-gated fallback to a fixed 250 belongs only to the receiver pass (r4_rendertarget_draw_rain.cpp),
 	//	which never feeds this shelter map. No floor: the cvar is CCC_Float-clamped to [30,100]
 	//	(xrRender_console.cpp).
-	const float range = ps_r3_dyn_wet_surf_far;
+	const float radius = r5_rain_box_radius(ps_r3_dyn_wet_surf_far);
 	Fvector center = Device.vCameraPosition;
-	center.x += Device.vCameraDirection.x * range * 0.5f;
-	center.z += Device.vCameraDirection.z * range * 0.5f;
-	const float texel = (2.f * range) / float(T.m_rain_smap_size ? T.m_rain_smap_size : 1);
+	center.x += Device.vCameraDirection.x * radius;
+	center.z += Device.vCameraDirection.z * radius;
+	const float texel = (2.f * radius) / float(T.m_rain_smap_size ? T.m_rain_smap_size : 1);
 	center.x = floorf(center.x / texel) * texel;
 	center.z = floorf(center.z / texel) * texel;
 
@@ -47,7 +56,7 @@ static bool r5_rain_fit(const CRenderTarget& T, Fvector& eye, Fmatrix& xform)
 	up.set(0.f, 0.f, 1.f);
 	Fmatrix V, P;
 	V.build_camera_dir(eye, dir, up);
-	P.build_projection_ortho(range * 2.f, range * 2.f, 0.1f, 600.f);
+	P.build_projection_ortho(radius * 2.f, radius * 2.f, 0.1f, 600.f);
 	xform.mul(P, V);
 	return true;
 }
@@ -68,8 +77,8 @@ static void r5_rain_walk_setup(CSector_R5* seed, const Fvector& eye, const Fmatr
 //	whole level outdoors), so without the SSA discard this pass's only admission filter would be the ortho-frustum
 //	sphere test, unlike R4, whose shelter capture goes through the same
 //	r_dsgraph_capture_static->add_Static->r_dsgraph_insert_static path as every other R4 static-shadow walk and
-//	rejects sub-pixel casters via r_ssaDISCARD + its gradient fade. Rain's ortho box (forward-biased square of
-//	side 2*range) is wide enough for that gap to matter far more than for a spot/point light's narrow cone.
+//	rejects sub-pixel casters via r_ssaDISCARD + its gradient fade. Rain's ortho box (r5_rain_fit) is wide enough
+//	for that gap to matter far more than for a spot/point light's narrow cone.
 static void r5_rain_walk_collect(const CRender& R)
 {
 	R5LightWalkJob& J = r5_rain_walk_state.job;

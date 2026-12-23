@@ -621,7 +621,9 @@ BOOL r5_table_declares_sampler(const R_constant_table& table)
 //	  smp_nofilter: CLAMP, POINT/NONE/POINT
 //	  smp_rtlinear: CLAMP, LINEAR/NONE/LINEAR
 //	  smp_linear:   WRAP, LINEAR/LINEAR/LINEAR (gasmask_drops needs this one, blender_gasmask_drops.cpp)
-//	  smp_base:     WRAP, ANISOTROPIC/LINEAR/ANISOTROPIC
+//	  smp_base:     WRAP, LINEAR/LINEAR/LINEAR. R4 registers it anisotropic, but its phase_scene_end lowers the
+//	                maximum anisotropy to 1 before these passes run. No D3DTEXF_ANISOTROPIC here: the state decoder
+//	                (tss_def.cpp) takes any min/mag token but LINEAR as point
 //	'required' is the caller's expected sampler (a diagnostic, not a contract; see the note below); every name is
 //	bound only if present. Sets every SAMP state directly rather than through r5_set_sampler: that helper hardcodes
 //	MIPFILTER=NONE, which smp_linear/smp_base's R4 semantics both contradict (MIPFILTER=LINEAR).
@@ -632,7 +634,7 @@ BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, LPCSTR 
 		{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
-		{"smp_base", D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
+		{"smp_base", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
 		//	Sampled through a locally declared "smp_point" by ssfx_taa.ps/ssfx_taa_sharp.ps (motion blur's own smp_point
 		//	declaration is dead in that shader's body and deliberately left unbound). R4 wraps this one, so its TAA and
 		//	sharpening read the opposite edge of the screen along the border. Clamped here, as smp_nofilter is.
@@ -1162,8 +1164,12 @@ void CRenderTarget::menu_distort_composite()
 		RCache.set_PS((ID3DPixelShader*)g_menu_distort.ps, "r5_menu_distort");
 		RCache.set_Constants(&g_menu_distort.table);
 		RCache.set_Textures(g_menu_distort.tex);
-		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
+		//	stub_notransform_t moves every position by half a pixel, so the coordinates carry the same shift (R4's
+		//	render_menu). distort.ps still offsets them by the neutral value of the mask, as on R4.
+		const float w = float(Device.dwWidth);
+		const float h = float(Device.dwHeight);
+		r5_screen_quad_draw(w, h, Fvector2().set(0.5f / w, 0.5f / h),
+		                    Fvector2().set((w + 0.5f) / w, (h + 0.5f) / h), color_rgba(255, 255, 255, 255));
 		return;
 	}
 
@@ -1525,18 +1531,19 @@ void CRenderTarget::phase_pp_chain()
 	if (!Valid() || !m_ppchain_ok || r__vkdebug_gbuffer)
 		return;
 
-	//	The second-viewport (SVP) gate is per stage, not whole-function: the blur is skipped on an SVP frame and the SSFX
-	//	bloom target is cleared instead of built; pp_bloom, DoF, LUT and gas mask run on every frame. R4 differs by path
-	//	(r4_rendertarget_phase_combine.cpp): with o.ssfx_core it skips the blur and both blooms on an SVP frame,
-	//	without it none of them.
+	//	The second-viewport (SVP) gate is per stage, and R4's differs by path (r4_rendertarget_phase_combine.cpp): with
+	//	o.ssfx_core it skips the blur and both blooms on an SVP frame, without it the blur and pp_bloom run on every
+	//	frame. DoF, LUT and gas mask run on every frame on both. One difference: an SVP frame clears the SSFX bloom
+	//	target here (r5_phase_ssfx_bloom).
 	const BOOL svp = Device.m_SecondViewport.IsSVPFrame();
+	const BOOL skip_svp = svp && RImplementation.o.ssfx_core;
 
 	const float w = float(Device.dwWidth);
 	const float h = float(Device.dwHeight);
 
 	//	Blur. Independent latch (see ppblur_init): a blur compile failure costs blur alone, not pp_bloom below.
-	//	!svp: see the SVP comment above.
-	if (!svp)
+	//	skip_svp: see the SVP comment above.
+	if (!skip_svp)
 	{
 		r5_stage_ensure(m_ppblur_ready, m_ppblur_failed, [&] { return ppblur_init(); },
 			[&]
@@ -1558,7 +1565,7 @@ void CRenderTarget::phase_pp_chain()
 			{
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: pp_bloom setup failed, pp_bloom disabled");
 			});
-		if (m_ppbloom_ready)
+		if (m_ppbloom_ready && !skip_svp)
 			r5_phase_pp_bloom(rt_pp_bloom);
 	}
 	else
@@ -1582,7 +1589,7 @@ void CRenderTarget::phase_pp_chain()
 		}
 	}
 
-	r5_log_blur_dof_state(!svp && m_ppblur_ready,
+	r5_log_blur_dof_state(!skip_svp && m_ppblur_ready,
 		ps_r2_ls_flags.test(R2FLAG_DOF) && r5_rt_has_image(rt_dof) && m_ppblur_ready && m_ppdof_ready);
 
 	//	The LUT stage: R4's phase_lut, unconditional (r4_rendertarget_phase_combine.cpp: `phase_lut();`, no gate), in R4's

@@ -755,7 +755,7 @@ namespace
 			if (is_static_feed)
 				continue;
 
-			const float d = L->get_position().distance_to(center);
+			const float d = L->get_world_position().distance_to(center);
 			const float range = L->get_range();
 			const float r = range + max_extent;
 			if (d >= r)
