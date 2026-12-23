@@ -93,14 +93,8 @@ void open_scope_discarding(LPCSTR who)
 }
 } // namespace
 
-//	Contract in r5_rt_ops.h. The discard is taken only when the checks hold at runtime: no scissor,
-//	`scale_one`, and a viewport (`vp_w`/`vp_h` if the caller is about to arm one, else the live RCache
-//	override, else the scope extent) equal to the target's extent. Otherwise the scope opens with a zero
-//	clear. `who` names the pass for the per-pass table and validation label; the discard arm names it through
-//	SetPassName because it takes no ClearNextOpen latch.
-//
-//	set_RT_apply opens the scope here and consumes the discard latch; the Take after it drops a latch the
-//	open did not consume (staged set already bound and open), so it cannot leak onto the next open.
+//	Contract in r5_rt_ops.h. `who` names the pass for the per-pass table and validation label; the
+//	discard arm names it through SetPassName because it takes no ClearNextOpen latch.
 void r5_open_overwrite(const ref_rt& dst, LPCSTR who, BOOL scale_one,
                       float vp_w, float vp_h)
 {

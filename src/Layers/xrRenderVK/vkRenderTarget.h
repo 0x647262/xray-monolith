@@ -36,39 +36,27 @@ struct VK_MipChainJob
 class VK_RenderTargets
 {
 public:
-	// Creates an attachment image + view. `depth` picks depth-stencil usage and layout handling. Every target
-	// is also SAMPLED, because X-Ray reads its G-buffer back as textures, except a multisampled one, which is
-	// never sampled directly (no sampler2DMS support in this shader layer): what gets read there is the
-	// paired single-sample resolve image described on Record below.
-	//
-	// `samples` defaults to 1x. A larger count is probed, and an unsupported sample/format combination or a
-	// failed resolve-image allocation falls back to 1x (logged) rather than returning a target nothing can
-	// read.
+	// Creates a single-sample attachment image + view. `depth` picks depth-stencil usage and layout handling.
+	// Every target is also SAMPLED, because X-Ray reads its G-buffer back as textures.
 	//
 	// `shadow_map` marks a depth target that is only ever a shadow map: its stencil aspect (present only when
 	// the device could not give it a depth-only format) is never read, so VK_RenderScope::Set opens it with
 	// DONT_CARE load/store on the stencil plane instead of preserving it. FALSE for every other target;
 	// meaningless for a colour one.
 	//
-	// `mip_levels` > 1 asks for a mip chain (CRT::create's `mips` / the `samples == -1` request,
-	// vkSH_RT.cpp). Only a single-sample colour target can carry one; for a depth or multisampled target it
-	// is ignored (answered with 1) and it is clamped to the full chain for the extent. The attachment view
+	// `mip_levels` > 1 asks for a mip chain (CRT::create's `mips` / `SampleCount == -1` request,
+	// vkSH_RT.cpp). Only a colour target can carry one; for a depth target it is ignored (answered with 1)
+	// and it is clamped to the full chain for the extent. The attachment view
 	// covers mip 0 alone (a render scope needs levelCount 1); the SAMPLED view covers the whole chain.
 	// Barriers and the tracked layout always cover the whole chain, so one Record::layout describes every
 	// level. Mips 1.. hold no defined contents until GenerateMips() runs: the target is born "mips dirty" and
 	// every later write to mip 0 marks it dirty again.
 	VkImageView Create(LPCSTR debug_name, u32 width, u32 height, VkFormat format, BOOL depth, BOOL uav,
-	                   VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, BOOL shadow_map = FALSE,
-	                   u32 mip_levels = 1);
+	                   BOOL shadow_map = FALSE, u32 mip_levels = 1);
 
 	// Mip levels the target actually has (1 for an unknown view or any target
 	// created without a chain).
 	u32 MipsOf(VkImageView view) const;
-
-	// TRUE while a mip-chained target's levels 1.. are stale: never generated,
-	// or mip 0 written (attachment, compute or CopyColor destination) since.
-	// FALSE for a single-mip or unknown view.
-	BOOL MipsDirty(VkImageView view) const;
 
 	// Regenerates levels 1.. of a mip-chained colour target from level 0 with
 	// vkCmdBlitImage (LINEAR where the format filters linearly, NEAREST
@@ -81,11 +69,11 @@ public:
 	// (RCache.invalidate_RT()).
 	BOOL GenerateMips(VkCommandBuffer cmd, VkImageView view);
 
-	// Fills EVERY level of a plain single-sample colour target with `rgba`
+	// Fills EVERY level of a single-layer colour target with `rgba`
 	// (vkCmdClearColorImage, whole image) and leaves it in SHADER_READ_ONLY_OPTIMAL
 	// with a clean mip chain. The old contents are dead (the barrier leaves UNDEFINED),
 	// so it is also the way to give a new target defined contents. FALSE with nothing
-	// recorded for an unknown view, a depth, multisampled or layered target. Same
+	// recorded for an unknown view, a depth or layered target. Same
 	// legality as CopyColor: illegal inside a rendering scope, and the caller MUST
 	// invalidate its staged RT bindings afterwards (RCache.invalidate_RT()).
 	BOOL ClearColor(VkCommandBuffer cmd, VkImageView view, const float rgba[4]);
@@ -119,19 +107,13 @@ public:
 	// factor and refuse to turn on when this is FALSE.
 	BOOL SupportsColorBlend(VkFormat format) const;
 
-	// Not an immediate vkDestroyImage: moves the record onto a retired list keyed to the timeline value the
-	// currently recording frame's own submit will signal, so a target released mid-frame cannot free an image
-	// the still-open frame command buffer already referenced. See the .cpp body and CollectGarbage() for the
-	// mechanism.
+	// Not an immediate vkDestroyImage: the record is retired (vkRetire.h) and freed by CollectGarbage(), so a
+	// target released mid-frame cannot free an image the still-open frame command buffer already referenced.
 	void Destroy(VkImageView view);
 
 	// VK_FORMAT_UNDEFINED for an unknown view. The swapchain views answer with
 	// the swapchain format, so the backbuffer works as a target like any other.
 	VkFormat FormatOf(VkImageView view) const;
-	// The aspect mask a barrier/view/copy over this target's image must name:
-	// DEPTH alone for a depth-only format (shadow maps), DEPTH|STENCIL for a
-	// combined one, COLOUR otherwise and for an unknown view.
-	VkImageAspectFlags AspectOf(VkImageView view) const;
 	VkImage ImageOf(VkImageView view) const;
 	// Extent and level count of the target whose attachment image this is; FALSE, outputs untouched, for an
 	// image this registry did not create.
@@ -172,7 +154,7 @@ public:
 	// Opts a depth target into resting between scopes in DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
 	// (vkDepthLayoutPlan.h) instead of SHADER_READ_ONLY_OPTIMAL, and makes graphics descriptors that sample
 	// it name that layout (GraphicsSampleLayout). One target at a time: the scene depth. Refused (FALSE,
-	// logged once) for anything but a single-sample, single-layer, stencil-carrying depth target that is not a
+	// logged once) for anything but a single-layer, stencil-carrying depth target that is not a
 	// shadow map. Moves the image to that layout (one-shot in the upload batch) before publishing it, so a
 	// graphics descriptor never names a layout the image is not in. Call it at target creation, before any
 	// frame records a use of the image. FALSE (logged) when refused or when the move could not be submitted;
@@ -236,8 +218,6 @@ public:
 	struct ScopeAttachment
 	{
 		VkFormat format = VK_FORMAT_UNDEFINED;
-		VkImageView resolve_view = VK_NULL_HANDLE;
-		VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 		BOOL shadow_map = FALSE;
 		//	The layout the record was left in, which is the one the attachment info must name. For a depth
 		//	attachment `depth_read` says it is the read-only-depth one.
@@ -294,7 +274,7 @@ public:
 	// Copies the position colour target and/or the depth target into their
 	// snapshot twins with ONE pre barrier, back-to-back copies and ONE post
 	// barrier. Each pair (src, dst) is taken only when both views are non-null
-	// and registered, single-sample, single-layer, same format and extent, the
+	// and registered, single-layer, same format and extent, the
 	// source has defined contents, and the kind matches (colour pair / depth
 	// pair). A pair that fails is skipped. Afterwards a copied source is back in
 	// its attachment layout (no round trip through the sampled layout) and a
@@ -311,7 +291,7 @@ public:
 	// tracked layouts, one vkCmdCopyImage (mip 0, layer 0, full extent), then one batched barrier returning
 	// both to SHADER_READ_ONLY_OPTIMAL (both records' tracked layout is updated to match). Returns FALSE with
 	// nothing recorded and no record touched when a view is unknown, the two are the same target, either is
-	// depth / multisampled / a Create3D volume, the format or extent differs, or src has no defined contents;
+	// depth / a Create3D volume, the format or extent differs, or src has no defined contents;
 	// the caller then falls back to a draw. Illegal inside a rendering scope: the caller must have closed it
 	// (RenderScopeVK.End(cmd)) and must invalidate its staged RT bindings afterwards (RCache.invalidate_RT()),
 	// because the raw End bypasses RCache and a same-set set_RT_apply would early-out and never reopen a
@@ -330,10 +310,10 @@ public:
 	{
 		Recorded,    // the copy is in the command buffer
 		Unavailable, // unknown view, or no defined contents yet: nothing recorded, try again later
-		Refused      // depth, multisampled, layered or a block outside the image: nothing recorded, will never copy
+		Refused      // depth, layered or a block outside the image: nothing recorded, will never copy
 	};
 
-	// Copies the w x h block at (x, y) of mip 0 of a plain single-sample colour target into the
+	// Copies the w x h block at (x, y) of mip 0 of a single-layer colour target into the
 	// start of `dst` (tightly packed rows, no row padding), for a host readback: ONE barrier from the
 	// TRACKED layout to TRANSFER_SRC_OPTIMAL, one vkCmdCopyImageToBuffer, ONE barrier back to the
 	// SAME layout the record held (the record is untouched, unlike CopyColor which rests in
@@ -349,22 +329,22 @@ public:
 	// GraphicsSampleLayout), so a UAV target must
 	// leave GENERAL as soon as the dispatch that wrote it returns, or the next draw that samples it is a
 	// layout mismatch. Illegal inside a rendering scope; compute dispatch itself requires none open
-	// (vk_submit_dispatch, vkDraw.cpp). No-op for an image this registry did not create (writing == FALSE
-	// with no prior GENERAL transition, or an image outside m_by_image).
+	// (vk_submit_dispatch, vkDraw.cpp). No-op for an image this registry did not create, or one already where
+	// it needs to be.
 	void TransitionForCompute(VkCommandBuffer cmd, VkImage image, BOOL writing);
 	// Non-recording twin of TransitionForCompute for batching: writes the
-	// barriers into `out` (room for 2: the MSAA resolve case) instead of
-	// recording them, advances the tracked layout exactly as the recording
-	// form does, and returns how many were written - 0 for a null or foreign
-	// image or one already at the target layout. TransitionForCompute is a
-	// thin wrapper over this, so the two cannot disagree. The caller must
-	// record `out` before any later command depends on the new layout.
+	// barrier into `out` (room for 1) instead of recording it, advances the
+	// tracked layout exactly as the recording form does, and returns how many
+	// were written - 0 for a null or foreign image or one already where it
+	// needs to be. TransitionForCompute is a thin wrapper over this, so the two
+	// cannot disagree. The caller must record `out` before any later command
+	// depends on the new layout.
 	u32 AppendTransitionForCompute(VkImage image, BOOL writing, VkImageMemoryBarrier2* out);
 
 	void DestroyAll();
 
 	// Frees retired targets whose last-use frame the timeline has passed. Called once per frame from where
-	// TexturesVK.CollectGarbage() runs (CRenderDeviceRenderR5::Begin, right after vk_frame_begin), for the
+	// TexturesVK.CollectGarbage() runs (CRenderDeviceRenderR5::EstablishFrame, after BeginFrame), for the
 	// same reason: a queued or still-recording frame may reference a target Destroy() retired. force=TRUE
 	// (level unload, right after an explicit vkDeviceWaitIdle) frees unconditionally.
 	void CollectGarbage(BOOL force = FALSE);
@@ -375,9 +355,9 @@ public:
 	void Stats(u32& live, u64& live_bytes, u32& retired, u64& retired_bytes) const;
 
 	// Retirement snapshot for the reset-memory record. Same population and
-	// single m_guard scope as Stats() above - live sums alloc_bytes+
-	// resolve_alloc_bytes over m_records. retire_min/retire_max are the
-	// smallest/largest Retired::timeline_value this call observed - the
+	// single m_guard scope as Stats() above - live sums alloc_bytes over
+	// m_records. retire_min/retire_max are the
+	// smallest/largest Retired::stamp.frame this call observed - the
 	// timeline value each retiree becomes safe to free at, not a byte
 	// size. Both are 0 when retired_count == 0; a caller MUST check
 	// retired_count before treating 0 as a real timeline value.
@@ -399,11 +379,10 @@ private:
 	struct Record
 	{
 		VkImage image = VK_NULL_HANDLE;
-		//	Equals view for a 2D colour target; a Create3D volume gets a 3D view of the same image (its attachment
-		//	view is 2D_ARRAY). A depth target gets a second, DEPTH-only view, because the attachment view's
-		//	DEPTH|STENCIL aspect is illegal in a sampler descriptor. A multisampled target gets whatever view on
-		//	resolve_image below is legal to sample: resolve_view itself for colour, a depth-only view on
-		//	resolve_image for depth (the same DEPTH|STENCIL restriction).
+		//	Equals view for a 2D colour target without a chain; a chained target gets a view over every level, and a
+		//	Create3D volume a 3D view of the same image (its attachment view is 2D_ARRAY). A depth target with a
+		//	stencil plane gets a second, DEPTH-only view, because the attachment view's DEPTH|STENCIL aspect is
+		//	illegal in a sampler descriptor.
 		VkImageView sampled_view = VK_NULL_HANDLE;
 		VmaAllocation alloc = VK_NULL_HANDLE;
 		u64 alloc_bytes = 0;
@@ -429,10 +408,10 @@ private:
 		BOOL ro_rest = FALSE;
 
 		//	Mip chain (Create()'s mip_levels). `mips` is the image's level count: 1 for every target without a
-		//	chain, every Create3D volume and every resolve/multisample image. `layout` above is one value for the
-		//	whole chain: barriers always span all `mips` levels. `mips_dirty` is only TRUE when mips > 1 (see
-		//	MipsDirty). `can_blit` / `blit_linear` are the format's optimal-tiling BLIT_SRC+BLIT_DST support and
-		//	whether it also filters linearly, probed once at creation for GenerateMips.
+		//	chain and every Create3D volume. `layout` above is one value for the whole chain: barriers always span
+		//	all `mips` levels. `mips_dirty` is only TRUE when mips > 1: levels 1.. are stale, never generated or
+		//	mip 0 written since. `can_blit` / `blit_linear` are the format's optimal-tiling BLIT_SRC+BLIT_DST
+		//	support and whether it also filters linearly, probed once at creation for GenerateMips.
 		u32 mips = 1;
 		BOOL mips_dirty = FALSE;
 		BOOL can_blit = FALSE;
@@ -444,20 +423,6 @@ private:
 		//	defaults.
 		u32 layers = 1;
 		VkImageViewType sampled_view_type = VK_IMAGE_VIEW_TYPE_2D;
-
-		//	MSAA. A target created at the default 1x has samples == 1 and resolve_image == VK_NULL_HANDLE;
-		//	Create() populates the rest only for a larger count. Then `image` is the multisample attachment image
-		//	and `resolve_image` the paired single-sample image vkCmdEndRendering resolves into
-		//	(VkRenderingAttachmentInfo::resolveImageView); it is what every other query (SampledViewOf; format and
-		//	extent are identical) answers with once it exists.
-		VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-		VkImage resolve_image = VK_NULL_HANDLE;
-		//	Full-aspect attachment view on resolve_image - same role as
-		//	`view` above, one level down. What resolveImageView binds.
-		VkImageView resolve_view = VK_NULL_HANDLE;
-		VmaAllocation resolve_alloc = VK_NULL_HANDLE;
-		u64 resolve_alloc_bytes = 0;
-		VkImageLayout resolve_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	};
 
 	// What Destroy() needs to free later, captured from a Record before that Record is erased: the record
@@ -470,19 +435,12 @@ private:
 		VkImageView view = VK_NULL_HANDLE;
 		VmaAllocation alloc = VK_NULL_HANDLE;
 		u64 alloc_bytes = 0;
-		VkImage resolve_image = VK_NULL_HANDLE;
-		VkImageView resolve_view = VK_NULL_HANDLE;
-		VmaAllocation resolve_alloc = VK_NULL_HANDLE;
-		u64 resolve_alloc_bytes = 0;
-		u64 timeline_value = 0; // safe to free once the timeline reaches this
-		// ...and the upload timeline reaches this: the target's asynchronous
-		// initial transition (InitialTransition, no host wait) was submitted
-		// at or before it.
-		u64 upload_value = 0;
+		// With the upload timeline: the target's asynchronous initial transition
+		// (InitialTransition, no host wait) may be in flight.
+		VK_RetireStamp stamp;
 	};
 
-	// Issues vkDestroyImageView/vmaDestroyImage for one retired entry; CollectGarbage() and DestroyAll() both
-	// come here, so the free logic exists once.
+	// Issues vkDestroyImageView/vmaDestroyImage for one retired entry.
 	static void FreeRetired(Retired& r);
 
 	// Claims a stale mip chain for regeneration: marks the target clean and
@@ -499,12 +457,10 @@ private:
 		bool depth = false;
 	};
 
-	// Appends this record's attachment<->shader-read barriers to `out` (0, 1,
-	// or 2 for an MSAA target entering attachment layout: the multisample
-	// image and its resolve companion) and advances the record's tracked
-	// layouts to match. Caller holds m_guard and records the barriers.
-	// `kept`, when given with to_attachment, is set for the record's kind if it
-	// already rests in attachment layout (either image of an MSAA pair).
+	// Appends this record's attachment<->shader-read barrier to `out` (0 or 1)
+	// and advances the record's tracked layout to match. Caller holds m_guard
+	// and records the barrier. `kept`, when given with to_attachment, is set for
+	// the record's kind if it already rests in attachment layout.
 	// `use` and `compute` only matter for a depth record with ro_rest: `use` picks the attachment layout
 	// (read-only depth or writable), and a non-attachment move goes to the graphics sampling layout, or to
 	// SHADER_READ_ONLY_OPTIMAL when `compute` is set.
@@ -532,9 +488,7 @@ private:
 	                             const Retained& kept);
 
 	// Puts a freshly created target into the shader-read resting layout, so it is legal to sample before any
-	// phase has rendered into it. Takes image/format/layout explicitly rather than a Record so Create() can
-	// point it at either `image` (the plain 1x path) or `resolve_image` (the MSAA path); the multisample image
-	// itself is never sampled and never comes here (see Transition() in the .cpp for the same split).
+	// phase has rendered into it.
 	//
 	// `zero_first` additionally clears the image to (0,0,0,0) in the same one-shot submit. Create3D needs it:
 	// a volume is sampled by passes that run before the pass filling it, and D3D's 3D render targets start
@@ -759,14 +713,12 @@ public:
 	// Depth/stencil clear provenance for the debug occlusion flip report (CRender::occq_apply_harvest):
 	// whether the current scope opened with a CLEAR depth load op (stencil shares the depth attachment's load
 	// op, except for a shadow map), and the last scope open that cleared depth: the engine frame, the opens
-	// counter (Opens() - LastDepthClearOpens() = scope opens since, all of which LOADed), the view cleared,
-	// and ClearArmedBy() as it stood then (a later ClearNextOpen can have renamed the armer, so read it as
-	// "who armed last", not proof of who armed depth). Plain stores at scope open; nothing reads them in a
-	// normal run.
+	// counter (Opens() - LastDepthClearOpens() = scope opens since, all of which LOADed) and who last armed a
+	// clear by then (a later ClearNextOpen can have renamed the armer, so read it as "who armed last", not
+	// proof of who armed depth). Plain stores at scope open; nothing reads them in a normal run.
 	BOOL OpenedWithDepthClear() const { return m_open_depth_clear; }
 	u32 LastDepthClearFrame() const { return m_last_depth_clear_frame; }
 	u32 LastDepthClearOpens() const { return m_last_depth_clear_opens; }
-	VkImageView LastDepthClearView() const { return m_last_depth_clear_view; }
 	LPCSTR LastDepthClearWho() const { return m_last_depth_clear_who; }
 	// TRUE when the scope's depth attachment carries a stencil plane that holds
 	// defined contents: false for none, for depth-only formats such as a
@@ -775,12 +727,9 @@ public:
 	BOOL DepthHasStencil() const;
 	VkExtent2D Extent() const { return m_extent; }
 
-	// The sample count every attachment in the current scope carries (Vulkan requires it uniform within a
-	// scope, so the first bound attachment's count speaks for all), read from the registry (TransitionScope's
-	// ScopeAttachment::samples) at Set() time. vkDraw.cpp bakes it into VK_PipelineKey::samples so a
-	// pipeline's rasterizationSamples matches what it renders into. VK_SAMPLE_COUNT_1_BIT for every scope
-	// today.
-	VkSampleCountFlagBits Samples() const { return m_samples; }
+	// The sample count of every scope's attachments, for VK_PipelineKey::samples: this registry creates
+	// single-sample targets only.
+	VkSampleCountFlagBits Samples() const { return VK_SAMPLE_COUNT_1_BIT; }
 
 	// Forgets the open scope without recording anything, for the frame loop around a device wait-idle and
 	// command buffer teardown (RecreateSwapchainBracket). m_label_open is dropped here, not closed, which is
@@ -831,23 +780,16 @@ public:
 	// vkCmdBeginRendering sites (Set and SetFrameTarget). Never reset.
 	u32 Opens() const { return m_opens; }
 
-	// Which phase last armed ClearNextOpen/ClearDepthNextOpen - the "who" a
-	// dropped-latch report attributes to, and the fallback pass
-	// name for the per-pass ring/CPU accounting below when a phase never
-	// calls SetPassName directly.
-	LPCSTR ClearArmedBy() const { return m_clear_armed_by; }
-
-	// Names the pass about to open a scope, for the per-pass ring-bytes/
-	// CPU-time table below. Optional: most call sites already pass a name to
-	// ClearNextOpen/ClearDepthNextOpen, so End() falls back to
-	// m_clear_armed_by when a pass never calls this.
+	// Names the pass about to open a scope, for its debug label and the draw
+	// diagnostics. Optional: most call sites already pass a name to
+	// ClearNextOpen/ClearDepthNextOpen, which PassName() falls back to.
 	void SetPassName(LPCSTR name) { m_pass_name = name; }
 
 	// The identity of the pass currently running, for draw/dispatch-time diagnostics that attribute a fault
 	// to one. m_pass_name is live whenever non-null: End() nulls it at every scope close, so a non-null value
-	// outside a scope can only have been set by the phase now running. m_clear_armed_by is not (nothing
-	// clears it), so it may only speak for a scope that is open, where it is the same fallback the per-pass
-	// cost table interns. Outside an open scope it is last frame's leftover, and a compute dispatch reaches
+	// outside a scope can only have been set by the phase now running. m_clear_armed_by is not: it is reset
+	// when a scope opens without an armed clear, not when one closes, so it may only speak for a scope that is
+	// open. Outside one it can name an earlier pass, and a compute dispatch reaches
 	// this having just closed the graphics scope it interrupted (vk_submit_dispatch), so honouring it there
 	// would label every compute fault with the wrong pass. Null means "no live identity".
 	LPCSTR PassName() const { return m_pass_name ? m_pass_name : (m_open ? m_clear_armed_by : nullptr); }
@@ -929,7 +871,6 @@ private:
 	//	plane (present only on the D32_SFLOAT_S8_UINT fallback) opens
 	//	DONT_CARE, so nothing may stencil-test against it - see DepthHasStencil.
 	BOOL m_depth_shadow_map = FALSE;
-	VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
 	u32 m_color_count = 0;
 	VkExtent2D m_extent{};
 	//	The layer count the currently open scope was begun with, after Set's
@@ -952,7 +893,6 @@ private:
 	BOOL m_open_depth_clear = FALSE;
 	u32 m_last_depth_clear_frame = 0;
 	u32 m_last_depth_clear_opens = 0;
-	VkImageView m_last_depth_clear_view = VK_NULL_HANDLE;
 	LPCSTR m_last_depth_clear_who = nullptr;
 	BOOL m_use_color_mask = FALSE;
 	u32 m_color_clear_mask = 0;

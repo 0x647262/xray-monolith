@@ -22,6 +22,7 @@
 #include "../../xrEngine/environment.h"
 #include "../../xrEngine/GameFont.h"
 #include "r5_create_shader.h"
+#include "r5_corpus_shader.h" // r5_acquire_spv - shader_compile
 #include "../xrRender/FHierrarhyVisual.h"
 #include "../xrRender/SkeletonCustom.h"
 #include "../xrRender/flod.h"
@@ -58,8 +59,8 @@ R5_ShaderOptions& r5_o = RImplementation.o;
 u32 CRenderTargetR5::get_width() { return Device.dwWidth; }
 u32 CRenderTargetR5::get_height() { return Device.dwHeight; }
 
-//	The actor/camera post-process state: written by CCameraManager::ApplyDevice through the setters above, read by
-//	CRenderTarget::phase_pp.
+//	The actor/camera post-process state: written by CCameraManager::ApplyDevice through CRenderTargetR5's setters (r5.h),
+//	read by CRenderTarget::phase_pp.
 R5_PPParams r5_pp;
 
 CLight_R5::CLight_R5()
@@ -114,15 +115,11 @@ void CLight_R5::destroy(bool /*deffered*/)
 //	pre-Calculate value. Declared before the binder block that references it, as in R4.
 float r_dtex_range = 50.f;
 
-//	R4's progressive-mesh LOD band (calcLOD in r__dsgraph_render.cpp). Defined and computed in Calculate() alongside
-//	r_ssaLOD_A/B; declared here for calcLOD below.
-extern float r_ssaGLOD_start, r_ssaGLOD_end;
-
 //////////////////////////////////////////////////////////////////////////
 //	Constant set-ups ported from r4.cpp. Every one of these constants is declared by shipped Anomaly shaders; without a
 //	binder a shader reads whatever the previous draw left in the constant ring (black geometry for pos_decompression_params,
 //	white water for water_intensity). The maths are R4's, verbatim: a plausible-looking rewrite that packs components
-//	differently reconstructs positions that look almost right. Four binders read live game state (sun shafts, water intensity,
+//	differently reconstructs positions that look almost right. Three binders read live game state (sun shafts, water intensity,
 //	hemi/wet surfaces) as R4 does, through g_pGamePersistent->Environment(). The DEV macro in dxRenderDeviceRender.h maps to
 //	r5_resources(), R5's own CResourceManager created by CRenderDeviceRenderR5 (r5_device_render.cpp).
 //	cl_LOD (triLOD) drives R4's set_LOD curve from a per-draw signal (see CRender::set_LOD and calcLOD): every leaf draw in the
@@ -273,8 +270,7 @@ static void r5_create_target(CRenderTarget& target)
 }
 
 //////////////////////////////////////////////////////////////////////////
-//	Model pool. The same two lines r4.cpp runs, minus the render-path members (render target, occlusion, dsgraph, particle
-//	library) R5 has no counterpart for. The pool is what makes model_Create real, so the OGF loaders above it are reachable.
+//	Creation and teardown.
 
 void CRender::create()
 {
@@ -337,16 +333,12 @@ void CRender::destroy()
 	xr_delete(Details);
 	xr_delete(m_wallmarks_engine);
 	PSLibrary.OnDestroy();
-	//	Release the interned apply_lmaterial keys while the shared_str container is still alive (see r5.h).
+	//	Release the interned apply_lmaterial keys (see r5.h).
 	lmat_keys_release();
 }
 
-//	R4's reset pair (r4.cpp CRender::reset_begin/reset_end) minus what R5 does not have: no HWOCC to destroy/recreate, and
-//	Details is owned for the renderer's lifetime (see create()) rather than reloaded on a detail-option change, so only the
-//	screen-sized target set turns over.
-//	CResourceManager::reset_begin calls this first, so the Target's ref_rt handles drop before the survivor loop walks what
-//	remains in the map. The bodies live here (declaration comment in r5.h) so the downcast sees the complete CKinematics and
-//	adjusts past the FHierrarhyVisual subobject.
+//	The skeleton-wallmark entry points live here so the downcast to CKinematics sees the complete type and adjusts past the
+//	FHierrarhyVisual subobject.
 void CRender::add_SkeletonWallmark(const Fmatrix* xf, IKinematics* obj, IWallMarkArray* pArray,
                                    const Fvector& start, const Fvector& dir, float size, float ttl, bool ignore_opt)
 {
@@ -367,7 +359,11 @@ void CRender::remove_SkeletonWallmarksFromObject(IKinematics* obj)
 	m_wallmarks_engine->RemoveSkeletonWallmarksFromObject(static_cast<CKinematics*>(obj));
 }
 
-//	R4's reset pair (r4.cpp CRender::reset_begin/reset_end). The Details reload is R4's AVO block verbatim: the condition
+//	R4's reset pair (r4.cpp CRender::reset_begin/reset_end) with this renderer's own resources: no HWOCC, no SSFX water
+//	and terrain shader pair and no fluid screen size, but its UI queues, frame history, occlusion queries and pipeline
+//	warm-up memo are reset as well.
+//	CResourceManager::reset_begin calls reset_begin first, so the Target's ref_rt handles drop before the survivor loop walks
+//	what remains in the map. The Details reload is R4's AVO block verbatim: the condition
 //	compares the live detail cvars against the snapshot the CDetailManager constructor took (DetailManager.cpp syncs dm_size
 //	and the ps_current_* pair there), so it only fires when the user changed a detail option before this vid_restart; the
 //	reload is what makes r__detail_density take effect on restart instead of next level load. Safe against the MT_CALC worker
@@ -382,7 +378,7 @@ void CRender::reset_begin()
 		Details->Unload();
 		xr_delete(Details);
 	}
-	//	rt_prev_color is a member of Target, about to be deleted, and m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos
+	//	rt_prev_color is a member of Target, about to be deleted, and m_prev_view/m_prev_full/m_prev_cam_pos
 	//	describe a frame drawn against a Target (and possibly a resolution) that is about to stop existing. Covers vid_restart;
 	//	level_Load/level_Unload carry their own resets (r5_loader.cpp). See m_history_valid (r5.h) for the full contract.
 	m_history_valid = false;
@@ -833,169 +829,89 @@ HRESULT CRender::shader_compile(LPCSTR name, DWORD const* pSrcData, UINT SrcData
 	}
 
 	xr_vector<std::pair<shared_str, shared_str>> defines;
-	string_path sh_name;
-	r5_build_shader_defines(defines, sh_name);
+	r5_build_shader_defines(defines);
 
 	//	Per-shader options pushed by the blender around this compile (uber_deffer's TESS_PN / USE_TDETAIL family). Appended after
-	//	the global set as R4's shader_compile appends m_ShaderOptions, and so part of the cache key below.
+	//	the global set as R4's shader_compile appends m_ShaderOptions, and so part of the cache key.
 	for (const auto& opt : m_ShaderOptions)
 		defines.emplace_back(opt);
 
-	//	Cache-path counters: every call that reaches the Load() of the cold path below falls into exactly one of
-	//	`hit`/`load_error`/`miss`. Load() either returns a blob (`hit` if it built, `load_error` if not) or nothing (`miss`). A
-	//	warm-path hit (manifest answered, no Prepare) counts as `hit` too; a warm-path attempt that yields no module counts nothing
-	//	and falls through to the cold path. `fallback` is a subset of `load_error`: recompiles that then succeeded, so fallback
-	//	never exceeds load_error (a gap means the recompile also failed).
+	//	Every call that ends with SPIR-V or a failed compile counts in exactly one of `hit`/`load_error`/`miss`; a preprocess
+	//	failure and a blank file count in none. `load_error` is a cached blob that made no module and was recompiled;
+	//	`fallback` is its subset whose recompile then succeeded.
 	//	Atomics: the callers (CResourceManager::_CreateVS/_CreatePS/CreateShader<T>) do not hold creationGuard across this call,
 	//	so shader_compile can be entered from several threads and the counters and their throttle stamp are shared. Relaxed
 	//	ordering: diagnostics only, nothing is published through them.
 	static std::atomic<u32> s_cache_hit{0}, s_cache_miss{0}, s_cache_load_error{0}, s_cache_fallback{0};
 	static std::atomic<u32> s_cache_stats_last{0};
-	const auto log_cache_stats = [&]()
-	{
-		if (RenderDebug::Enabled() && r5_shared_throttle(s_cache_stats_last, 10000))
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK shader cache: hit %u miss %u load_error %u fallback %u",
-			    s_cache_hit.load(std::memory_order_relaxed), s_cache_miss.load(std::memory_order_relaxed),
-			    s_cache_load_error.load(std::memory_order_relaxed), s_cache_fallback.load(std::memory_order_relaxed));
-	};
 
-	//	Warm path: the include-closure manifest names the .spv for this exact (raw source, name, defines, entry, profile,
-	//	compiler, options) without running `dxc -P`. A hit needs every recorded include to still resolve to the file hash it had;
-	//	anything else (a miss, an edited header, a missing or unusable .spv) falls through to the full Prepare() path below, which
-	//	re-records the fresh answer. `fastKey` is set on every call (0 only when the cache is off) so that path records under it.
-	u64 fastKey = 0;
-	xr_string cacheKey;
-	if (VK_ShaderCache::LookupPrepared(name, (LPCSTR)pSrcData, SrcDataLen, pFunctionName, pTarget,
-	                                   defines, fastKey, cacheKey))
-	{
-		u32 warmSize = 0;
-		void* warmData = VK_ShaderCache::Load(cacheKey.c_str(), warmSize);
-		if (warmData)
+	R5_SpvOutcome out;
+	const HRESULT hr = r5_acquire_spv(
+		{name, (LPCSTR)pSrcData, SrcDataLen, pFunctionName, pTarget, defines},
+		[&](const void* spv, u32 spv_size) -> HRESULT
 		{
-			HWVK.NoteShaderOrigin(warmData, warmSize, name, pSrcData, SrcDataLen, pFunctionName, pTarget, defines);
-			const HRESULT hr_warm = create_shader_vk(pTarget, warmData, warmSize, name, result);
-			xr_free(warmData);
-			if (SUCCEEDED(hr_warm))
+			if (out.compiled)
 			{
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK: cache hit %s (%s) [manifest]", name, cacheKey.c_str());
-				++s_cache_hit;
-				log_cache_stats();
-				//	Kept so a later cache-key change can rebuild this module off the main thread (VK_ShaderCache::StartRecipeWarm).
-				if (VK_ShaderCache::RecordRecipe(name, nullptr, nullptr, pTarget, pFunctionName, defines))
-					s_manifest_pending.store(true, std::memory_order_relaxed);
-				return hr_warm;
+				//	Warnings of a compile that succeeded, summarised to one physical line. Checks RenderDebug::Enabled() first:
+				//	without it the DedicatedOnly record is dropped anyway, so the parse must not run either.
+				if (RenderDebug::Enabled() && !out.compile_log.empty())
+					r5_dxc_report_warnings(name, pTarget, out.compile_log);
+				RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK: compiled %s (%s), %u bytes [%s]", name, pTarget, spv_size, out.key.c_str());
 			}
-		}
-	}
+			//	Noted for cached and freshly compiled blobs alike: a cached shader must end up as the same object a compiled one
+			//	would, or the second run of the game behaves differently from the first.
+			HWVK.NoteShaderOrigin(spv, spv_size, name, pSrcData, SrcDataLen, pFunctionName, pTarget, defines);
+			return create_shader_vk(pTarget, spv, spv_size, name, result);
+		},
+		out);
 
-	// Preprocess once: applies the root-aware shim and include chain and folds in the define set, so the cache key and the codegen
-	// both see the exact retained bytes DXC would compile, never the raw mounted source and never re-shimmed/re-included later.
-	// `closure` gets every include the preprocess resolved, for the manifest record below.
-	xr_string prepared, prepErrors;
-	VK_IncludeClosure closure;
-	const HRESULT hr_prep = ShaderCompilerVK.Prepare(name, (LPCSTR)pSrcData, SrcDataLen,
-	                                                 pFunctionName, pTarget, defines,
-	                                                 prepared, &prepErrors, &closure);
 	//	A 0-byte / whitespace-only stage file: Prepare already warned and skipped DXC. No module exists, so leave `result` as the
 	//	resource manager made it (module null, like the "null" shader) and report success.
-	if (R5_E_BLANK_SHADER == hr_prep)
+	if (R5_E_BLANK_SHADER == hr)
 		return S_OK;
-	if (FAILED(hr_prep))
-	{
-		if (!prepErrors.empty())
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC error in %s (%s): %s", name, pTarget, prepErrors.c_str());
-		else
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC failed for %s (%s) hr=0x%08X", name, pTarget, hr_prep);
-		return hr_prep;
-	}
-	//	A clean preparation can still carry diagnostics (preprocessing warnings/notes): report them now, through the same
-	//	successful-warning path codegen uses below, so the later CompilePrepared call's own `errors` cannot displace them.
-	if (RenderDebug::Enabled() && !prepErrors.empty())
-		r5_dxc_report_warnings(name, pTarget, prepErrors);
 
-	// Compute the cache key from the retained prepared bytes and the same define list, so a mod editing common.h or a changed
-	// quality setting invalidates the cached SPIR-V as it invalidated preparation.
-	cacheKey.clear();
-	VK_ShaderCache::ComputeKey(prepared.c_str(), (UINT)prepared.size(),
-	                           pFunctionName, pTarget, defines, cacheKey);
+	//	A clean preparation can still carry diagnostics (preprocessing warnings/notes).
+	if ((out.compiled || out.have_spv) && RenderDebug::Enabled() && !out.prepare_log.empty())
+		r5_dxc_report_warnings(name, pTarget, out.prepare_log);
 
-	//	Remember what this Prepare() produced so the next start can skip it. Called only once the .spv for `cacheKey` is known
-	//	good on disk (a cache hit that built, or a compile just stored); a zero fastKey is ignored.
-	const auto record_manifest = [&]()
+	if (!out.have_spv)
 	{
-		if (!fastKey)
-			return;
-		VK_ShaderCache::RecordPrepared(fastKey, cacheKey, closure);
-		VK_ShaderCache::RecordRecipe(name, nullptr, nullptr, pTarget, pFunctionName, defines);
-		s_manifest_pending.store(true, std::memory_order_relaxed);
-	};
-	bool recovering_load_error = false;
-
-	u32 cachedSize = 0;
-	void* cachedData = VK_ShaderCache::Load(cacheKey.c_str(), cachedSize);
-	if (cachedData)
-	{
-		// Same call the fresh-compile path below makes: a cached shader must end up as the same object a compiled one would, or the
-		// second run of the game behaves differently from the first.
-		HWVK.NoteShaderOrigin(cachedData, cachedSize, name, pSrcData, SrcDataLen, pFunctionName, pTarget, defines);
-		const HRESULT hr_cached = create_shader_vk(pTarget, cachedData, cachedSize, name, result);
-		xr_free(cachedData);
-		if (SUCCEEDED(hr_cached))
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK: cache hit %s (%s)", name, cacheKey.c_str());
-			++s_cache_hit;
-			record_manifest();
-			log_cache_stats();
-			return hr_cached;
-		}
-		//	R4's cache-hit retry (r4.cpp): a module-create failure on a cached blob (stale or corrupt for this driver) falls through to
-		//	a fresh compile instead of propagating the failure. No delete-first step: the Store call below overwrites this exact key
-		//	once the recompile succeeds. Recompiles the same prepared bytes computed above, never re-shimmed/re-included.
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK: cache load_error %s (%s), recompiling", name, cacheKey.c_str());
-		++s_cache_load_error;
-		recovering_load_error = true;
-	}
-	else
-	{
-		++s_cache_miss;
-	}
-
-	void* spirvData = nullptr;
-	u32 spirvSize = 0;
-	xr_string errors;
-
-	HRESULT hr = ShaderCompilerVK.CompilePrepared(name, prepared.c_str(), (UINT)prepared.size(),
-	                                              pFunctionName, pTarget,
-	                                              &spirvData, &spirvSize, &errors);
-	if (FAILED(hr))
-	{
+		const xr_string& errors = out.compiled ? out.compile_log : out.prepare_log;
 		if (!errors.empty())
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC error in %s (%s): %s", name, pTarget, errors.c_str());
 		else
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC failed for %s (%s) hr=0x%08X", name, pTarget, hr);
-		return hr;
 	}
+	else if (!out.compiled && SUCCEEDED(hr))
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK: cache hit %s (%s)%s", name, out.key.c_str(), out.from_manifest ? " [manifest]" : "");
 
-	if (spirvData && spirvSize)
+	if (out.cache_rejected)
 	{
-		VK_ShaderCache::Store(cacheKey.c_str(), spirvData, spirvSize);
-		record_manifest();
+		++s_cache_load_error;
+		if (SUCCEEDED(hr))
+			++s_cache_fallback;
 	}
+	else if (out.compiled)
+		++s_cache_miss;
+	else if (out.have_spv)
+		++s_cache_hit;
 
-	//	A warning-bearing compile that still succeeded, summarised to one physical line (see r5_dxc_report_warnings). Checks
-	//	RenderDebug::Enabled() first: without it the DedicatedOnly record is dropped anyway, so the parse must not run either.
-	if (RenderDebug::Enabled() && !errors.empty())
-		r5_dxc_report_warnings(name, pTarget, errors);
+	//	Recipes are kept so a later cache-key change can rebuild the module off the main thread
+	//	(VK_ShaderCache::StartRecipeWarm). A manifest hit leaves the manifest as it was, so it asks for a flush only when the
+	//	recipe itself changed.
+	if (out.recorded)
+	{
+		VK_ShaderCache::RecordRecipe(name, nullptr, nullptr, pTarget, pFunctionName, defines);
+		s_manifest_pending.store(true, std::memory_order_relaxed);
+	}
+	else if (out.from_manifest && VK_ShaderCache::RecordRecipe(name, nullptr, nullptr, pTarget, pFunctionName, defines))
+		s_manifest_pending.store(true, std::memory_order_relaxed);
 
-	RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK: compiled %s (%s), %u bytes [%s]", name, pTarget, spirvSize, cacheKey.c_str());
-
-	HWVK.NoteShaderOrigin(spirvData, spirvSize, name, pSrcData, SrcDataLen, pFunctionName, pTarget, defines);
-	const HRESULT hr_create = create_shader_vk(pTarget, spirvData, spirvSize, name, result);
-	xr_free(spirvData);
-	if (recovering_load_error && SUCCEEDED(hr_create))
-		++s_cache_fallback;
-	log_cache_stats();
-	return hr_create;
+	if (out.have_spv && RenderDebug::Enabled() && r5_shared_throttle(s_cache_stats_last, 10000))
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK shader cache: hit %u miss %u load_error %u fallback %u",
+		    s_cache_hit.load(std::memory_order_relaxed), s_cache_miss.load(std::memory_order_relaxed),
+		    s_cache_load_error.load(std::memory_order_relaxed), s_cache_fallback.load(std::memory_order_relaxed));
+	return hr;
 }
 
 //	Element selection, as r4.cpp. A blender emits one element per detail level and which ones a visual owns is up to the
@@ -1032,12 +948,6 @@ ShaderElement* CRender::rimp_select_sh_dynamic(dxRender_Visual* pVisual, float c
 	return pVisual->shader->E[id]._get();
 }
 
-//	Every SPOT light with is_shadowing() true renders its own shadow map every frame it asks for one, gated at runtime only by
-//	m_spot_smap_ok (r5_rendertarget_accum.cpp); there is no per-light cap or kill switch (r__vk_spot_atlas_pack changes only how
-//	many lights share one clear of the spot atlas).
-//	Console knobs whose CMD4 registration lives in the shared xrRender/xrRender_console.cpp are declared, never defined, in this
-//	renderer's files: that file is compiled into every renderer and r5.cpp is not, so defining one here breaks the DX11 link.
-
 //	Capture-tool phase markers (R5PhaseScope's ctor). Static names, one per eR5Phase slot, so a marker costs no formatting or
 //	allocation. Single-point labels (vkCmdInsertDebugUtilsLabelEXT), not begin/end regions: the G-buffer VK_RenderScope opened
 //	inside R5P_scene_begin stays open across the following phases, so a phase region would begin outside a render-pass instance
@@ -1048,7 +958,7 @@ static const char* const k_r5_phase_marker[] = {
 	"R5 phase: fluid", "R5 phase: dynamic", "R5 phase: particles gbuffer", "R5 phase: hud",
 	"R5 phase: lods", "R5 phase: details", "R5 phase: prehud snapshot", "R5 phase: wallmarks", "R5 phase: ssfx data",
 	"R5 phase: sun smap",
-	"R5 phase: rain", "R5 phase: ssfx sss", "R5 phase: sky depth", "R5 phase: water",
+	"R5 phase: rain", "R5 phase: ssfx sss", "R5 phase: water",
 	"R5 phase: distort", "R5 phase: accumulate", "R5 phase: spot smap", "R5 phase: point smap",
 	"R5 phase: spot volumetric", "R5 phase: emissive", "R5 phase: ssao",
 	"R5 phase: ssfx ao", "R5 phase: ssfx ao blur", "R5 phase: ssfx il", "R5 phase: composite",
@@ -1078,7 +988,7 @@ LPCWSTR r5_phase_wname(u32 id)
 	static const LPCWSTR k_names[] = {
 		L"hom", L"skyL", L"skyMv", L"sceneBg", L"flat", L"fluid", L"dyn",
 		L"partG", L"hud", L"lods", L"details", L"prehudSnap", L"wmark", L"ssfxData", L"smap", L"rain",
-		L"ssfxSSS", L"skyD", L"water", L"distort", L"accum", L"smapS", L"smapP", L"vspot", L"emis", L"ssao",
+		L"ssfxSSS", L"water", L"distort", L"accum", L"smapS", L"smapP", L"vspot", L"emis", L"ssao",
 		L"ssfxAO", L"ssfxAOb", L"ssfxIL", L"comp", L"ssfxSSR", L"ssfxWat", L"ssfxRain",
 		L"fwd", L"volsun", L"shafts", L"lum", L"bloom", L"ssfxFog", L"ssfxMblur", L"3dss", L"ppchain", L"smaa",
 		L"ssfxTaa", L"upscale", L"prevPos", L"comb2", L"flares", L"pp", L"ui3d", L"ppui",
@@ -1095,7 +1005,7 @@ LPCSTR r5_phase_name(u32 id)
 	static const LPCSTR k_names[] = {
 		"hom", "skyL", "skyMv", "sceneBg", "flat", "fluid", "dyn",
 		"partG", "hud", "lods", "details", "prehudSnap", "wmark", "ssfxData", "smap", "rain",
-		"ssfxSSS", "skyD", "water", "distort", "accum", "smapS", "smapP", "vspot", "emis", "ssao",
+		"ssfxSSS", "water", "distort", "accum", "smapS", "smapP", "vspot", "emis", "ssao",
 		"ssfxAO", "ssfxAOb", "ssfxIL", "comp", "ssfxSSR", "ssfxWat", "ssfxRain",
 		"fwd", "volsun", "shafts", "lum", "bloom", "ssfxFog", "ssfxMblur", "3dss", "ppchain", "smaa",
 		"ssfxTaa", "upscale", "prevPos", "comb2", "flares", "pp", "ui3d", "ppui",
@@ -1265,8 +1175,8 @@ void CRender::Statistics(CGameFont* _F)
 			++shadowed;
 		else
 			++unshadowed;
-		//	A face counts as queried while its verdict is fresh; one whose result went stale is reset to visible by the harvest and is
-		//	not a query.
+		//	A face counts as queried while its verdict is fresh. A stale one reads as visible (light_occq_visible) and is
+		//	not counted.
 		for (u32 face = 0; face < R5_OCCQ_FACE_SLOTS; ++face)
 		{
 			const CLight_R5::OccqFace& f = L->occq_face(face);
@@ -1291,11 +1201,10 @@ void CRender::Statistics(CGameFont* _F)
 	F.OutNext(" total  : %2u", occq_tested);
 	F.OutNext(" culled : %2u", occq_culled);
 	F.OutSkip();
-	const u32 cull_culled = s.vis_culled + s.vis_occluded;
-	const u32 cull_total = s.vis_drawn + cull_culled;
-	F.OutNext(" **** iCULL(%03.1f) **** ", 100.f * f32(cull_culled) / f32(cull_total ? cull_total : 1));
+	const u32 cull_total = s.vis_drawn + s.vis_culled;
+	F.OutNext(" **** iCULL(%03.1f) **** ", 100.f * f32(s.vis_culled) / f32(cull_total ? cull_total : 1));
 	F.OutNext(" visible: %2u of %u", s.vis_drawn, s.vis_considered);
-	F.OutNext(" culled : %2u (frustum %u, hom %u)", cull_culled, s.vis_culled, s.vis_occluded);
+	F.OutNext(" culled : %2u", s.vis_culled);
 	F.OutSkip();
 	F.OutNext(" **** Sectors(%u) **** ", s.sectors_reached);
 	F.OutNext(" portals clipped: %u, depth: %u", s.walk.portals_clipped, s.walk.max_depth);
@@ -1373,7 +1282,7 @@ void CRender::Calculate()
 	r_ssaLOD_A = _sqr(ps_r2_ssaLOD_A / 3) / g_fSCREEN;
 	r_ssaLOD_B = _sqr(ps_r2_ssaLOD_B / 3) / g_fSCREEN;
 	//	The HQ/LQ element-switch distance and the parallax depth-texel scale: R4's formula verbatim (R_calculate.cpp). The
-	//	progressive-mesh LOD band likewise; it feeds calcLOD (this file, mirrors r__dsgraph_render.cpp), which every leaf draw in
+	//	progressive-mesh LOD band likewise; it feeds calcLOD (r5.h, mirrors r__dsgraph_render.cpp), which every leaf draw in
 	//	the main static walk, the dynamic walk and the three shadow walks calls before Visual::Render (see CRender::set_LOD).
 	//	r_ssaDONTSORT and r_ssaHZBvsTEX feed a sorted-list path and an HZB path R5 does not link, so they stay uncomputed.
 	r_ssaGLOD_start = _sqr(ps_r__GLOD_ssa_start / 3) / g_fSCREEN;

@@ -1,6 +1,9 @@
 #pragma once
 //	The console variables and commands only the Vulkan renderer has. The ones every renderer registers are in
-//	xrRender_console.cpp. The r__vk_* values below persist in $app_data_root$\user_r5.ltx, not in user.ltx.
+//	xrRender_console.cpp, which every renderer compiles, and their variables are defined there or in another shared
+//	source, with one exception: the DX renderers get OLES_SUN_LIMIT_27_01_07 (r2_sun_far) from R_sun.cpp, which this
+//	renderer does not compile, so r5_engine_interface.cpp defines it.
+//	The r__vk_* values below persist in $app_data_root$\user_r5.ltx, not in user.ltx.
 
 //	Registers them and reads that file. Called once, right after r5_initconsole has registered the shared set.
 void r5_register_console();
@@ -9,16 +12,10 @@ void r5_register_console();
 extern int r__vkdebug_gbuffer;
 //	1 also applies the output grade in windowed and borderless mode (r5_output_grade.cpp).
 extern int r__vk_grade_windowed;
-//	Ceiling for the residency controller's streaming target, as a fraction of the physical device-local heap
-//	(VK_HW::DeviceLocalStreamingBudget, vkHW.cpp).
-extern float r__vk_streaming_budget;
 //	Level-load budget in milliseconds for building pipelines ahead of use (r5_loader.cpp); 0 = off. Only a
 //	cold driver cache comes near it: the full-screen passes alone cost about 2.4 s of compile there, and
 //	whatever the budget cuts off compiles on the render thread at first use instead.
 extern int r__vk_prewarm_ms;
-//	Minimum cap in MB on decoded DDS payloads held in system memory before first bind; the cap is a quarter of
-//	physical RAM when that is larger (vkSH_Texture.cpp). 0 = no cap.
-extern int r__vk_ram_payload_mb;
 //	1 packs shadowed spot lights into one shadow-map atlas per pass, as R4 does; 0 renders one light per pass.
 //	Read once per frame.
 extern int r__vk_spot_atlas_pack;

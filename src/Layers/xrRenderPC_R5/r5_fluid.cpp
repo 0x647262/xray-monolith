@@ -44,7 +44,6 @@
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkShaderCompiler.h"
-#include "../xrRenderVK/vkShaderCache.h" // VK_ShaderCache - r5_fluid_corpus_compile's Load/Store/ComputeKey
 #include "../xrRenderVK/vkRenderTarget.h" // RenderScopeVK - the RT-clear calls below
 #include "../xrRenderVK/vkConstantTable.h"
 #include "r5_create_shader.h" // r5_release_placed_vs (after vkHW.h: the traits header uses HWVK)
@@ -125,11 +124,6 @@ namespace
 			}
 
 			e.radius = ini.r_float(section, "Radius");
-
-			// InvSigma_2 = 1/Sigma^2, pre-computed.
-			float sigma = ini.r_float(section, "Sigma");
-			VERIFY(sigma > 0.f);
-			e.inv_sigma_2 = 1.f / (sigma * sigma);
 
 			// FlowVelocity = FlowDirection * FlowSpeed.
 			e.flow_velocity = ini.r_fvector3(section, "FlowDirection");
@@ -316,30 +310,29 @@ VkShaderModule r5_fluid_corpus_compile(LPCSTR name, LPCSTR ext, LPCSTR target, u
 	}
 
 	xr_vector<std::pair<shared_str, shared_str>> defines;
-	string_path sh_name;
-	r5_build_shader_defines(defines, sh_name);
+	r5_build_shader_defines(defines);
 
-	// Same acquisition as every other corpus shader: manifest warm path first, so a warm start skips the
-	// DXC preprocess, then Prepare -> cache -> compile.
-	void* spv = nullptr;
-	u32 spvSize = 0;
+	VkShaderModule m = VK_NULL_HANDLE;
 	xr_string acquireError;
-	const bool have_spv = r5_corpus_acquire_spv(name, target, file, defines, spv, spvSize, acquireError);
-	FS.r_close(file);
-	if (!have_spv)
+	const bool ok = r5_corpus_acquire_spv(name, target, file, defines, [&](const void* spv, u32 spvSize) -> HRESULT
 	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK fluid: %s%s compile failed: %s", name, ext, acquireError.c_str());
-		return VK_NULL_HANDLE;
-	}
-
-	VkShaderModule m = HWVK.CreateShaderModule(spv, spvSize, debug_name);
-	if (m != VK_NULL_HANDLE && !table.parse_vk(spv, spvSize, dest, &out_stage))
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK fluid: %s%s reflection failed", name, ext);
+		m = HWVK.CreateShaderModule(spv, spvSize, debug_name);
+		if (VK_NULL_HANDLE == m)
+			return E_FAIL;
+		if (table.parse_vk(spv, spvSize, dest, &out_stage))
+			return S_OK;
 		HWVK.DestroyShaderModule(m);
 		m = VK_NULL_HANDLE;
+		return E_FAIL;
+	}, acquireError);
+	FS.r_close(file);
+	if (!ok)
+	{
+		if (acquireError.empty())
+			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK fluid: %s%s module or reflection failed", name, ext);
+		else
+			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK fluid: %s%s compile failed: %s", name, ext, acquireError.c_str());
 	}
-	xr_free(spv);
 	return m;
 }
 
@@ -996,8 +989,7 @@ void r5_fluid_draw(u32 index)
 	ID3DRenderTargetView* const target = RCache.get_RT(0);
 	const R5FluidVolume& volume = r5_fluid_volumes()[index];
 	ref_texture color_tex;
-	Fmatrix world_to_fluid;
-	if (!r5_fluid_sim_view(index, color_tex, world_to_fluid))
+	if (!r5_fluid_sim_view(index, color_tex))
 		return;
 
 	if (!fluid_ensure_geom())

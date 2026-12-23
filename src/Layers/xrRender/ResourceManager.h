@@ -170,7 +170,7 @@ public:
 		//	case-sensitive map_TD::find against on-disk THM filenames.
 		//	1,205 THM files in a real install carry uppercase in their
 		//	names, so lowercasing either side of this lookup silently
-		//	defaults their material to 1.0f. Matches HEAD (ff2f98643514).
+		//	defaults their material to 1.0f.
 		map_TextureIt I = m_textures.find(Name);
 		if (I == m_textures.end() || !I->second->try_add_ref()) return ref_texture();
 		return ref_texture(I->second, false);

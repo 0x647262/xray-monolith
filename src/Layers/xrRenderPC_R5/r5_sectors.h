@@ -201,11 +201,11 @@ struct SectorTraverseStats
 // gather) and the full view*projection transform CFrustum::CreateFromPortal's far-plane
 // derivation needs (reused from xrCDB).
 //
-// `options` defaults to 0: no HOM/SSA/FADE gate, every reached portal recursing
-// unconditionally once clipped, as R4's zero-option walks do. `out_faded` defaults to nullptr;
-// with TQ_FADE the stash is then dropped instead of drawn.
+// `options` 0 means no HOM/SSA/FADE gate, every reached portal recursing unconditionally once
+// clipped, as R4's zero-option walks do. `stats` and `out_faded` may be nullptr; with TQ_FADE a
+// null `out_faded` drops the stash instead of drawing it.
 //
-// `out_frustums`, if given, accumulates R4's CDSGraphManager::m_sector_frustums: every reached
+// `out_frustums` (required) accumulates R4's CDSGraphManager::m_sector_frustums: every reached
 // sector's ENTIRE list of clipped child frustums, one push per recursion entry, unconditional
 // even on a repeat entry into an already-visited sector through a different portal. One
 // traverse per frame builds this map and both the static and the dynamic/particle admission
@@ -213,15 +213,15 @@ struct SectorTraverseStats
 // halves. The caller owns the R5_SectorFrustums and must have reset() it for this walk.
 //
 // Thread contract: with options == 0 and out_faded == nullptr (every shadow walk)
-// TraverseSectors touches no shared mutable state (visited tables are thread_local, no
-// logging), so independent walks may run concurrently on worker threads, each with its own
-// R5_SectorFrustums/stats. The camera walk (HOM/fade side channels) stays on the render
-// thread.
+// TraverseSectors touches no shared mutable state (the visited tables live in the caller's
+// R5_SectorFrustums, no logging), so independent walks may run concurrently on worker threads,
+// each with its own R5_SectorFrustums/stats. The camera walk (HOM/fade side channels) stays on
+// the render thread.
 void TraverseSectors(CSector_R5* seed, const CFrustum& frustum, const Fvector& vBase,
                       const Fmatrix& mFullXFORM, const SectorVisitor& visit,
-                      SectorTraverseStats* stats = nullptr, u32 options = 0,
-                      xr_vector<FadedPortal>* out_faded = nullptr,
-                      R5_SectorFrustums* out_frustums = nullptr);
+                      SectorTraverseStats* stats, u32 options,
+                      xr_vector<FadedPortal>* out_faded,
+                      R5_SectorFrustums* out_frustums);
 
 // Diagnostic per-seed sample + aggregate throttled report for one finished TraverseSectors
 // call, kept out of the walk so TraverseSectors stays free of shared mutable state. Render

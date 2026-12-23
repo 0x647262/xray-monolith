@@ -147,7 +147,7 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool u
 		return;
 	}
 
-	VkImageView view = RenderTargetsVK.Create(Name, w, h, vkfmt, is_depth, useUAV, VK_SAMPLE_COUNT_1_BIT, is_shadow,
+	VkImageView view = RenderTargetsVK.Create(Name, w, h, vkfmt, is_depth, useUAV, is_shadow,
 		m_mip_chain ? k_full_mip_chain : 1);
 	if (VK_NULL_HANDLE == view)
 		return;

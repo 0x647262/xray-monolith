@@ -6,35 +6,60 @@
 #include "stdafx.h"
 #include "vkHW.h"
 #include "vkHW_internal.h"
-#include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
-#include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
 #include "vkBarrier.h"
 #include "vkGpuPhaseTimer.h"
 #include "vkGpuProfiler.h"
-#include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
-#include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
-#include "vkRenderTarget.h"
-#include "vkConstantRing.h"
-#include "vkIndirectRing.h"
-#include "vkTexture.h"
+#include "vkRenderTarget.h" // RenderTargetsVK, RenderScopeVK
+#include "vkConstantRing.h" // ConstantRingVK.Flush
+#include "vkIndirectRing.h" // IndirectRingVK.Flush
+#include "vkTexture.h" // TexturesVK.FlushVideoUploads
 #include "vkLog.h"
-#include "vkStreamline.h"
-#include "vkDraw.h"
-#include "vkFeatureBits.h"
-#include "vkHash.h"
+#include "vkStreamline.h" // vk_sl_active
+#include "vkWsi.h" // WsiVK
 #include "../xrRenderVK/vkDebugGate.h"
-#include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
-#include <algorithm>
 #include <condition_variable>
-#include <map>
 #include <mutex>
 #include <thread>
-#include <unordered_map>
 
 //--------------------------------------------------------------------------------------------------------------
 // VK_FrameLoop
 
 VK_FrameLoop FrameLoopVK;
+
+VK_RetireStamp VK_RetireStamp::Frame()
+{
+	VK_RetireStamp s;
+	//	Value before epoch: a recreate in between leaves an old, larger value on the new epoch, which only
+	//	delays the free.
+	s.frame = FrameLoopVK.timeline_next.load() + 1;
+	s.epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
+	return s;
+}
+
+VK_RetireStamp VK_RetireStamp::FrameAndUpload()
+{
+	VK_RetireStamp s = Frame();
+	s.upload = HWVK.upload_timeline_next.load();
+	return s;
+}
+
+VK_RetireGate::VK_RetireGate(bool force) : m_force(force)
+{
+	if (force)
+		return;
+	m_have_timeline = VK_NULL_HANDLE != FrameLoopVK.timeline;
+	m_epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
+	if (m_have_timeline)
+		vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &m_frame_completed);
+	if (VK_NULL_HANDLE != HWVK.upload_timeline)
+		vkGetSemaphoreCounterValue(HWVK.device, HWVK.upload_timeline, &m_upload_completed);
+}
+
+bool VK_RetireGate::Passed(const VK_RetireStamp& stamp) const
+{
+	return m_force || (m_have_timeline && (stamp.epoch != m_epoch || stamp.frame <= m_frame_completed) &&
+	                   stamp.upload <= m_upload_completed);
+}
 
 //	Set-0 fallback arena. First chunk size per layout and slot, and the cap for the doubling: a chunk
 //	holds max_sets sets of exactly one layout, so it runs out only by sets, which is what growth answers.
@@ -164,11 +189,7 @@ VkDescriptorSet VK_FrameLoop::AllocSet0(const VK_Set0Layout& a)
 void VK_FrameLoop::DestroyResources()
 {
 	m_ready = FALSE;
-	m_frame_valid = FALSE;
-	m_active_view = VK_NULL_HANDLE;
-	m_offscreen_active = FALSE;
-	m_frame_open_pending = FALSE;
-	m_discard_next_open = FALSE;
+	ResetFrameState();
 	timeline_next = 0;
 
 	DestroySet0Pools();
@@ -275,13 +296,13 @@ static void r5_present_worker_main(VK_FrameLoop::PresentWorker* w)
 void VK_FrameLoop::StartPresentWorker()
 {
 	static const bool sync_requested = xrParams::HasFlag("vksyncpresent");
-	//	Streamline's Reflex/PCL present markers are bound to the frame id of the thread that presents, and
-	//	DLSS-G hooks the present call itself, so both stay synchronous, as does -vksyncpresent.
+	//	Streamline's Reflex/PCL present markers are bound to the frame id of the thread that presents, so a
+	//	session with Streamline active presents on the render thread, as does -vksyncpresent.
 	const char* why = nullptr;
 	if (sync_requested)
 		why = "-vksyncpresent was given";
 	else if (vk_sl_active())
-		why = "Streamline is active, its present markers and DLSS-G hook the present call on the render thread";
+		why = "Streamline is active, its present markers hook the present call on the render thread";
 	if (why)
 	{
 		static bool s_reason_logged = false;
@@ -405,10 +426,9 @@ void VK_FrameLoop::HandlePresentResult(VkResult res, bool acquire_suboptimal)
 {
 	if (VK_ERROR_OUT_OF_DATE_KHR == res)
 	{
-		//	Not VK_SUCCESS/VK_SUBOPTIMAL_KHR: the swapchain no longer matches the surface. Mirror
-		//	BeginFrame's acquire OUT_OF_DATE handling: flag the next BeginFrame to bail into
-		//	RecreateSwapchainBracket, the swapchain-only rebuild. The surface is fine, so
-		//	surface_recreate_pending stays untouched.
+		//	The swapchain no longer matches the surface: arm the full recreate, so the next BeginFrame returns
+		//	FALSE and EstablishFrame() runs RecreateSwapchainBracket without trying the same-shape rebuild.
+		//	The surface is fine, so surface_recreate_pending stays untouched.
 		ArmRecreate(FALSE);
 		RendererLog(ELogCategory::Presentation, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
 			"VK: vkQueuePresentKHR reported OUT_OF_DATE_KHR, swapchain recreate pending");
@@ -417,7 +437,7 @@ void VK_FrameLoop::HandlePresentResult(VkResult res, bool acquire_suboptimal)
 	{
 		//	r5_wsi_classify already logged/counted this VkResult, and DEVICE_LOST/OOM already terminated
 		//	the process inside it; only SURFACE_LOST_KHR reaches here. It also needs the ordinary recreate
-		//	flag (so Begin() routes into RecreateSwapchainBracket) alongside the surface-specific flag
+		//	flag (so EstablishFrame() routes into RecreateSwapchainBracket) alongside the surface-specific flag
 		//	already set (CRenderDeviceRenderR5::RecreateSwapchain checks that one before rebuilding via
 		//	VK_HW::RecreateSurface).
 		if (VK_ERROR_SURFACE_LOST_KHR == res)
@@ -500,11 +520,7 @@ BOOL VK_FrameLoop::RebuildSwapchainSync()
 			vkDestroySemaphore(HWVK.device, frames[i].acquire, nullptr);
 		frames[i].acquire = new_acquire[i];
 	}
-	m_frame_valid = FALSE;
-	m_active_view = VK_NULL_HANDLE;
-	m_offscreen_active = FALSE;
-	m_frame_open_pending = FALSE;
-	m_discard_next_open = FALSE;
+	ResetFrameState();
 	m_recreate_pending = FALSE;
 	m_recreate_swapchain_only = FALSE;
 	return TRUE;
@@ -513,11 +529,7 @@ BOOL VK_FrameLoop::RebuildSwapchainSync()
 BOOL VK_FrameLoop::Create()
 {
 	m_ready = FALSE;
-	m_frame_valid = FALSE;
-	m_active_view = VK_NULL_HANDLE;
-	m_offscreen_active = FALSE;
-	m_frame_open_pending = FALSE;
-	m_discard_next_open = FALSE;
+	ResetFrameState();
 	GpuPhaseTimerVK.ClearBookkeeping();
 
 	if (VK_NULL_HANDLE == HWVK.swapchain || HWVK.swapchain_images.empty())
@@ -640,11 +652,7 @@ void VK_FrameLoop::Destroy()
 	m_recreate_pending = TRUE;
 	m_recreate_swapchain_only = FALSE;
 	m_ready = FALSE;
-	m_frame_valid = FALSE;
-	m_active_view = VK_NULL_HANDLE;
-	m_offscreen_active = FALSE;
-	m_frame_open_pending = FALSE;
-	m_discard_next_open = FALSE;
+	ResetFrameState();
 	GpuPhaseTimerVK.ClearBookkeeping();
 	if (0 != had_open_frame)
 		RenderScopeVK.EndFrame(VK_NULL_HANDLE);
@@ -663,11 +671,7 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	//	Cleared before any early return below (m_ready, then the presentation-mode m_recreate_pending
 	//	gate): a caller that reads m_frame_valid without checking the return value must never see a stale
 	//	TRUE.
-	m_frame_valid = FALSE;
-	m_active_view = VK_NULL_HANDLE;
-	m_offscreen_active = FALSE;
-	m_frame_open_pending = FALSE;
-	m_discard_next_open = FALSE;
+	ResetFrameState();
 
 	//	Async present sync point: the previous frame's present must finish before this frame acquires or
 	//	submits (the swapchain is externally synchronised), and its result is applied here on the render
@@ -684,8 +688,8 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	//	m_recreate_pending records damage to this slot's acquire semaphore or the swapchain's own
 	//	presentability: WSI-only concerns an offscreen frame never touches. Gated on presentation mode
 	//	alone, so a suppressed frame still records and submits while the flag waits for the next
-	//	presenting frame's recreate-and-retry (CRenderDeviceRenderR5::Begin); see the flag's comment in
-	//	vkHW.h. Never cleared here in either mode; only Create()'s full success does that.
+	//	presenting frame's recreate-and-retry (CRenderDeviceRenderR5::EstablishFrame); see the flag's comment
+	//	in vkHW.h. Never cleared here in either mode; a successful Create() or RebuildSwapchainSync() does that.
 	const BOOL offscreen = (VK_NULL_HANDLE != offscreen_target);
 	if (!m_ready)
 		return FALSE;
@@ -707,9 +711,9 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	//	Time the wait. With vsync off and no per-frame texture work, a frame pinned near a round frame
 	//	rate is either waiting on the GPU or on the driver paging VRAM back in, and both land here
 	//	rather than in any CPU-side counter (R5 never resets the engine's stat timers, so R_RENDER cannot
-	//	split them). The edge timers (wait, acquire, submit, present) are -dxdebug/-vkdebug telemetry:
-	//	eight QPC reads a frame an ordinary run has no consumer for. The edge_* fields read 0 when the
-	//	gate is off.
+	//	split them). The edge timers (wait, acquire, submit, present) are telemetry, taken only under
+	//	-dxdebug/-vkdebug or with a profiler connected (the Tracy plots read them): eight QPC reads a frame an
+	//	ordinary run has no consumer for. The edge_* fields read 0 when the gate is off.
 	const bool frame_timing = RenderDebug::Enabled() || xrProfiler::IsConnected();
 	//	The perf hub's frame record wants the same two blocking spans regardless of the telemetry gate.
 	const bool record_wait = Device.frame_record_on;

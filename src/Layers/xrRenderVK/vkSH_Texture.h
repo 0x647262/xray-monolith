@@ -13,13 +13,14 @@
 // Texture load/reload task lifecycle (textures_load_tasks, the PPL task group defined in
 // vkResourceManager_Resources.cpp).
 //
-// r5_texture_task_admit_load is the ONE admission path for independently scheduled loads:
-// resptrcode_texture::create calls it only after `_set` acquires the caller's reference for a first
-// load, and CTexture::apply_load uses it for an evicted-texture reload. Deferred folder/config prefetch
-// differs: _CreateTexture only registers and preloads those cache entries (pinned below), then shared
-// CResourceManager::DeferredUpload performs the bulk Load() pass, matching R4. Each asynchronous
-// admission owns one strong `ref_texture` in the pending map while its PPL callable captures only the
-// stable raw key, so queued or running work cannot outlive the caller-owned texture.
+// r5_texture_task_admit_load is the ONE admission path for independently scheduled loads. First loads are
+// admitted by resptrcode_texture::create (only after `_set` acquires the caller's reference) and by
+// CResourceManager::_CreateTextureList (HUD model textures, whose list holds the references); later ones
+// by CTexture::apply_load, surface_get_for_bind (an evicted payload) and r5_texture_admit_reload_if_due.
+// Deferred folder/config prefetch differs: _CreateTexture only registers and preloads those cache entries
+// (pinned below), then shared CResourceManager::DeferredUpload performs the bulk Load() pass, matching R4.
+// Each asynchronous admission owns one strong `ref_texture` in the pending map while its PPL callable
+// captures only the stable raw key, so queued or running work cannot outlive the caller-owned texture.
 //
 // r5_texture_tasks_resume()/r5_texture_tasks_stop_and_wait() are the global admission gate: level-load
 // and device-create resume it; level-unload, device-shutdown and vid_restart's resource reset stop it
@@ -38,12 +39,6 @@
 // pending entry exists). Callers that merely bind again later (create, apply_load) may ignore it;
 // CTexture::surface_get_for_bind restores its consumed evicted marker on false. `evicted_reload` only
 // labels the wait diagnostics of profiled builds.
-// Returns true when nothing further is owed to the request (task enqueued, or
-// the texture is already loaded / inside Load()); false when it was dropped
-// (admission gated off, Device not ready, or a stale pending entry exists).
-// Callers that merely bind again later (create, apply_load) may ignore it;
-// CTexture::surface_get_for_bind restores its consumed evicted marker on false.
-// `evicted_reload` only labels the wait diagnostics of profiled builds.
 bool r5_texture_task_admit_load(CTexture* t, bool evicted_reload = false);
 void r5_texture_tasks_resume();
 void r5_texture_tasks_stop_and_wait();
@@ -73,6 +68,10 @@ void r5_texture_prefetch_release_all();
 void r5_texture_prefetch_stage(bool active);
 bool r5_texture_prefetch_stage_active();
 void r5_texture_prefetch_adopt(CTexture* t);
+
+// Minimum cap in MB on decoded DDS payloads held in system memory before first bind; the cap is a quarter of
+// physical RAM when that is larger. 0 = no cap. The renderer registers it as a console variable.
+extern int r__vk_ram_payload_mb;
 
 // Coherent CPU-ready payload snapshot: published textures awaiting upload.
 // Excludes active preparation/materialization, GPU images and upload staging.

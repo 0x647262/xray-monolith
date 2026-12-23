@@ -29,8 +29,9 @@
 // pass does not run.
 #pragma once
 
-// Creates the targets and shaders the probes allow, `w` and `h` being the render size. Returns
-// true when at least one part is active. Safe to call again after _destroy.
+// Creates the targets and shaders the probes allow. The targets have fixed sizes, so `w` and `h`
+// (the render size) are unused. Returns true when at least one part is active. Safe to call again
+// after _destroy.
 bool r5_ssfx_water_data_create(u32 w, u32 h);
 
 // Frees the shaders, then the targets. Safe with nothing created.

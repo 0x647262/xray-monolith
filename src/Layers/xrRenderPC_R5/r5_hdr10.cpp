@@ -162,8 +162,8 @@ void shaders_release(hdr10_family f)
 	g_hdr10.shaders_ready[f] = false;
 }
 
-// Compiles one family on first use; a failure is final for the session, so the frame keeps the
-// unbloomed image instead of retrying a compile every frame.
+// Compiles one family on first use; a failure is final until the targets are rebuilt, so the frame
+// keeps the unbloomed image instead of retrying a compile every frame.
 bool shaders_ensure(hdr10_family f)
 {
 	if (g_hdr10.shaders_ready[f])
@@ -188,7 +188,8 @@ bool shaders_ensure(hdr10_family f)
 	{
 		shaders_release(f);
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK hdr10 %s: setup failed, the effect is off for this session", f == H10_BLOOM ? "bloom" : "lens flare");
+		    "VK hdr10 %s: setup failed, the effect is off until the render targets are rebuilt",
+		    f == H10_BLOOM ? "bloom" : "lens flare");
 		return false;
 	}
 	g_hdr10.shaders_ready[f] = true;

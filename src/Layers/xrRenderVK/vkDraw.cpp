@@ -2,13 +2,6 @@
 
 #include "stdafx.h"
 
-//	Per-draw self-checks of the descriptor assembly cache and of CTexture's view cache. Each
-//	re-resolves a draw's inputs a second time, so they are compiled out unless a developer
-//	asks for them (-DR5_DEV_AUDITS=1).
-#ifndef R5_DEV_AUDITS
-#define R5_DEV_AUDITS 0
-#endif
-
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkDraw.h"
 //	The injected CResourceManager (VK_SetResourceManager) + FindTexture, for the name-driven
@@ -111,9 +104,10 @@ struct VK_StencilOps
 };
 
 //	The blend constants (r5_set_blend_constants, vkDraw.h). A struct rather than float[4] so the state
-//	cache's ChangedBytes can assign it. The stamp is the engine frame the value was set in; a stale stamp
-//	reads as zeros, which is the per-frame reset. No per-frame hook in this file runs unconditionally, and
-//	resetting with the draw cache would wipe a live value when a frame splits its command buffer.
+//	cache's ChangedBytes can assign it. s_blend_constants_frame is the engine frame the value was set in;
+//	a value from another frame reads as zeros, which is the per-frame reset. No per-frame hook in this file
+//	runs unconditionally, and resetting with the draw cache would wipe a live value when a frame splits its
+//	command buffer.
 struct VK_BlendConstants
 {
 	float v[4];
@@ -545,8 +539,8 @@ static bool r5_write_unbound_buffer(const VK_BufferBind& bb, VkDescriptorBufferI
 // Live texel buffers. The shader bus (r5_bus_buffers.cpp, xrRenderPC_R5, which this layer cannot
 // include) registers a resolver; the draw and dispatch paths ask it for the VkBufferView behind each
 // Buffer<T> / RWBuffer<T> binding before falling back to HWVK's dummy view. The answer is a function of
-// the bound alias CTexture's name, the declaring name and the binding's shape, so the resolver owns every
-// naming rule ($user$busbuf_<id>, $user$busbufu_<id>, bus_<id>).
+// the bound alias CTexture's name, the declaring name and the binding's shape; the resolver matches the
+// names ($user$busbuf_<id>, $user$busbufu_<id>, bus_<id>), which r5_is_bus_buffer_bind mirrors.
 static VK_TexelBufferResolver s_texel_resolver = nullptr;
 
 void vk_set_texel_buffer_resolver(VK_TexelBufferResolver fn)
@@ -648,11 +642,6 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 	}
 }
 
-#if R5_DEV_AUDITS
-//	Fast-hit count: paces the view-cache audit (every 16th hit).
-static u32 s_view_cache_hits = 0;
-#endif
-
 // ---------------------------------------------------------------------------
 // Descriptor ASSEMBLY cache. VK_DrawStateCache above elides the PUSH when an assembled list matches what
 // is already recorded into this command buffer, but only after rebuilding the list to know that. This
@@ -694,7 +683,7 @@ static u32 s_view_cache_hits = 0;
 //      runs on an r__tf_aniso/r__tf_mipbias change and which invalidates this whole cache via
 //      sampler_generation. An unchanged pointer plus generation proves an unchanged handle.
 //   7. pso.layout: the descriptor set layout the writes are pushed against; part of the cache key with
-//      ctable and samplers (both imply it, as GetLayout builds all three from the same ctable). That a
+//      ctable and samplers (both imply it, as GetLayoutEntry builds all three from the same ctable). That a
 //      pipeline bind drops the push memo is VK_DrawStateCache::desc_valid's rule above; this cache only
 //      has to agree with it.
 //   8. The name-driven fallback (r5_find_named_texture): when find_texture returns null the walk falls
@@ -715,27 +704,22 @@ static u32 s_view_cache_hits = 0;
 // Per-part validity: every fingerprint above is still re-checked, but a miss invalidates only its own
 // half of the list. Ring offsets (dep. 2) move on most draws (the constant ring restarts every frame), so
 // one flag covering both halves would cap the cache at the push-elision rate.
-//   - A buffer entry (dep. 2) is refreshed from its live shadow every draw and never
+//   - A constant-buffer entry (dep. 2) is refreshed from its live shadow every draw and never
 //     fingerprint-compared against a cached value, so it cannot itself force a rebuild. This yields the
 //     exact bytes a full AssembleDescriptors() would: the write's pBufferInfo already points at the
 //     entry's slot in the persistent `buffers` array, so overwriting that slot (buffer/offset/range read
 //     fresh through AssembleDescriptors()'s own upload-or-not branch) equals rebuilding from nothing.
 //     Only a binding (shadow pointer, dstBinding, descriptorType) is cached, and dep. 1 proves it cannot
 //     change while `same_shader` holds.
-//   - An image/sampler entry (deps 3-8) is validated in full. On a `same_shader` draw a miss (texture
-//     identity, surface, stale name-fallback) re-resolves only the missed SAMPLED_IMAGE entries in place
+//   - A storage-image entry always names the permanent stand-in, so it has nothing to re-check.
+//   - Every other entry (deps 3-10) is validated in full. On a `same_shader` draw a miss (a sampled
+//     image's texture, surface, view token, bound-target state or name fallback; a restored way's
+//     sampler; a Buffer<T> view or StructuredBuffer slice) re-resolves the missed entries in place
 //     (AssembleDescriptors()'s partial mode: the same per-entry code as a full walk, so the view lookup
-//     and dim check are unchanged, MarkUsedThisFrame still fires and dc.writes[i].pImageInfo keeps
-//     pointing at dc.images[i]). A shader change, or a partial walk that does not land on the cached
-//     entry count, falls back to a full AssembleDescriptors().
-//
-// Verification mode (compiled only with R5_DEV_AUDITS): a draw that avoided a full AssembleDescriptors()
-// may re-run the real walk into scratch storage and memcmp it against the list about to be reused. Doing
-// that on every such draw would cost what the cache saves, so it is sampled at 1 in 64
-// (R5_DescAuditSampleMask); a systematic fingerprint miss still surfaces within seconds. Compare-only: it
-// changes no CBackend or GPU state. A capture with no `STALE` line is evidence that deps 1-10 are the
-// complete list; a `STALE` line means they are not, and that draw is wrong for as long as the bad entry
-// survives.
+//     and dim check are unchanged, MarkUsedThisFrame still fires and each write keeps pointing at its own
+//     slot of the way's arrays). A partial walk also writes every storage-image entry again. A shader
+//     change, or a partial walk that does not land on the cached entry count, falls back to a full
+//     AssembleDescriptors().
 //
 // Ways. What is cached is the host-side write list (the VkWriteDescriptorSet array plus the buffer/image
 // infos it points into), not a VkDescriptorSet: a shader of <= maxPushDescriptors bindings is pushed
@@ -747,7 +731,7 @@ static u32 s_view_cache_hits = 0;
 // R5_DescWays self-contained ways (s_desc_ways), true LRU, each exactly the single-slot structure (own
 // arrays, own pBufferInfo/pImageInfo targets, so switching ways moves no data). A key hit on the most
 // recently used way behaves as the single slot did. A key hit on another way (a "restore") runs the same
-// per-entry validation on that way's list, so deps 2/4/5/8 are re-read live; three more guards cover what
+// per-entry validation on that way's list, so deps 2/4/5/8 are re-read live; two more guards cover what
 // a longer-dormant list could miss:
 //   - Pointer/handle recycling: entries hold CBackend shadow pointers into the ctable, so the key names
 //     the ctable and the state by identity (R_constant_table::vk_uid, vkState::uid), not by address:
@@ -761,8 +745,6 @@ static u32 s_view_cache_hits = 0;
 //   - Dep. 6 on a restore: the VkSampler of every SAMPLER entry is re-read from the live state (a handful
 //     of array reads, restores only) instead of trusting pointer identity of `state` across draws that
 //     touched other states in between.
-//   - The audit samples restores at 1 in 8 (on top of the ordinary 1 in 64); a restore whose audit
-//     disagrees is logged as an error (the `VK desc cache: STALE list` line).
 // Ring offsets are never cached (refreshed every draw).
 //	Way headers, split out of VK_DescAssemblyCache: a lookup probes every way's key, LRU stamp and age, and
 //	with those inside the multi-KB payload each probe landed on another cache line. Here they are one
@@ -789,14 +771,6 @@ struct VK_DescWayHeader
 	//	Age: the frame this way last served a draw.
 	u32 last_frame = 0;
 };
-
-#if R5_DEV_AUDITS
-//	Field-wise VkDescriptorImageInfo compare (the struct has 4 padding bytes).
-static inline bool r5_image_info_equal(const VkDescriptorImageInfo& a, const VkDescriptorImageInfo& b)
-{
-	return a.imageView == b.imageView && a.sampler == b.sampler && a.imageLayout == b.imageLayout;
-}
-#endif
 
 struct VK_DescAssemblyCache
 {
@@ -881,15 +855,6 @@ static void r5_desc_ways_invalidate()
 	for (VK_DescWayHeader& w : s_desc_hdr)
 		w.valid = FALSE;
 }
-
-#if R5_DEV_AUDITS
-//	Audit sampling: free-running, persists across draws (see R5_DrawPrep::AuditDescriptorList's
-//	verification block for why 1 in 64 still catches a real dependency miss within seconds against
-//	millions of draws a session).
-enum { R5_DescAuditSampleMask = 63 }; // 1 in 64 (2^6) of the draws that avoid a full AssembleDescriptors()
-static u32 s_desc_audit_counter = 0;
-#endif
-
 
 //	A console r__tf_aniso / r__tf_mipbias change bumps SamplerCacheVK's generation; the next frame's Begin
 //	rewrites every live vkState's samplers against the new values before anything reads them. The
@@ -1035,23 +1000,21 @@ static VK_PipelineManager::Entry r5_pso_l1_get(const VK_PipelineKey& key, u64 pu
 struct R5_DrawPrep;
 
 //	The descriptor stage of one draw: the cache way SelectDescriptorWay picked, the draw state the way is keyed
-//	on, and what the revalidation found, which the commit, the audit and the push read afterwards. `dh` and `dc`
-//	name storage in the way arrays; the list is never copied.
+//	on, and what the revalidation found, which the commit and the push read afterwards. `dh` and `dc` name
+//	storage in the way arrays; the list is never copied.
 struct R5_DescDraw
 {
 	R5_DrawPrep& p;
 	const vkState* draw_state;
-	u32 frame_now;
-	u32 way_index;
 	BOOL restored;
 	VK_DescWayHeader& dh;
 	VK_DescAssemblyCache& dc;
 	//	True when the whole list must be walked again: the shader changed (RevalidateDescriptorWay), or an entry
 	//	could not be re-resolved in place.
 	BOOL full_rebuild;
-	//	Image entries whose fingerprint failed this draw: bit i = dc.entries[i] (R5_MaxDescriptorWrites is 64,
-	//	so a u64 covers every entry). Each failed entry is re-resolved on its own (AssembleDescriptors()'s
-	//	partial mode) instead of the first failure forcing a whole-list rebuild.
+	//	Entries that failed validation this draw (sampled images, samplers, buffer resources): bit i =
+	//	dc.entries[i] (R5_MaxDescriptorWrites is 64, so a u64 covers every entry). Each failed entry is re-resolved
+	//	on its own (AssembleDescriptors()'s partial mode) instead of the first failure forcing a whole-list rebuild.
 	u64 stale_mask = 0;
 	u32 stale_count = 0;
 	u32 buffer_entry_count = 0;
@@ -1091,12 +1054,8 @@ struct R5_DrawPrep
 	static void EmitDynamicState(R5_DrawPrep& p);
 	static void RevalidateDescriptorWay(R5_DescDraw& dd);
 	static BOOL CommitDescriptorList(R5_DescDraw& dd);
-#if R5_DEV_AUDITS
-	static void AuditDescriptorList(const R5_DescDraw& dd);
-#endif
-	static BOOL AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferInfo* out_buffers,
-	    VkDescriptorImageInfo* out_images, VkBufferView* out_views, VkWriteDescriptorSet* out_writes,
-	    VK_DescAssemblyCache::Entry* out_entries, u32& out_count, u64 partial_mask, u32 partial_buffer_count);
+	static BOOL AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64 partial_mask,
+	    u32 partial_buffer_count);
 	//	Resolves one binding's raw inputs off CBackend - shared by the real
 	//	walk below and the clean-check, which is the whole point: both must
 	//	read the exact same thing or the cache could trust a value the walk
@@ -1334,8 +1293,6 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 		//	  write list names is the set's content;
 		//	- a layout this memo does not name, a new command buffer or a PurgeEpoch move clears it (Reset,
 		//	  OpenDraw).
-		//	The stale-descriptor audit checks the assembled write list against a fresh walk, which this does not
-		//	touch.
 		if (c.desc_layout != pso.layout)
 			c.desc_valid = FALSE;
 	}
@@ -1808,7 +1765,7 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 	dh.last_frame = frame_now;
 	VK_DescAssemblyCache& dc = s_desc_ways[way_index];
 	const BOOL same_shader = mru_hit || restored;
-	return R5_DescDraw{p, draw_state, frame_now, way_index, restored, dh, dc, !same_shader};
+	return R5_DescDraw{p, draw_state, restored, dh, dc, !same_shader};
 }
 
 // One constant block's ring slice for this draw. A palette set for this draw (vkSkinBones.h) already sits in its ring
@@ -1842,25 +1799,23 @@ static BOOL r5_resolve_block(VK_ConstantBufferShadow& shadow, u32& offset, VkBuf
 	return TRUE;
 }
 
-// The walk that builds the descriptor write list (constants, textures and samplers, buffer resources).
-// Writes through the caller's output pointers and records one VK_DescAssemblyCache::Entry fingerprint
-// per write when `out_entries` is non-null. Two callers: rebuilding `dc` on a dirty draw, and the
-// verification pass's scratch copy (out_entries == nullptr: a verify pass is never itself reused). A
-// clean draw outside verification never calls this, which is the entire saving. Returns FALSE only when
-// the constant ring is full, the one failure PrepareDrawVK answers by dropping the whole draw.
-// Partial mode (partial_mask != 0, only with out_* == dc's own storage and out_entries == dc.entries):
-// re-walks only the texture/sampler half and re-resolves just the SAMPLED_IMAGE entries whose bit is set
-// in partial_mask (bit i = write/entry index i), through exactly the code a full walk runs for them (same
-// name fallback, view lookup/dim check, MarkUsedThisFrame). The first `partial_buffer_count` entries are
-// the constant-buffer entries a full walk emitted first; they are left untouched (the refresh handles
-// them), as is every image/sampler entry whose bit is clear. Each rewritten entry keeps pImageInfo ==
-// &out_images[i]: the arrays are never reallocated or reordered. The caller checks that out_count lands
-// on the old write_count, which proves the walk and the cached list still agree.
-BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferInfo* out_buffers,
-    VkDescriptorImageInfo* out_images, VkBufferView* out_views, VkWriteDescriptorSet* out_writes,
-    VK_DescAssemblyCache::Entry* out_entries, u32& out_count, u64 partial_mask, u32 partial_buffer_count)
+// The walk that builds the descriptor write list (constants, textures and samplers, buffer resources) into
+// the way `dd.dc`, with one VK_DescAssemblyCache::Entry fingerprint per write. A draw whose cached list
+// validates never calls this, which is the entire saving. Returns FALSE when the draw must be dropped:
+// the constant ring is full, or a binding has no stand-in.
+// Partial mode (partial_mask != 0) walks only the textures, samplers and buffer resources. It re-resolves
+// the sampler, sampled-image and buffer-resource entries whose bit is set in partial_mask (bit i =
+// write/entry index i), through exactly the code a full walk runs for them (same name fallback, view
+// lookup/dim check, MarkUsedThisFrame), and only counts those whose bit is clear. Storage-image entries are
+// written again whatever their bit. The first `partial_buffer_count` entries are the constant-buffer entries
+// a full walk emitted first; they are left untouched (the refresh handles them). Each rewritten entry points
+// back into its own slot of the way's arrays, which are never reallocated or reordered. The caller checks
+// that out_count lands on the old write_count, which proves the walk and the cached list still agree.
+BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64 partial_mask,
+    u32 partial_buffer_count)
 {
 	CBackend& be = dd.p.be;
+	VK_DescAssemblyCache& dc = dd.dc;
 	const VK_PipelineManager::Entry& pso = dd.p.pso;
 	const bool partial = 0 != partial_mask;
 	out_count = partial ? partial_buffer_count : 0;
@@ -1877,7 +1832,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 		{
 			if (out_count >= R5_MaxDescriptorWrites)
 			{
-				r5_report_gap("cbuffer descriptor writes exceed storage - walks diverged from GetLayout");
+				r5_report_gap("cbuffer descriptor writes exceed storage - walks diverged from GetLayoutEntry");
 				break;
 			}
 
@@ -1905,7 +1860,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 			const u32 binding = index + r5_vk_b_base(b.key & CB_BufferTypeMask);
 			bool seen = false;
 			for (u32 i = 0; i < out_count; ++i)
-				if (out_writes[i].dstBinding == binding)
+				if (dc.writes[i].dstBinding == binding)
 				{
 					seen = true;
 					break;
@@ -1927,21 +1882,18 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 				return FALSE;
 			}
 
-			out_buffers[out_count] = {offset_buffer, offset, range};
+			dc.buffers[out_count] = {offset_buffer, offset, range};
 
-			VkWriteDescriptorSet& w = out_writes[out_count];
+			VkWriteDescriptorSet& w = dc.writes[out_count];
 			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 			w.dstBinding = binding;
 			w.descriptorCount = 1;
 			w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-			w.pBufferInfo = &out_buffers[out_count];
+			w.pBufferInfo = &dc.buffers[out_count];
 
-			if (out_entries)
-			{
-				out_entries[out_count] = VK_DescAssemblyCache::Entry();
-				out_entries[out_count].is_buffer = TRUE;
-				out_entries[out_count].shadow = &shadow;
-			}
+			dc.entries[out_count] = VK_DescAssemblyCache::Entry();
+			dc.entries[out_count].is_buffer = TRUE;
+			dc.entries[out_count].shadow = &shadow;
 			++out_count;
 		}
 	}
@@ -1957,7 +1909,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 		{
 			if (out_count >= R5_MaxDescriptorWrites)
 			{
-				r5_report_gap("descriptor writes exceed storage - walks diverged from GetLayout");
+				r5_report_gap("descriptor writes exceed storage - walks diverged from GetLayoutEntry");
 				break;
 			}
 
@@ -1971,7 +1923,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 				continue;
 			}
 
-			VkDescriptorImageInfo& img = out_images[out_count];
+			VkDescriptorImageInfo& img = dc.images[out_count];
 			img = {};
 			//	Fingerprint payload for a SAMPLED_IMAGE entry; unused defaults for a SAMPLER entry, which the
 			//	clean-check never reads (dependency 6).
@@ -2040,26 +1992,6 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 				    r5_view_type_fits_dim(cached_type, s.dim))
 				{
 					img.imageView = (VkImageView)(uintptr_t)cached_view;
-#if R5_DEV_AUDITS
-					++s_view_cache_hits;
-					//	Audit: every 16th hit, re-resolve through the registry and compare. A mismatch means a pSurface write
-					//	missed invalidate_vk_view_cache(): heal it and say so, once per texture.
-					if (RenderDebug::Enabled() && 0 == (s_view_cache_hits & 15))
-					{
-						const VkImageView truth = TexturesVK.ViewFor(fp_surface, s.dim);
-						if (truth != img.imageView)
-						{
-							if (r5_slot_once(t->cName.c_str()))
-								RendererLog(ELogCategory::Resource, ELogSeverity::Error,
-								    ERendererLogVisibility::MainAndDedicated,
-								    "VK desc audit: texture '%s' cached view %p != registry view %p "
-								    "for image %p - a pSurface write skipped invalidate_vk_view_cache",
-								    t->cName.c_str(), (void*)img.imageView, (void*)truth, (void*)fp_surface);
-							t->invalidate_vk_view_cache();
-							img.imageView = truth;
-						}
-					}
-#endif
 				}
 				else
 				{
@@ -2155,7 +2087,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 			else
 				continue;
 
-			VkWriteDescriptorSet& w = out_writes[out_count];
+			VkWriteDescriptorSet& w = dc.writes[out_count];
 			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 			w.dstBinding = binding;
 			w.dstArrayElement = s.element;
@@ -2163,20 +2095,17 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 			w.descriptorType = type;
 			w.pImageInfo = &img;
 
-			if (out_entries)
-			{
-				out_entries[out_count] = VK_DescAssemblyCache::Entry();
-				out_entries[out_count].is_buffer = FALSE;
-				out_entries[out_count].stage = s.stage;
-				out_entries[out_count].slot = s.slot;
-				out_entries[out_count].type = type;
-				out_entries[out_count].texture = fp_texture;
-				out_entries[out_count].surface = fp_surface;
-				out_entries[out_count].view_token = fp_view_token;
-				out_entries[out_count].bound_target = fp_bound_target;
-				out_entries[out_count].name_fallback = fp_name_fallback;
-				out_entries[out_count].name_fallback_reg_gen = fp_reg_gen;
-			}
+			dc.entries[out_count] = VK_DescAssemblyCache::Entry();
+			dc.entries[out_count].is_buffer = FALSE;
+			dc.entries[out_count].stage = s.stage;
+			dc.entries[out_count].slot = s.slot;
+			dc.entries[out_count].type = type;
+			dc.entries[out_count].texture = fp_texture;
+			dc.entries[out_count].surface = fp_surface;
+			dc.entries[out_count].view_token = fp_view_token;
+			dc.entries[out_count].bound_target = fp_bound_target;
+			dc.entries[out_count].name_fallback = fp_name_fallback;
+			dc.entries[out_count].name_fallback_reg_gen = fp_reg_gen;
 			++out_count;
 		}
 	}
@@ -2198,7 +2127,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 		{
 			if (out_count >= R5_MaxDescriptorWrites)
 			{
-				r5_report_gap("buffer descriptor writes exceed storage - walks diverged from GetLayout");
+				r5_report_gap("buffer descriptor writes exceed storage - walks diverged from GetLayoutEntry");
 				break;
 			}
 			if (partial && 0 == ((partial_mask >> out_count) & 1))
@@ -2210,9 +2139,9 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 			const bool live_srv = !bb.uav && VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER == bb.type;
 			VK_TexelBufferBinding live;
 			const BOOL written = live_srv
-				? r5_write_buffer_bind(bb, FindTexture(dd, bb.stage, bb.slot), out_buffers[out_count],
-				                       out_views[out_count], out_writes[out_count], live)
-				: r5_write_unbound_buffer(bb, out_buffers[out_count], out_writes[out_count]);
+				? r5_write_buffer_bind(bb, FindTexture(dd, bb.stage, bb.slot), dc.buffers[out_count],
+				                       dc.views[out_count], dc.writes[out_count], live)
+				: r5_write_unbound_buffer(bb, dc.buffers[out_count], dc.writes[out_count]);
 			if (!written)
 			{
 				r5_report_gap("buffer resource has no dummy buffer/view - draw skipped");
@@ -2220,27 +2149,24 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 				return FALSE;
 			}
 			//	A StructuredBuffer SRV reads the slice bound for it; the unbound write above
-			//	already names out_buffers[out_count], so only the info changes.
+			//	already names dc.buffers[out_count], so only the info changes.
 			const bool structured_srv = r5_is_structured_srv(bb);
 			const VkDescriptorBufferInfo* const slice = structured_srv ? r5_structured_srv_slice(bb) : nullptr;
 			if (slice)
-				out_buffers[out_count] = *slice;
+				dc.buffers[out_count] = *slice;
 			// a bus lane the script has not populated yet (or an optional mod is off) is the normal
 			// dummy case; every other unresolved buffer is a missing binder
 			else if (VK_NULL_HANDLE == live.view && !(live_srv && r5_is_bus_buffer_bind(bb, FindTexture(dd, bb.stage, bb.slot))))
 				r5_report_gap("buffer resource has no draw-path binder - bound to the dummy buffer");
 
-			if (out_entries)
-			{
-				out_entries[out_count] = VK_DescAssemblyCache::Entry();
-				out_entries[out_count].is_buffer = FALSE;
-				out_entries[out_count].type = bb.type;
-				out_entries[out_count].stage = bb.stage;
-				out_entries[out_count].slot = bb.slot;
-				out_entries[out_count].bind = (live_srv || structured_srv) ? &bb : nullptr;
-				out_entries[out_count].texel_view = live.view;
-				out_entries[out_count].texel_token = live.token;
-			}
+			dc.entries[out_count] = VK_DescAssemblyCache::Entry();
+			dc.entries[out_count].is_buffer = FALSE;
+			dc.entries[out_count].type = bb.type;
+			dc.entries[out_count].stage = bb.stage;
+			dc.entries[out_count].slot = bb.slot;
+			dc.entries[out_count].bind = (live_srv || structured_srv) ? &bb : nullptr;
+			dc.entries[out_count].texel_view = live.view;
+			dc.entries[out_count].texel_token = live.token;
 			++out_count;
 		}
 	}
@@ -2249,10 +2175,11 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 
 // Checks the way's cached list against the live draw state, re-resolving only what moved. Sets
 // full_rebuild when the shader changed or an entry could not be re-resolved in place.
-// Per-part validity: a buffer entry is refreshed from its live shadow unconditionally below and can never
-// by itself force `full_rebuild` (see VK_DescAssemblyCache's per-part note for why that still keeps the
-// pushed list byte-identical to a full AssembleDescriptors()). An image/sampler entry is validated in
-// full; only a failed validation or a shader change forces the full walk.
+// Per-part validity: a constant-buffer entry is refreshed from its live shadow unconditionally
+// (CommitDescriptorList) and can never by itself force `full_rebuild` (see VK_DescAssemblyCache's per-part
+// note for why that still keeps the pushed list byte-identical to a full AssembleDescriptors()). A storage-image
+// entry always names the permanent stand-in and is not checked. Every other entry is validated here; a failed one
+// is re-resolved in place, and only a shader change or a partial walk that does not line up forces the full walk.
 void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 {
 	VK_DescAssemblyCache& dc = dd.dc;
@@ -2366,12 +2293,12 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 		if (dd.stale_count)
 		{
 			//	Same shader (ctable/layout/samplers/state/sampler generation), so the write list's shape is unchanged
-			//	and only texture slots moved: re-resolve just the failed SAMPLED_IMAGE entries in place. Anything that
+			//	and only what some entries name has moved: the partial walk re-resolves the failed entries (sampled
+			//	images, samplers, buffer resources) in place and writes the storage-image entries again. Anything that
 			//	does not line up (the walk ends somewhere other than the cached count) falls back to the full rebuild
-			//	below, which rewrites everything.
+			//	(CommitDescriptorList), which rewrites everything.
 			u32 walked = 0;
-			const BOOL ok = AssembleDescriptors(dd, dc.buffers, dc.images, dc.views, dc.writes, dc.entries, walked, dd.stale_mask,
-			    dd.buffer_entry_count);
+			const BOOL ok = AssembleDescriptors(dd, walked, dd.stale_mask, dd.buffer_entry_count);
 			if (!ok || walked != dc.write_count)
 				dd.full_rebuild = TRUE;
 		}
@@ -2388,7 +2315,7 @@ BOOL R5_DrawPrep::CommitDescriptorList(R5_DescDraw& dd)
 	VK_DescAssemblyCache& dc = dd.dc;
 	if (dd.full_rebuild)
 	{
-		if (!AssembleDescriptors(dd, dc.buffers, dc.images, dc.views, dc.writes, dc.entries, dc.write_count, 0, 0))
+		if (!AssembleDescriptors(dd, dc.write_count, 0, 0))
 		{
 			dh.valid = FALSE;
 			return FALSE;
@@ -2402,11 +2329,11 @@ BOOL R5_DrawPrep::CommitDescriptorList(R5_DescDraw& dd)
 	}
 	else
 	{
-		//	Image entries need no refresh on a hit: each was validated above (a stale one was re-resolved or forced
-		//	the full rebuild), so only the reused count moves. Every buffer entry is refreshed in place:
+		//	The other entries need no refresh on a hit: each was validated (a stale one was re-resolved or forced
+		//	the full rebuild), so only the reused count moves. Every constant-buffer entry is refreshed in place:
 		//	dc.writes[i].pBufferInfo already points at dc.buffers[i] (set the draw the entry was first appended)
 		//	and the write names the same binding/type (dependency 1: unchanged while `same_shader` holds), so
-		//	overwriting the struct's contents suffices. This mirrors AssembleDescriptors()'s buffer loop exactly
+		//	overwriting the struct's contents suffices. This mirrors AssembleDescriptors()'s constants loop exactly
 		//	(same upload-or-not branch), so a refreshed entry is byte-identical to what a full
 		//	AssembleDescriptors() of this live state would produce.
 		for (u32 i = 0; i < dd.buffer_entry_count; ++i)
@@ -2428,277 +2355,16 @@ BOOL R5_DrawPrep::CommitDescriptorList(R5_DescDraw& dd)
 	return TRUE;
 }
 
-#if R5_DEV_AUDITS
-// Dev audit of a reused list against a fresh walk (see below).
-void R5_DrawPrep::AuditDescriptorList(const R5_DescDraw& dd)
-{
-	const CBackend& be = dd.p.be;
-	const VK_PipelineManager::Entry& pso = dd.p.pso;
-	VK_DescAssemblyCache& dc = dd.dc;
-	//	Verification mode (R5_DEV_AUDITS, RenderDebug::Enabled() only; compare-only; sampled 1 in 64,
-	//	R5_DescAuditSampleMask): only reachable when the fast path avoided a full AssembleDescriptors(): the
-	//	`if (full_rebuild)` branch already is the real walk, and comparing it against itself would only prove
-	//	memcpy works. Re-runs the walk into scratch storage and diffs it against what the push below is about
-	//	to reuse. None of AssembleDescriptors()'s Alloc()/memcpy/MarkUploaded side effects fire here for a
-	//	buffer entry: the refresh above already tested and acted on the same condition against the same live
-	//	shadow, so MarkUploaded cleared Changed() and this rerun takes the no-reupload branch. A draw that took
-	//	the partial path is audited at 1 in 8 of such draws on top of the ordinary 1 in 64 of every non-full
-	//	draw: the partial rewrite is the newest way an entry can end up wrong, and its draws are far rarer than
-	//	clean ones.
-	static u32 s_desc_partial_audit_counter = 0;
-	const bool partial_audit = RenderDebug::Enabled() && dd.stale_count && !dd.full_rebuild && 0 == (s_desc_partial_audit_counter++ & 7);
-	//	A restored way (cache hit on a non-MRU way) is audited at 1-in-8 as well: it is the
-	//	newest way a list can be reused, and restores are a small fraction of draws.
-	static u32 s_desc_hit_audit_counter = 0;
-	const bool hit_audit = RenderDebug::Enabled() && dd.restored && !dd.full_rebuild && 0 == (s_desc_hit_audit_counter++ & 7);
-	//	Hoisted out of the condition so the STALE line below can say which sampling rule fired. The counter
-	//	ticks once per (debug-enabled && !full_rebuild) draw; partial_audit and hit_audit already carry both
-	//	operands.
-	const bool audit_sampled =
-	    RenderDebug::Enabled() && !dd.full_rebuild && 0 == (s_desc_audit_counter++ & R5_DescAuditSampleMask);
-	if (audit_sampled || partial_audit || hit_audit)
-	{
-		static VkDescriptorBufferInfo s_verify_buffers[R5_MaxDescriptorWrites];
-		static VkDescriptorImageInfo s_verify_images[R5_MaxDescriptorWrites];
-		static VkBufferView s_verify_views[R5_MaxDescriptorWrites];
-		static VkWriteDescriptorSet s_verify_writes[R5_MaxDescriptorWrites];
-		//	Fingerprints of the live re-resolve, recorded only so the STALE line can say what the
-		//	walk saw (texture, surface, name-fallback); AssembleDescriptors() writes them and reads nothing back.
-		static VK_DescAssemblyCache::Entry s_verify_entries[R5_MaxDescriptorWrites];
-		u32 verify_count = 0;
-		const BOOL verify_ok = AssembleDescriptors(dd, s_verify_buffers, s_verify_images, s_verify_views, s_verify_writes, s_verify_entries, verify_count, 0, 0);
-
-		BOOL mismatch = !verify_ok || (verify_count != dc.write_count);
-		u32 bad_index = ~0u;
-		for (u32 i = 0; !mismatch && i < verify_count; ++i)
-		{
-			if (s_verify_writes[i].dstBinding != dc.writes[i].dstBinding ||
-			    s_verify_writes[i].descriptorType != dc.writes[i].descriptorType)
-			{
-				mismatch = TRUE;
-				bad_index = i;
-				break;
-			}
-			if (s_verify_writes[i].pBufferInfo)
-			{
-				if (0 != memcmp(&s_verify_buffers[i], &dc.buffers[i], sizeof(VkDescriptorBufferInfo)))
-				{
-					mismatch = TRUE;
-					bad_index = i;
-					break;
-				}
-			}
-			else if (s_verify_writes[i].pImageInfo)
-			{
-				if (!r5_image_info_equal(s_verify_images[i], dc.images[i]))
-				{
-					mismatch = TRUE;
-					bad_index = i;
-					break;
-				}
-			}
-			else if (s_verify_writes[i].pTexelBufferView)
-			{
-				//	Compared by value: the dummy's write names an HWVK member, a live one names
-				//	views[i], and a stale cached view is the fault this audit exists to catch.
-				if (!dc.writes[i].pTexelBufferView || *s_verify_writes[i].pTexelBufferView != *dc.writes[i].pTexelBufferView)
-				{
-					mismatch = TRUE;
-					bad_index = i;
-					break;
-				}
-			}
-		}
-		//	Stream-race classification. Every differing entry must be a SAMPLED_IMAGE
-		//	whose cached side is the stand-in for a texture that had NO surface when this draw
-		//	resolved it, and whose live side is that same texture's real surface, now loaded:
-		//	the texture finished streaming between this draw's validation (which re-reads
-		//	surface_get_for_bind() for every non-fallback image entry, every draw) and the audit's
-		//	second resolve. Anything else - a buffer, a binding/type/count change, a name-fallback
-		//	entry, a different texture, a nonzero cached surface, a layout or sampler difference, a
-		//	texture not yet loaded - keeps the STALE error path below.
-		if (mismatch && verify_ok && verify_count == dc.write_count)
-		{
-			BOOL stream_race = TRUE, any_image_diff = FALSE;
-			for (u32 i = 0; stream_race && i < verify_count; ++i)
-			{
-				const VkWriteDescriptorSet& cw = dc.writes[i];
-				const VkWriteDescriptorSet& lw = s_verify_writes[i];
-				if (lw.dstBinding != cw.dstBinding || lw.descriptorType != cw.descriptorType)
-				{
-					stream_race = FALSE;
-					break;
-				}
-				if (lw.pBufferInfo)
-				{
-					if (0 != memcmp(&s_verify_buffers[i], &dc.buffers[i], sizeof(VkDescriptorBufferInfo)))
-						stream_race = FALSE;
-					continue;
-				}
-				if (!lw.pImageInfo || r5_image_info_equal(s_verify_images[i], dc.images[i]))
-					continue;
-				any_image_diff = TRUE;
-				const VkDescriptorImageInfo& ci = dc.images[i];
-				const VkDescriptorImageInfo& li = s_verify_images[i];
-				const VK_DescAssemblyCache::Entry& ce = dc.entries[i];
-				const VK_DescAssemblyCache::Entry& le = s_verify_entries[i];
-				CTexture* lt = le.texture;
-				const VK_SamplerBind* sb = nullptr;
-				if (pso.samplers)
-					for (const VK_SamplerBind& s : *pso.samplers)
-						if (s.binding == cw.dstBinding && s.type == cw.descriptorType)
-						{
-							sb = &s;
-							break;
-						}
-				const VkImageView standin = sb ? TexturesVK.FallbackViewFor(sb->dim) : VK_NULL_HANDLE;
-				stream_race = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == cw.descriptorType && lt && ce.texture == lt &&
-				    !ce.name_fallback && !le.name_fallback && VK_NULL_HANDLE == ce.surface &&
-				    VK_NULL_HANDLE != le.surface && standin && ci.imageView == standin && li.imageView != standin &&
-				    ci.imageLayout == li.imageLayout && ci.sampler == li.sampler && lt->flags.bLoaded.load() &&
-				    !lt->vk_is_loading() && (VkImage)lt->surface_get_raw() == le.surface;
-			}
-			if (stream_race && any_image_diff)
-				mismatch = FALSE;
-		}
-		if (mismatch)
-		{
-			//	Budgeted: a dependency miss is systematic, one line per way kind is plenty.
-			static u32 s_stale_logged = 0;
-			if (s_stale_logged < 16)
-			{
-				++s_stale_logged;
-				//	Detail of the first mismatching entry, appended after the fixed prefix so log parsers keyed on it keep
-				//	matching. Handles print raw (%llx); "cached" is what the draw would have pushed, "live" is the audit's
-				//	own re-resolve a moment later.
-				auto hv = [](auto v) -> unsigned long long { return (unsigned long long)(uintptr_t)v; };
-				auto dtype_name = [](VkDescriptorType t) -> const char*
-				{
-					switch (t)
-					{
-					case VK_DESCRIPTOR_TYPE_SAMPLER: return "SAMPLER";
-					case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: return "SAMPLED_IMAGE";
-					case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: return "STORAGE_IMAGE";
-					case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: return "UNIFORM_BUFFER";
-					default: return "OTHER";
-					}
-				};
-				string2048 detail;
-				detail[0] = 0;
-				if (!verify_ok)
-					xr_strcpy(detail, "live re-resolve failed (constant ring full)");
-				else if (verify_count != dc.write_count || bad_index >= verify_count)
-					xr_sprintf(detail, "list shape differs: cached %u writes, live %u (no single bad entry)",
-					    dc.write_count, verify_count);
-				else
-				{
-					const VkWriteDescriptorSet& cw = dc.writes[bad_index];
-					const VkWriteDescriptorSet& lw = s_verify_writes[bad_index];
-					const VK_DescAssemblyCache::Entry& ce = dc.entries[bad_index];
-					const VK_DescAssemblyCache::Entry& le = s_verify_entries[bad_index];
-					if (lw.dstBinding != cw.dstBinding || lw.descriptorType != cw.descriptorType)
-						xr_sprintf(detail, "set 1 binding differs: cached %u %s, live %u %s",
-						    cw.dstBinding, dtype_name(cw.descriptorType), lw.dstBinding,
-						    dtype_name(lw.descriptorType));
-					else if (lw.pTexelBufferView)
-					{
-						xr_sprintf(detail,
-						    "set 1 binding %u %s (texel buffer entry, resource '%s') | cached view %llx token %llu | "
-						    "live view %llx token %llu",
-						    cw.dstBinding, dtype_name(cw.descriptorType),
-						    ce.bind ? ce.bind->name.c_str() : "?", hv(ce.texel_view), (unsigned long long)ce.texel_token,
-						    hv(le.texel_view), (unsigned long long)le.texel_token);
-					}
-					else if (lw.pBufferInfo)
-					{
-						const VkDescriptorBufferInfo& cb = dc.buffers[bad_index];
-						const VkDescriptorBufferInfo& lb = s_verify_buffers[bad_index];
-						const VK_ConstantBufferShadow* sh = ce.shadow;
-						xr_sprintf(detail,
-						    "set 1 binding %u %s (cbuffer entry) | cached buffer %llx offset %llu range %llu | "
-						    "live buffer %llx offset %llu range %llu | shadow %p ring frame %u size %u active %u "
-						    "changed %d (live shadow %p)",
-						    cw.dstBinding, dtype_name(cw.descriptorType), hv(cb.buffer), (unsigned long long)cb.offset,
-						    (unsigned long long)cb.range, hv(lb.buffer), (unsigned long long)lb.offset,
-						    (unsigned long long)lb.range, (const void*)sh, sh ? sh->RingFrame() : 0u,
-						    sh ? sh->RingSize() : 0u, sh ? sh->ActiveSize() : 0u, sh ? int(sh->Changed()) : -1,
-						    (const void*)le.shadow);
-					}
-					else
-					{
-						const VkDescriptorImageInfo& ci = dc.images[bad_index];
-						const VkDescriptorImageInfo& li = s_verify_images[bad_index];
-						const VK_SamplerBind* sb = nullptr;
-						if (pso.samplers)
-							for (const VK_SamplerBind& s : *pso.samplers)
-								if (s.binding == cw.dstBinding && s.type == cw.descriptorType)
-								{
-									sb = &s;
-									break;
-								}
-						const VkImageView standin = sb ? TexturesVK.FallbackViewFor(sb->dim) : VK_NULL_HANDLE;
-						//	The cached texture is only dereferenced when it is the very texture the live walk
-						//	resolved (validated this draw); otherwise its pointer is printed bare.
-						CTexture* lt = le.texture;
-						const bool same_tex = ce.texture == le.texture;
-						//	Consistent snapshot of the texture's view cache entry (seqlock), same
-						//	dereference rule as `lt` above.
-						ID3DBaseTexture* peek_surface = nullptr;
-						u64 peek_view = 0;
-						u32 peek_type = 0;
-						const bool peek_ok = lt && lt->vk_view_peek(peek_surface, peek_view, peek_type);
-						xr_sprintf(detail,
-						    "set 1 binding %u %s resource '%s' stage %u slot %u | texture cached %p '%s' live %p '%s' | "
-						    "surface cached %llx live %llx raw-now %llx | name-fallback cached %d live %d reg-gen "
-						    "cached %llu live %llu | view cached %llx live %llx stand-in %d/%d | layout cached %d live %d | "
-						    "sampler cached %llx live %llx | differs: sampler %d view %d layout %d | "
-						    "texture state loading %d loaded %d view-cache surface %llx view %llx",
-						    cw.dstBinding, dtype_name(cw.descriptorType), sb ? sb->name.c_str() : "?",
-						    u32(ce.stage), u32(ce.slot), (void*)ce.texture,
-						    (same_tex && lt) ? lt->cName.c_str() : "<n/a>", (void*)le.texture,
-						    lt ? lt->cName.c_str() : "<none>", hv(ce.surface), hv(le.surface),
-						    lt ? hv(lt->surface_get_raw()) : 0ull, int(ce.name_fallback), int(le.name_fallback),
-						    (unsigned long long)ce.name_fallback_reg_gen, (unsigned long long)le.name_fallback_reg_gen,
-						    hv(ci.imageView), hv(li.imageView),
-						    (standin && ci.imageView == standin) ? 1 : (standin ? 0 : -1),
-						    (standin && li.imageView == standin) ? 1 : (standin ? 0 : -1), int(ci.imageLayout),
-						    int(li.imageLayout), hv(ci.sampler), hv(li.sampler), int(ci.sampler != li.sampler),
-						    int(ci.imageView != li.imageView), int(ci.imageLayout != li.imageLayout),
-						    lt ? int(lt->vk_is_loading()) : -1, lt ? int(lt->flags.bLoaded.load()) : -1,
-						    peek_ok ? hv(peek_surface) : 0ull, peek_ok ? (unsigned long long)peek_view : 0ull);
-					}
-				}
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK desc cache: STALE list on %s (way %u, entry %d of %u, verify count %u, shader '%s') - "
-				    "an input of the assembled descriptor list is not covered by the cache's checks | "
-				    "frame %u pass '%s' ps '%s' vs '%s' audit %s%s%s stale-entries-this-draw %u buffer-entries %u | %s",
-				    dd.restored ? "a cache hit (restored way)" : "the most recently used way", dd.way_index,
-				    int(bad_index), dc.write_count, verify_count, be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"),
-				    dd.frame_now, RenderScopeVK.PassName() ? RenderScopeVK.PassName() : "?", be.ps_name ? be.ps_name : "?",
-				    be.vs_name ? be.vs_name : "?", audit_sampled ? "[1-in-64]" : "", partial_audit ? "[partial 1-in-8]" : "",
-				    hit_audit ? "[restore 1-in-8]" : "", dd.stale_count, dd.buffer_entry_count, detail);
-			}
-		}
-	}
-}
-#endif
-
-// The list is current (rebuilt, partially re-resolved or reused as is) and, with R5_DEV_AUDITS on, audited.
+// Makes the list current: rebuilt, partially re-resolved or reused as is.
 BOOL R5_DrawPrep::RefreshDescriptorList(R5_DescDraw& dd)
 {
-	//	See VK_DescAssemblyCache for the correctness argument (dependency list, per-part validity,
-	//	verification mode). In short: `dc` remembers the list assembled for whichever shader last built one. A
-	//	draw whose shader is unchanged (`same_shader`) validates each entry independently: a buffer entry is
-	//	refreshed from its live shadow unconditionally, an image/sampler entry is reused untouched when its
-	//	fingerprint still matches; the full walk runs only when the shader changed or an image/sampler entry
-	//	did not validate.
+	//	See VK_DescAssemblyCache for the correctness argument (dependency list, per-part validity). In short:
+	//	`dc` remembers the list assembled for whichever shader last built one. A draw whose shader is unchanged
+	//	validates each entry independently: a buffer entry is refreshed from its live shadow unconditionally,
+	//	an image/sampler entry is reused untouched when its fingerprint still matches; the full walk runs only
+	//	when the shader changed or a failed entry could not be re-resolved in place.
 	RevalidateDescriptorWay(dd);
-	if (!CommitDescriptorList(dd))
-		return FALSE;
-#if R5_DEV_AUDITS
-	AuditDescriptorList(dd);
-#endif
-	return TRUE;
+	return CommitDescriptorList(dd);
 }
 
 // Set 0: the canonical samplers.
@@ -2809,7 +2475,7 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 				}
 				//	dstSet is the only field that differs from the push form; the
 				//	cached list is rewritten in place (push ignores it, and the
-				//	memo and the audit never read it).
+				//	memo never reads it).
 				for (u32 i = 0; i < dc.write_count; ++i)
 					dc.writes[i].dstSet = set0;
 				if (dc.write_count)
@@ -3005,8 +2671,8 @@ struct R5_ComputeBarrierBatch
 				Flush(cmd);
 				break;
 			}
-		//	The registry appends at most 2 barriers for one image.
-		if (count + 2 > u32(Cap))
+		//	The registry appends at most 1 barrier for one image.
+		if (count + 1 > u32(Cap))
 			Flush(cmd);
 		const u32 before = count;
 		count += RenderTargetsVK.AppendTransitionForCompute(image, writing, barriers + count);
@@ -3199,7 +2865,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		{
 			if (write_count >= MaxWrites)
 			{
-				r5_report_gap("compute cbuffer descriptor writes exceed storage - walks diverged from GetLayout");
+				r5_report_gap("compute cbuffer descriptor writes exceed storage - walks diverged from GetLayoutEntry");
 				break;
 			}
 
@@ -3256,7 +2922,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		{
 			if (write_count >= MaxWrites)
 			{
-				r5_report_gap("compute descriptor writes exceed storage - walks diverged from GetLayout");
+				r5_report_gap("compute descriptor writes exceed storage - walks diverged from GetLayoutEntry");
 				break;
 			}
 
@@ -3287,9 +2953,9 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 				if (VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type)
 				{
 					//	GENERAL is the only layout VK_DESCRIPTOR_TYPE_STORAGE_IMAGE accepts; the image moves back to
-					//	shader-read after vkCmdDispatch below, because the graphics draw path hardcodes
-					//	SHADER_READ_ONLY_OPTIMAL for every SAMPLED_IMAGE it pushes. RenderTargetsVK's transition is a no-op on
-					//	a surface it did not create, so the call is safe whichever registry owns the bound image.
+					//	shader-read after vkCmdDispatch below, because that is the layout the graphics draw path names for
+					//	it (GraphicsSampleLayout). RenderTargetsVK's transition is a no-op on a surface it did not create,
+					//	so the call is safe whichever registry owns the bound image.
 					if (surface != VK_NULL_HANDLE)
 					{
 						pre_barriers.Add(cmd, surface, TRUE);
@@ -3374,7 +3040,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 		{
 			if (write_count >= MaxWrites)
 			{
-				r5_report_gap("compute buffer descriptor writes exceed storage - walks diverged from GetLayout");
+				r5_report_gap("compute buffer descriptor writes exceed storage - walks diverged from GetLayoutEntry");
 				break;
 			}
 			CTexture* const* const from = bb.uav ? uav_cs : textures_cs;
@@ -3490,7 +3156,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	}
 
 	//	Restore every UAV to the layout the graphics path assumes, so the draw that reads this dispatch's
-	//	output needs no special case. Both calls are no-ops on a surface their own registry did not create. The
+	//	output needs no special case. The batch adds nothing for a surface RenderTargetsVK did not create. The
 	//	buffer barriers above go out in the same call. Inside a compute chain the restore waits for the chain's
 	//	end (a full list restores immediately, as outside a chain).
 	R5_ComputeBarrierBatch post_barriers;

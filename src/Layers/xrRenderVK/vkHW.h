@@ -14,6 +14,7 @@
 #include "../xrRender/stats_manager.h"
 #include "vkLog.h"
 #include "vkDebugGate.h"
+#include "vkRetire.h"
 
 // Diagnostics are gated by RenderDebug::Enabled() (-dxdebug or -vkdebug), the
 // one gate for periodic/debug producers and for whether DedicatedOnly records
@@ -35,7 +36,8 @@ enum class EGpuBreadcrumbs : u8 { Off, NvCheckpoint, AmdMarker };
 // VK_FrameLoop (frame_index).
 constexpr u32 R5_FRAMES_IN_FLIGHT = 2;
 
-// Occlusion queries: one non-precise VK_QUERY_TYPE_OCCLUSION pool of
+// Occlusion queries (precise when the device has occlusionQueryPrecise): one
+// VK_QUERY_TYPE_OCCLUSION pool of
 // R5_FRAMES_IN_FLIGHT * R5_OCCQ_PER_SLOT queries; frame slot `s` owns
 // [s*R5_OCCQ_PER_SLOT, (s+1)*R5_OCCQ_PER_SLOT). R5_OCCQ_NONE is what
 // VK_HW::OccqBegin returns when it recorded no query (pool missing, frame not
@@ -186,14 +188,12 @@ public:
 
 	// VK_EXT_device_fault, enabled in CreateDevice whenever the extension is
 	// advertised and deviceFault reads TRUE (no switch; it costs nothing until a
-	// device loss). ext_device_fault_vendor_binary mirrors
-	// deviceFaultVendorBinary. InitDeviceFault resolves vkGetDeviceFaultInfoEXT
-	// after vkCreateDevice and clears both flags when it is missing;
+	// device loss). InitDeviceFault resolves vkGetDeviceFaultInfoEXT after
+	// vkCreateDevice and clears the flag when it is missing;
 	// ShutdownDeviceFault drops it before vkDestroyDevice. ReportDeviceFault
 	// calls the driver, so it is for r5_wsi_fatal on VK_ERROR_DEVICE_LOST only,
 	// never the unhandled-exception crash handler.
 	BOOL ext_device_fault = FALSE;
-	BOOL ext_device_fault_vendor_binary = FALSE;
 	void InitDeviceFault();
 	void ShutdownDeviceFault();
 	void ReportDeviceFault();
@@ -351,8 +351,8 @@ public:
 	// fillModeNonSolid. FALSE makes VK_POLYGON_MODE_LINE/POINT illegal
 	// (VUID-VkPipelineRasterizationStateCreateInfo-polygonMode-01507), so every
 	// pipeline must clamp polygonMode to FILL. Non-solid callers exist
-	// (R5DebugRender::SetFillMode, uber_deffer wireframe states via
-	// VK_PipelineKey::fill_mode -> r5_polygon_mode in vkPipeline.cpp).
+	// (uber_deffer wireframe states via VK_PipelineKey::fill_mode ->
+	// r5_polygon_mode in vkPipeline.cpp).
 	BOOL has_fill_mode_non_solid = FALSE;
 
 	// independentBlend (core 1.0), enabled when reported. TRUE lets
@@ -412,15 +412,15 @@ public:
 	//	enabled: a VS input with no attribute description reads (0,0,0,1), so
 	//	VK_VertexLayout adds no placeholder attribute (vkVertexLayout.h).
 	BOOL has_vertex_attribute_robustness = FALSE;
-	//	VK_EXT_robustness2 (or VK_KHR_robustness2) features, each true only when the
-	//	extension is present and the feature was enabled. nullDescriptor lets a
+	//	VK_EXT_robustness2 (or VK_KHR_robustness2): CreateDevice enables
+	//	nullDescriptor and robustImageAccess2 where reported. nullDescriptor lets a
 	//	descriptor be VK_NULL_HANDLE (it reads zeros, as an unbound D3D11 view
 	//	does). robustImageAccess2 makes an out-of-bounds image load return zero in
 	//	every component, as D3D11 does, instead of the (0,0,0,1)-or-undefined
-	//	result robustImageAccess allows. robustBufferAccess2 stays off: it requires
-	//	robustBufferAccess, which only -vkrobust turns on.
+	//	result robustImageAccess allows; nothing branches on it, so it has no flag.
+	//	robustBufferAccess2 stays off: it requires robustBufferAccess, which only
+	//	-vkrobust turns on.
 	bool has_null_descriptor = false;
-	bool has_robust_image_access2 = false;
 	//	VK_KHR_fragment_shading_rate with the pipeline and primitive features
 	//	enabled: a vertex or geometry shader may write SV_ShadingRate and the
 	//	pipeline shades its triangles at that rate (vkPipeline.cpp). Shaders are
@@ -469,30 +469,19 @@ public:
 	// blocks keep VMA's 0.5); the tiers are r5_rt_memory_priority (render
 	// targets) and r5_priority_for_tier (textures).
 	//
-	// ext_pageable_device_local_memory is meaningful only together with
-	// ext_memory_priority (per spec), so it is TRUE only when ext_memory_priority
-	// is too. ext_memory_priority may be TRUE alone: VMA uses it for its own
-	// priority hinting whether or not pageable device-local memory exists.
+	// VK_EXT_pageable_device_local_memory is enabled only together with
+	// ext_memory_priority (the spec requires it). ext_memory_priority may be TRUE
+	// alone: VMA uses it for its own priority hinting whether or not pageable
+	// device-local memory exists.
 	BOOL ext_memory_priority = FALSE;
-	BOOL ext_pageable_device_local_memory = FALSE;
 
 	// One depth-stencil format for the whole renderer. R4 uses D24_UNORM_S8_UINT,
 	// which AMD and Intel do not expose as a depth-stencil attachment; probing per
 	// vendor would make R5 and any shader reconstructing from depth differ per
-	// machine. D32_SFLOAT_S8_UINT is universal; CreateDevice verifies it against
-	// the device.
+	// machine. D32_SFLOAT_S8_UINT is preferred; Vulkan guarantees only one of it
+	// and D24_UNORM_S8_UINT, so CreateDevice probes the device and falls back to
+	// D24.
 	VkFormat depth_stencil_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
-
-	// D32_SFLOAT depth-only attachment / sampled capability, probed at device
-	// create (Vulkan guarantees only that one of X8_D24_UNORM_PACK32 or
-	// D32_SFLOAT supports DEPTH_STENCIL_ATTACHMENT_BIT). Diagnostic only: nothing
-	// branches on these; they feed the device-capability log line. The
-	// shadow-map format choice (r5_shadow_depth_format in vkSH_RT.cpp, behind
-	// r5_d3dfmt_to_vk's D32F_LOCKABLE token) queries VK_FORMAT_D32_SFLOAT itself
-	// because it also needs SAMPLED_IMAGE_FILTER_LINEAR, which this probe does not
-	// record.
-	BOOL depth_only_d32_attachment_capable = FALSE;
-	BOOL depth_only_d32_sampled_capable = FALSE;
 
 	// Fallback target for graphics-stage buffer descriptors the renderer does not
 	// populate (StructuredBuffer / Buffer<T> SRVs, RWBuffer / RWStructuredBuffer
@@ -1013,27 +1002,18 @@ public:
 	std::atomic<u32> surface_lost{0};
 
 	// Unrecoverable resource-creation failures (render targets, pipelines,
-	// descriptor/pipeline layouts): the whole-run total, never reset. It stays
-	// live regardless of any log setting: every hard-failure site pairs its
-	// one-shot RendererLog(Resource, Error, MainAndDedicated) line, which names
-	// only the first failure of its kind, with an unconditional
-	// r5_note_hard_failure() call that counts them all.
-	// Atomic (relaxed): failures are reported from loader/worker threads as well
-	// as the render thread.
+	// descriptor/pipeline layouts): the whole-run total, never reset, counted by
+	// r5_note_hard_failure beside each site's one-shot
+	// RendererLog(Resource, Error, MainAndDedicated) line. Profiler builds use it
+	// to cap their Tracy messages. Atomic (relaxed): failures are reported from
+	// loader/worker threads as well as the render thread.
 	std::atomic<u32> hard_failures{0};
-	// Identity of the FIRST hard failure this run, nullptr until one hits. Later
-	// failures are usually consequences of it (a missing render target cascades
-	// into pipelines that reference it), so they never overwrite it. Always a
-	// string literal: r5_note_hard_failure stores the pointer, which is read at
-	// shutdown/on-command long after the failing frame is gone. Atomic so the
-	// first-wins latch (compare_exchange in r5_note_hard_failure) and unlocked
-	// readers agree across threads.
-	std::atomic<LPCSTR> hard_failure_first{nullptr};
 
 	// ---- Occlusion queries ------------------------------------
 	// THREADING: every method below runs on the render thread only, the thread
-	// that drives VK_FrameLoop::BeginFrame/EndFrame (CRenderDeviceRenderR5
-	// Begin()/End()). No lock: per-slot bookkeeping is single-writer.
+	// that drives VK_FrameLoop::BeginFrame/EndFrame
+	// (CRenderDeviceRenderR5::EstablishFrame()/End()). No lock: per-slot
+	// bookkeeping is single-writer.
 	//
 	// A query is issued into the CURRENT frame slot (FrameLoopVK.frame_index)
 	// between BeginFrame and EndFrame, and its result is readable only after that
@@ -1133,8 +1113,8 @@ public:
 
 	// Same contract as OccqHarvest, for the raw vkGetQueryPoolResults sample
 	// counts (diagnostics only; meaningful where OccqHarvest's out[i] is not
-	// Invalid). A non-precise query's count is any non-zero value, so consumers
-	// must not threshold it.
+	// Invalid). Counts are exact only with occlusionQueryPrecise; a non-precise
+	// query's count is any non-zero value, so consumers must not threshold it.
 	u32 OccqRawSamples(u32 slot, u64* out, u32 n_max) const;
 
 	// Drops all slot bookkeeping and the result cache (frame-loop Create, device
@@ -1192,11 +1172,7 @@ private:
 	struct RetiredBuffer
 	{
 		VkBuffer buffer;
-		u64 timeline_value;
-		// upload_timeline value at retire time: the buffer's own (possibly in
-		// flight) staging copy was submitted at or before it, so the free also
-		// waits for the upload timeline to reach it.
-		u64 upload_value;
+		VK_RetireStamp stamp; // with the upload timeline: the buffer's own staging copy may be in flight
 	};
 
 	xr_unordered_map<VkBuffer, VmaAllocation> m_static_buffers;
@@ -1374,6 +1350,10 @@ private:
 
 extern VK_HW HWVK;
 
+// Ceiling for the residency controller's streaming target, as a fraction of the physical device-local heap
+// (VK_HW::DeviceLocalStreamingBudget). The renderer registers it as a console variable.
+extern float r__vk_streaming_budget;
+
 // RAII over one upload-batch span (VK_HW::AllocateUploadCmd ... SubmitUploadCmdAsync).
 // Construction opens the span (HOLDING the batch guard when valid()); every exit
 // path closes it exactly once: SubmitAsync or SubmitSync explicitly, or, for a
@@ -1465,12 +1445,10 @@ private:
 };
 
 // Records one unrecoverable resource-creation failure: bumps HWVK.hard_failures
-// unconditionally (no RenderDebug::Enabled() gate) and latches
-// HWVK.hard_failure_first the first time only. `what` MUST be a string literal
-// (see hard_failure_first). Called once per hard-failure site, beside that
-// site's own one-shot RendererLog(Resource, Error, MainAndDedicated) line; it
-// never logs or formats itself. The line names the first failure of its kind;
-// the counter says how many happened.
+// unconditionally (no RenderDebug::Enabled() gate) and, in profiler builds,
+// sends `what` to Tracy for the first few. Called once per hard-failure site,
+// beside that site's own one-shot RendererLog(Resource, Error,
+// MainAndDedicated) line; it never logs or formats itself.
 void r5_note_hard_failure(LPCSTR what);
 
 // Creation-context window. r5_creation_context_open mints the next monotonic
@@ -1593,15 +1571,20 @@ public:
 	// TRUE only between a successful BeginFrame and its EndFrame. EndFrame is a
 	// no-op otherwise: image_index and the command buffer are stale.
 	BOOL m_frame_valid = FALSE;
-	// Set by EndFrame when vkEndCommandBuffer fails: the just-acquired image never
-	// got its COLOR_ATTACHMENT->PRESENT_SRC barrier submitted, so nothing can
-	// legally present it, and this slot's f.acquire is left signaled with no
-	// waiter. Neither is fixable in place (an image is freed only by destroying
-	// its swapchain; a binary semaphore is unsignaled only by recreating it), so
-	// the next BeginFrame checks this FIRST and returns FALSE without touching the
-	// slot, taking the same recreate-and-retry path CRenderDeviceRenderR5::Begin
-	// runs on VK_ERROR_OUT_OF_DATE_KHR. Stays set across failed recreate attempts
-	// (e.g. a minimized window); only a successful Create() clears it.
+	// Armed (ArmRecreate) when the swapchain has to be rebuilt: acquire and
+	// present results, a live rs_v_sync toggle, a lost surface, a restart asked
+	// for while the window has no pixels, an upscaler or HDR10 setup that failed
+	// and needs the targets rebuilt without it, or a failed vkEndCommandBuffer in
+	// EndFrame. Destroy() sets it too, so a rebuild that fails after it is
+	// retried. After a failed vkEndCommandBuffer the acquired image never got its
+	// COLOR_ATTACHMENT->PRESENT_SRC barrier submitted, so nothing can legally
+	// present it, and the slot's f.acquire is left signaled with no waiter.
+	// Neither is fixable in place (an image is freed only by destroying its
+	// swapchain; a binary semaphore is unsignaled only by recreating it). While
+	// set, a presenting BeginFrame returns FALSE without touching the slot, and
+	// CRenderDeviceRenderR5::EstablishFrame() recreates and retries. Stays set
+	// across failed recreate attempts (e.g. a minimized window); only a
+	// successful Create() or RebuildSwapchainSync() clears it.
 	BOOL m_recreate_pending = FALSE;
 	// Meaningful only while m_recreate_pending is set: TRUE when EVERY cause that
 	// armed it is benign for the swapchain-only fast path (a live rs_v_sync
@@ -1620,8 +1603,9 @@ public:
 	BOOL m_ready = FALSE;
 	// The four blocking/queue calls at the frame edges, in QPC ticks, for the
 	// LAST frame only (overwritten, never accumulated, so a reader that misses a
-	// frame cannot read a stale sum). The R5 phase census (eR5Phase in r5.h)
-	// reads them once per frame. A submit or present that costs milliseconds
+	// frame cannot read a stale sum). The Tracy frame plots
+	// (r5_device_render.cpp) read them once per frame. A submit or present that
+	// costs milliseconds
 	// regardless of what was recorded is otherwise indistinguishable from an
 	// expensive post-process chain inside CRender::Render.
 	// edge_submit is the frame's submit time (one submit per frame).
@@ -1739,8 +1723,9 @@ public:
 	BOOL m_discard_next_open = FALSE;
 	// TRUE while m_active_view is the offscreen final-frame target rather than an
 	// acquired swapchain image, i.e. this frame's presentation is suppressed
-	// (CRenderDeviceRenderR5::Begin's IsSVPFrame()/isCamReady latch). Gates every
-	// WSI-only step in BeginFrame/EndFrame (acquire, the acquire-semaphore wait,
+	// (CRenderDeviceRenderR5::EstablishFrame's IsSVPFrame()/isCamReady latch).
+	// Gates every WSI-only step in BeginFrame/EndFrame (acquire, the
+	// acquire-semaphore wait,
 	// the render_done signal, the PRESENT_SRC barrier, vkQueuePresentKHR). An
 	// offscreen frame still waits/resets its slot's timeline value, records
 	// commands, uploads video, times GPU phases, flushes the constant ring and
@@ -1817,6 +1802,15 @@ public:
 
 private:
 	void DestroyResources();
+	// Forgets the frame in progress: no valid frame or active view, no pending clear, no one-shot discard.
+	void ResetFrameState()
+	{
+		m_frame_valid = FALSE;
+		m_active_view = VK_NULL_HANDLE;
+		m_offscreen_active = FALSE;
+		m_frame_open_pending = FALSE;
+		m_discard_next_open = FALSE;
+	}
 	// Render thread. Waits for the outstanding present job (if any) and applies its VkResult.
 	void CompleteAsyncPresent();
 	// Render thread. Hands the frame's present to the worker; queue_guard must be released.

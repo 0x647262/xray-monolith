@@ -32,7 +32,8 @@
 // buffer lane one thread per row, a `grid` the grid, `indirect = { lane, row }` the group counts
 // of that row of a uint buffer lane of the owner (CBackend::ComputeIndirect); `runs` repeats the
 // dispatch, each seeing the one before. A pass whose buffer, args row or output target does not
-// exist yet skips that run. Compute passes cannot write the scene, albedo, light or heat.
+// exist yet skips that run. Compute passes cannot write the scene, albedo, light or heat (refused with DX's
+// "cannot write the scene" text).
 //
 // Refused with a status reason, never silently skipped: a compute pass whose shader file or UAVs
 // do not fit the contract above, a buffer lane the device cannot write as a storage texel buffer

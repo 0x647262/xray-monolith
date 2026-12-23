@@ -117,7 +117,7 @@ inline FrameCounters TakeFrameCounters() { return {}; }
 
 #if XR_PROFILER_ENABLED
 // Profiler-only GPU sub-zone on the "Vulkan Graphics" timeline, nested in whichever R5_PHASE is open.
-// Each name has a twin in the R4 files (R4_GPU_SUBZONE in dx10GpuProfiler.h) with the same literal so
+// Where R4 has the same step, the name is the same literal as its R4_GPU_SUBZONE (dx10GpuProfiler.h), so
 // one script pairs the two renderers. It calls BeginScope/EndScope directly: RENDER_SCOPE would also add
 // a capture label and an r__gpu_timeline row, and the zone must change nothing but the Tracy timeline.
 // It is a template over the frame loop so this header needs no vkHW.h; R5_GPU_SUBZONE passes

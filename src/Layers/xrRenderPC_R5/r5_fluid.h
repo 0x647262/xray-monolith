@@ -43,11 +43,8 @@ struct R5FluidEmitter
 	Fvector position = {};
 	float radius = 0.f;
 
-	// InvSigma_2 = 1/Sigma^2, pre-computed at parse time as dx10 does (no grid dependency). Same for
-	// flow_velocity below.
-	float inv_sigma_2 = 0.f;
-
-	// FlowVelocity = FlowDirection * FlowSpeed, pre-multiplied.
+	// FlowVelocity = FlowDirection * FlowSpeed, pre-multiplied at parse time as dx10 does (no grid
+	// dependency).
 	Fvector flow_velocity = {};
 
 	float density = 0.f;
@@ -147,12 +144,6 @@ bool r5_fluid_visible(u32 index);
 // (dx103DFluidObstacles::ProcessDynamicObstacles, IPhysicsShell/IPhysicsElement-fed via
 // g_SpatialSpace->q_box). Not ported: dx10's non-BFECC/10-iteration alternative, a quality knob that is
 // commented out in dx10 and never toggled.
-// VK_NULL_HANDLE after exactly one log line when the shader is absent from
-// this install, cannot be opened, fails to compile, or fails to reflect.
-// Direct corpus loading intentionally does not substitute stub_default:
-// its generic VS/GS/PS varyings may not match the caller's reflected vertex
-// layout or pipeline interface. The caller latches the affected pass off
-// rather than retrying or substituting another name.
 void r5_fluid_update(const R5FluidVolume& volume, u32 index);
 // Level-scope GPU-state teardown, called from r5_fluid_unload(): releases every volume's own three 3D
 // volumes. The manager-global scratch set and every compiled shader module survive, as R4's fluid manager
@@ -170,13 +161,13 @@ void r5_fluid_sim_unload(LPCSTR caller);
 // is a validation error even though these are process-lifetime on the CPU side.
 void r5_fluid_sim_shutdown();
 
-// Exposes the simulation's CURRENT color volume plus its world-to-fluid transform to the draw side below.
-// FALSE (out params untouched) when the volume has never been simulated, its 3D volume build failed, or
+// Exposes the simulation's CURRENT color volume to the draw side below.
+// FALSE (out_color untouched) when the volume has never been simulated, its 3D volume build failed, or
 // `index` is out of range (the three silent-miss cases r5_fluid_update tolerates). The returned
 // ref_texture is a live reference into r5_fluid_sim.cpp's per-volume state, safe to copy and sample this
 // frame; NOT safe to cache across frames, since the colour volume trades places with the global scratch
 // one on every r5_fluid_update() call.
-BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color, Fmatrix& out_world_to_fluid);
+BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color);
 
 // One volume to composite: its index in r5_fluid_volumes() and the squared camera distance to the centre of its
 // world-space bounds.

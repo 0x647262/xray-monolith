@@ -18,7 +18,8 @@
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
 #include "../xrRenderVK/vkBarrier.h"
-#include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK, VMA
+#include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK
+#include "../xrRenderVK/vkReadback.h"
 #include "../xrRenderVK/vkRenderTarget.h"     // RenderTargetsVK, RenderScopeVK
 #include "../xrRenderVK/vkLog.h"
 #include "../../xrEngine/shader_bus.h"
@@ -28,10 +29,8 @@ namespace
 // One host copy of a lane's block and the frame, level and request it was taken for.
 struct readback_slot
 {
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	// persistently mapped, valid while buffer is
-	const u8* mapped = nullptr;
+	// empty until the slot's first copy
+	VK_ReadbackBuffer host;
 	// holds a copy: recorded this frame or in flight
 	bool busy = false;
 	// recorded on the frame being built, not yet stamped by commit
@@ -63,17 +62,7 @@ struct readback_ring
 	bool warned = false;
 };
 
-// A buffer waiting for the timeline to pass the last submit that could name it.
-struct retired_buffer
-{
-	VkBuffer buffer;
-	VmaAllocation alloc;
-	u64 epoch;
-	u64 value;
-};
-
 xr_vector<readback_ring> g_rings;
-xr_vector<retired_buffer> g_retired;
 
 void land(ShaderBus::lane* l, u8 state, u32 frame)
 {
@@ -85,49 +74,10 @@ void land(ShaderBus::lane* l, u8 state, u32 frame)
 	r.landed_new = true;
 }
 
-void free_retired(retired_buffer& r)
-{
-	if (VK_NULL_HANDLE != r.buffer)
-		vmaDestroyBuffer(HWVK.vma_allocator, r.buffer, r.alloc);
-}
-
-// Frees what the frame timeline has passed. force frees everything, only legal with the device idle.
-// An entry of an earlier timeline epoch is free: the frame loop is only rebuilt with the device idle.
-void collect(bool force)
-{
-	if (g_retired.empty())
-		return;
-	u64 completed = 0;
-	const bool have_timeline = VK_NULL_HANDLE != FrameLoopVK.timeline;
-	if (!force && have_timeline)
-		vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-	for (u32 i = 0; i < g_retired.size();)
-	{
-		retired_buffer& r = g_retired[i];
-		if (force || (have_timeline && (r.epoch != FrameLoopVK.timeline_epoch || r.value <= completed)))
-		{
-			free_retired(r);
-			r = g_retired.back();
-			g_retired.pop_back();
-		}
-		else
-			++i;
-	}
-}
-
-// Moves the slot's buffer to the retire list. The free waits for this frame's submit (the recording
-// frame may already name the buffer), the rule r5_bus_buffers uses.
+// Empties the slot, retiring its buffer: the recording frame may already name it.
 void retire(readback_slot& s)
 {
-	if (VK_NULL_HANDLE != s.buffer)
-	{
-		retired_buffer r;
-		r.buffer = s.buffer;
-		r.alloc = s.alloc;
-		r.epoch = FrameLoopVK.timeline_epoch;
-		r.value = FrameLoopVK.timeline_next + 1;
-		g_retired.push_back(r);
-	}
+	s.host.Retire();
 	s = readback_slot();
 }
 
@@ -191,43 +141,14 @@ u32 texel_bytes(VkFormat f)
 	}
 }
 
-// Takes the slot's buffer if it has none: host visible, cached and persistently mapped.
+// Creates the slot's buffer if it has none.
 bool ensure_buffer(readback_slot& s, const readback_ring& ring, VkDeviceSize bytes)
 {
-	if (VK_NULL_HANDLE != s.buffer)
+	if (VK_NULL_HANDLE != s.host.buffer)
 		return true;
-	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-	bci.size = bytes;
-	bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-	VmaAllocationCreateInfo aci{};
-	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
-	aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	VmaAllocationInfo ai{};
-	if (VK_SUCCESS != vmaCreateBuffer(HWVK.vma_allocator, &bci, &aci, &buffer, &alloc, &ai))
-		return false;
-	if (!ai.pMappedData)
-	{
-		vmaDestroyBuffer(HWVK.vma_allocator, buffer, alloc);
-		return false;
-	}
 	string128 name;
 	xr_sprintf(name, "bus readback %s", ring.lane->id.c_str());
-	HWVK.SetObjectName(VK_OBJECT_TYPE_BUFFER, u64(uintptr_t(buffer)), name);
-	s.buffer = buffer;
-	s.alloc = alloc;
-	s.mapped = static_cast<const u8*>(ai.pMappedData);
-	return true;
-}
-
-// The host read of the copy waits for it: the copy's transfer write against the host.
-void barrier_transfer_to_host(VkCommandBuffer cmd, VkBuffer buffer)
-{
-	vk_barrier::Record(cmd, vk_barrier::WholeBuffer(buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-	                                                VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
-	                                                VK_ACCESS_2_HOST_READ_BIT));
+	return s.host.Create(bytes, name);
 }
 
 // marks the slot recorded for this frame, level and request
@@ -302,10 +223,10 @@ void copy_target(ShaderBus::lane* l, CRT* rt)
 		return;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	switch (RenderTargetsVK.CopyColorToBuffer(cmd, view, slot->buffer, left, top, w, h))
+	switch (RenderTargetsVK.CopyColorToBuffer(cmd, view, slot->host.buffer, left, top, w, h))
 	{
 	case VK_RenderTargets::BufferCopy::Recorded:
-		barrier_transfer_to_host(cmd, slot->buffer);
+		slot->host.HostBarrier(cmd);
 		sent(*slot, r);
 		break;
 	case VK_RenderTargets::BufferCopy::Refused:
@@ -316,8 +237,8 @@ void copy_target(ShaderBus::lane* l, CRT* rt)
 	}
 }
 
-// Copies the lane's block of the frame's colour image, in COLOR_ATTACHMENT_OPTIMAL where
-// r5_screenshot_mirror_update_one also finds and leaves it at the end of the frame.
+// Copies the lane's block of the frame's colour image, taken from its resting state and handed back
+// (vkBarrier.h).
 void copy_backbuffer(ShaderBus::lane* l, VkImage image)
 {
 	const ShaderBus::lane_readback& r = *l->readback;
@@ -338,29 +259,17 @@ void copy_backbuffer(ShaderBus::lane* l, VkImage image)
 		return;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	const VkImageSubresourceRange color = vk_barrier::ColorRange(0, 1);
-	vk_barrier::Record(cmd, vk_barrier::Image(image, color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-	                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-	                                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-	                                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-	                                          VK_ACCESS_2_TRANSFER_READ_BIT));
+	vk_barrier::Record(cmd, vk_barrier::FrameColorToCopySrc(image));
 
 	VkBufferImageCopy region{};
 	region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 	region.imageOffset = {s32(left), s32(top), 0};
 	region.imageExtent = {w, h, 1};
-	vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot->buffer, 1, &region);
+	vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot->host.buffer, 1, &region);
 
-	// back where every later stage of End() (the grade, then the present barrier) expects it; the copy
-	// only read the image
-	vk_barrier::Record(cmd, vk_barrier::Image(image, color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-	                                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-	                                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
-	                                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-	                                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-	                                              VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT));
+	vk_barrier::Record(cmd, vk_barrier::FrameColorFromCopySrc(image));
 
-	barrier_transfer_to_host(cmd, slot->buffer);
+	slot->host.HostBarrier(cmd);
 	sent(*slot, r);
 }
 
@@ -385,9 +294,9 @@ void copy_rows(ShaderBus::lane* l)
 	if (!slot)
 		return;
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	if (!r5_bus_buffer_copy_rows(cmd, r.source_id, r.first, count, slot->buffer))
+	if (!r5_bus_buffer_copy_rows(cmd, r.source_id, r.first, count, slot->host.buffer))
 		return;
-	barrier_transfer_to_host(cmd, slot->buffer);
+	slot->host.HostBarrier(cmd);
 	sent(*slot, r);
 }
 
@@ -622,7 +531,7 @@ void r5_bus_readback_commit(BOOL submitted)
 
 void r5_bus_readback_poll()
 {
-	collect(false);
+	vk_readback_collect_retired(false);
 	if (g_rings.empty())
 		return;
 
@@ -662,8 +571,17 @@ void r5_bus_readback_poll()
 			if (!slot)
 				break;
 
-			if (slot->level_epoch != ShaderBus::level_epoch() || slot->generation != r.generation ||
-			    slot->timeline_epoch != FrameLoopVK.timeline_epoch)
+			// a copy of an earlier timeline is over: the frame loop is rebuilt with the device idle
+			if (slot->timeline_epoch != FrameLoopVK.timeline_epoch)
+			{
+				slot->busy = false;
+				continue;
+			}
+			// a copy in flight keeps its slot even when its result is no longer wanted: nothing orders
+			// a second copy into the same buffer after it
+			if (queried && slot->value > completed)
+				break;
+			if (slot->level_epoch != ShaderBus::level_epoch() || slot->generation != r.generation)
 			{
 				slot->busy = false;
 				continue;
@@ -676,16 +594,14 @@ void r5_bus_readback_poll()
 				land(ring.lane, ShaderBus::readback_lost, slot->frame);
 				continue;
 			}
-			if (slot->value > completed)
-				break;
 
-			vmaInvalidateAllocation(HWVK.vma_allocator, slot->alloc, 0, VK_WHOLE_SIZE);
+			slot->host.Invalidate();
 			xr_vector<Fvector4>& out = r.landed;
 			out.resize(ring.w * ring.h);
 			for (u32 y = 0; y < ring.h; ++y)
 			{
 				const u32 row_bytes = ring.kind == kind_rows ? 16 : texel_bytes(ring.format);
-				decode_row(ring.format, slot->mapped + size_t(y) * ring.w * row_bytes, ring.w, &out[y * ring.w]);
+				decode_row(ring.format, slot->host.mapped + size_t(y) * ring.w * row_bytes, ring.w, &out[y * ring.w]);
 			}
 			slot->busy = false;
 			if (r.reduce != ShaderBus::reduce_none)
@@ -709,12 +625,11 @@ void r5_bus_readback_release()
 		ring.lane->readback->landed_inflight = 0;
 	}
 	g_rings.clear();
-	collect(false);
+	vk_readback_collect_retired(false);
 }
 
 void r5_bus_readback_destroy()
 {
 	r5_bus_readback_release();
-	collect(true);
-	g_retired.clear();
+	vk_readback_collect_retired(true);
 }

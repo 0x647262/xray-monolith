@@ -5,7 +5,7 @@
 //   r5_device_render.cpp   CRenderDeviceRenderR5 (create/reset, Begin/End)
 //   r5_shader_options.cpp  r5_setup_shader_options, r5_build_shader_defines
 //   r5_screenshot.cpp      screenshot mirror, readback and writers
-//   r5_corpus_shader.cpp   standard binders and the direct corpus shader load
+//   r5_corpus_shader.cpp   standard binders, SPIR-V acquisition and the direct corpus shader load
 
 #include "stdafx.h"
 #include "r5_engine_interface.h"
@@ -54,8 +54,6 @@
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRender/FVF.h"
-// DEV: the one CResourceManager accessor the shared layer reaches through, so the standard-binder attach consults the same
-// per-renderer setup list CBlender_Compile::SetMapping walks.
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "r5_debug_render.h"
 
@@ -75,8 +73,6 @@
 #include "../xrRender/dxThunderboltDescRender.h"
 #include "../xrRender/dxRainRender.h"
 #include "../xrRender/xrRender_console.h"
-//	CDetailManager is a complete type here because the frame heartbeat reports its live batch size and visible slot count.
-#include "../xrRender/DetailManager.h"
 
 #include "../../xrEngine/xr_ioc_cmd.h"
 #include "imgui.h"

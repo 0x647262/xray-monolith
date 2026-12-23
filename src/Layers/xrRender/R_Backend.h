@@ -105,7 +105,7 @@ public:
 	{
 #	if defined(USE_VK)
 		//	One slot per register DXC can hand out within a class, matching
-		//	R5_VK_SHIFT_SPAN in vkConstantTable.h. fxc packed registers up from
+		//	R5_VK_SHIFT_SPAN in vkBindingLayout.h. fxc packed registers up from
 		//	zero, so the D3D9-era sizes below happened to cover every shader;
 		//	DXC numbers them freely and the skybox vertex shader alone lands its
 		//	tonemap at t25. A stage array narrower than the span makes the
@@ -372,8 +372,6 @@ public:
 					return w * 64 + b;
 		return ~0u;
 	}
-	//	Name of the pixel shader of the current draw, for diagnostics (may be null).
-	IC LPCSTR get_ps_name() const { return ps_name; }
 #endif
 	IC CTexture* get_ActiveTexture(u32 stage)
 	{
@@ -456,7 +454,6 @@ public:
 	//	read-only depth layout (VK_RenderScope::Set, vkDepthLayoutPlan.h), and a draw that writes depth there
 	//	reopens it writable. Every set_ZB resets the flag, so a restore through set_ZB is always the writable bind.
 	IC void set_ZB_Read(ID3DDepthStencilView* ZB);
-	IC bool get_ZB_Read() const { return m_zb_read; }
 #endif
 
 	IC void set_RT(ID3DRenderTargetView* RT, u32 ID = 0);
@@ -555,7 +552,9 @@ public:
 	IC void set_ColorWriteEnable(
 		u32 _mask = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE |
 			D3DCOLORWRITEENABLE_ALPHA);
+#if !defined(USE_VK)
 	IC void set_FillMode(u32 _mode);
+#endif
 	IC void set_CullMode(u32 _mode);
 	IC u32 get_CullMode() { return cull_mode; }
 #if defined(USE_VK)

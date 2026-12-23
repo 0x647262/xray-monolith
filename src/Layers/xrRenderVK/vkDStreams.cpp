@@ -110,14 +110,10 @@ void VK_DynBuffer::FoldPeak(u32 position)
 {
 	//	The index stream counts indices; every figure here is bytes. The stream already refuses a byte position past u32.
 	const u32 bytes = m_index ? position * 2u : position;
-	frame_peak = bytes;
 	if (bytes > window_peak)
 		window_peak = bytes;
 	if (bytes > frame_peak_max)
-	{
 		frame_peak_max = bytes;
-		frame_peak_max_frame = Device.dwFrame;
-	}
 }
 
 void VK_DynBuffer::NoteFrameHighWater(u32 position)

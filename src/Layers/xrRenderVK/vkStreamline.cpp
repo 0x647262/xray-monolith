@@ -2,8 +2,8 @@
 //	Every Streamline type stays in this file.
 //
 //	Streamline runs in its manual-hooking mode: the renderer keeps the native Vulkan loader and its own
-//	instance and device creation, and only the swapchain, present and wait-idle calls in WsiVK are routed
-//	through Streamline's proxies; surface creation and destruction stay native. The extensions and features
+//	instance and device creation, and only the swapchain, present and wait-idle calls in WsiVK (vkWsi.h) are
+//	routed through Streamline's proxies; surface creation and destruction stay native. The extensions and features
 //	Streamline asks for are collected from slGetFeatureRequirements and handed to the caller, as the programming
 //	guide asks for hosts that do not use the vkCreateInstance and vkCreateDevice proxies.
 //
@@ -13,6 +13,7 @@
 #include "vkStreamline.h"
 #include "vkFeatureBits.h"
 #include "vkUpscaler.h"
+#include "vkWsi.h"
 #include "vkLog.h"
 #include "vkDebugGate.h"
 
@@ -25,26 +26,6 @@
 
 #include "sl_helpers.h"
 #include "sl_helpers_vk.h"
-
-// ---------------------------------------------------------------------------
-// WsiVK
-// ---------------------------------------------------------------------------
-
-namespace
-{
-constexpr VK_WsiCalls kNativeWsi = {
-    vkCreateWin32SurfaceKHR,
-    vkDestroySurfaceKHR,
-    vkCreateSwapchainKHR,
-    vkDestroySwapchainKHR,
-    vkGetSwapchainImagesKHR,
-    vkAcquireNextImageKHR,
-    vkQueuePresentKHR,
-    vkDeviceWaitIdle,
-};
-} // namespace
-
-VK_WsiCalls WsiVK = kNativeWsi;
 
 // ---------------------------------------------------------------------------
 // State
@@ -213,37 +194,6 @@ void report_unavailable_once(FeatureState& feature, const char* reason)
 // Files
 // ---------------------------------------------------------------------------
 
-} // namespace
-
-//	Declared in vkStreamline.h; the FSR adapter shares it. Wide characters throughout: an install path with
-//	non-ASCII characters has no faithful ANSI form.
-std::wstring vk_exe_directory()
-{
-	std::wstring path(MAX_PATH, L'\0');
-	for (;;)
-	{
-		const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
-		if (0 == n)
-			return std::wstring();
-		if (n < path.size())
-		{
-			path.resize(n);
-			break;
-		}
-		//	Truncated: the call fills the buffer and reports its size. Long paths run to 32767 characters.
-		if (path.size() >= 32768)
-			return std::wstring();
-		path.resize(path.size() * 2);
-	}
-	const size_t slash = path.find_last_of(L"\\/");
-	if (slash == std::wstring::npos)
-		return std::wstring();
-	path.resize(slash + 1);
-	return path;
-}
-
-namespace
-{
 //	Full path of a file beside the exe when it exists and is not a directory; empty otherwise.
 std::wstring existing_file_beside_exe(const wchar_t* name)
 {
@@ -918,7 +868,7 @@ void vk_sl_shutdown()
 	g_ping_message.store(0, std::memory_order_relaxed);
 	g_failures_logged.store(0, std::memory_order_relaxed);
 
-	WsiVK = kNativeWsi;
+	vk_wsi_restore_native();
 	if (g.started)
 	{
 		const sl::Result result = g.api.shutdown();

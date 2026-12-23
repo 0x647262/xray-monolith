@@ -42,7 +42,8 @@ static constexpr uint32_t R5_VK_SHIFT_B_STRIDE = 16;
 static constexpr uint32_t R5_VK_RESOURCE_TEXTURE_BASE = 512;
 static constexpr uint32_t R5_VK_RESOURCE_SAMPLER_BASE = R5_VK_RESOURCE_TEXTURE_BASE + R5_VK_RESOURCE_CLASS_STRIDE;
 static constexpr uint32_t R5_VK_RESOURCE_UAV_BASE = R5_VK_RESOURCE_SAMPLER_BASE + R5_VK_RESOURCE_CLASS_STRIDE;
-// Common 128-slot per-stage local-resource limit.
+// Width of one t/s/u stage window, the name comments elsewhere give it: every reflected local slot is below it, so
+// CBackend's per-stage texture arrays (R_Backend.h) must be at least this wide.
 static constexpr uint32_t R5_VK_SHIFT_SPAN = R5_VK_RESOURCE_SLOT_COUNT;
 
 constexpr uint32_t r5_vk_resource_class_base(R5_VK_ResourceClass resourceClass)

@@ -4,6 +4,7 @@
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkTexture.h"
 #include "vkBarrier.h"
+#include "vkFormatTraits.h"
 #include "vkHash.h"
 #include "vkRenderTarget.h"
 #include "vkLog.h"
@@ -30,54 +31,14 @@ VK_TextureRegistry TexturesVK;
 // stays externally synchronized (on hardware without a dedicated transfer family it is the graphics
 // queue, shared with the buffer uploads and the frame loop).
 //
-// Every one-shot upload here (Upload, UploadPayload, ClearToShaderRead, CreateStorageFallback)
-// takes its staging from HWVK's persistent ring (StagingAcquire, before the upload span because it may
-// wait on the GPU) and submits through a VK_UploadBatchScope (AllocateUploadCmd ... SubmitUploadCmdAsync,
-// vkHW.h). Nothing host-waits, so no lock is held across a GPU wait: the images are consumed by later
-// graphics-queue submissions (the batch is flushed at every frame boundary before any draw that could
-// read the image), which the upload's final barrier (destination scope HWVK.UploadConsumerStages())
+// Every one-shot upload here (Upload, UploadPayload, ClearToShaderRead, CreateStorageFallback) submits
+// through a VK_UploadBatchScope (AllocateUploadCmd ... SubmitUploadCmdAsync, vkHW.h); the two that carry
+// data take their staging from HWVK's persistent ring (StagingAcquire, before the upload span because it
+// may wait on the GPU). Nothing host-waits, so no lock is held across a GPU wait: the images are consumed
+// by later graphics-queue submissions (the batch is flushed at every frame boundary before any draw that
+// could read the image), which the upload's final barrier (destination scope HWVK.UploadConsumerStages())
 // orders after the copy, and the staging bytes / batch command buffer recycle once the upload timeline
 // passes the batch's value. DemoteMips follows the same span and likewise never waits.
-
-static u32 r5_texel_size(VkFormat f)
-{
-	switch (f)
-	{
-	case VK_FORMAT_R8G8B8A8_UNORM:
-	case VK_FORMAT_R8G8B8A8_SRGB:
-	//	The sun jitter texture (r5_sun_jitter_ensure) uploads R8G8B8A8_SNORM: 4 bytes/texel, like the
-	//	UNORM/SRGB pairs.
-	case VK_FORMAT_R8G8B8A8_SNORM:
-	case VK_FORMAT_B8G8R8A8_UNORM:
-	case VK_FORMAT_B8G8R8A8_SRGB:
-		return 4;
-	case VK_FORMAT_R8_UNORM:
-		return 1;
-	case VK_FORMAT_R8G8_UNORM:
-	case VK_FORMAT_R8G8_SNORM:
-	case VK_FORMAT_R5G6B5_UNORM_PACK16:
-	case VK_FORMAT_B5G6R5_UNORM_PACK16:
-	case VK_FORMAT_B5G5R5A1_UNORM_PACK16:
-	case VK_FORMAT_R16_UNORM:
-	case VK_FORMAT_R16_SFLOAT:
-		return 2;
-	case VK_FORMAT_R16G16_UNORM:
-	case VK_FORMAT_R16G16_SFLOAT:
-	case VK_FORMAT_R32_SFLOAT:
-	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-	case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
-		return 4;
-	case VK_FORMAT_R16G16B16A16_UNORM:
-	case VK_FORMAT_R16G16B16A16_SNORM:
-	case VK_FORMAT_R16G16B16A16_SFLOAT:
-	case VK_FORMAT_R32G32_SFLOAT:
-		return 8;
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-		return 16;
-	default:
-		return 0;
-	}
-}
 
 // 0 for non-block formats.
 static u32 r5_block_size(VkFormat f)
@@ -127,7 +88,7 @@ static size_t r5_mip_bytes(VkFormat f, u32 w, u32 h)
 		if (!mul(blocks_w, blocks_h, bytes) || !mul(bytes, block, bytes))
 			return SIZE_MAX;
 	}
-	else if (!mul(width, height, bytes) || !mul(bytes, r5_texel_size(f), bytes))
+	else if (!mul(width, height, bytes) || !mul(bytes, vk_format_texel_bytes(f), bytes))
 		return SIZE_MAX;
 	return size_t(bytes);
 }
@@ -338,7 +299,7 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		//	`host_res` is expected on desktop drivers (an OPTIMAL-tiling image usually reports only
 		//	DEVICE_LOCAL types in memoryTypeBits, so there is no host type) but is logged too. The image is
 		//	lost: the caller leaves CTexture::pSurface null (vkSH_Texture.cpp's Load tail) and the
-		//	descriptor path resolves null through FallbackViewFor (transparent black, not a 1x1 stand-in).
+		//	descriptor path resolves null through FallbackViewFor, the 1x1 transparent-black stand-in.
 		//	Interlocked, not a plain static bool: r5_create_image runs on several textures_load_tasks
 		//	workers at once, and this line must be exactly-once (a bare flag could double-log or interleave
 		//	the probe below). Same idiom as the one-shots in vkPipeline.cpp (s_reported_*).
@@ -389,7 +350,6 @@ BOOL VK_TextureRegistry::Init()
 	{
 		xrCriticalSectionGuard guard(m_guard);
 		m_fallback_view = m_records[m_fallback_image].view;
-		m_fallback_alloc = m_records[m_fallback_image].alloc;
 		m_fallback_array_view = SlotView2D(m_records[m_fallback_image], VK_IMAGE_VIEW_TYPE_2D_ARRAY);
 		if (!m_fallback_array_view)
 			return FALSE;
@@ -411,7 +371,6 @@ BOOL VK_TextureRegistry::Init()
 			return FALSE;
 		xrCriticalSectionGuard guard(m_guard);
 		m_fallback_cube_view = m_records[m_fallback_cube].view;
-		m_fallback_cube_alloc = m_records[m_fallback_cube].alloc;
 	}
 
 	// And as a volume, for Texture3D declarations left unbound (the rain splash volume when its asset is
@@ -428,7 +387,6 @@ BOOL VK_TextureRegistry::Init()
 			return FALSE;
 		xrCriticalSectionGuard guard(m_guard);
 		m_fallback_3d_view = m_records[m_fallback_3d].view;
-		m_fallback_3d_alloc = m_records[m_fallback_3d].alloc;
 	}
 
 	// STORAGE_IMAGE-only stand-ins for an unbound compute UAV slot (see FallbackViewForStorage).
@@ -613,7 +571,7 @@ static VK_TextureRegistry::ETexturePriority r5_create2d_tier(LPCSTR name)
 VkImage VK_TextureRegistry::Create2D(LPCSTR debug_name, u32 width, u32 height, VkFormat format,
                                      u32 mip_count, const void* const* mips_data)
 {
-	const u32 texel = r5_texel_size(format);
+	const u32 texel = vk_format_texel_bytes(format);
 	if (0 == texel || 0 == width || 0 == height || 0 == mip_count)
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK textures: bad create for '%s' (%ux%u fmt %u)", debug_name, width, height, format);
@@ -671,7 +629,7 @@ VkImage VK_TextureRegistry::Create2D(LPCSTR debug_name, u32 width, u32 height, V
 
 BOOL VK_TextureRegistry::Upload(Record& rec, const void* const* mips_data)
 {
-	const u32 texel = r5_texel_size(rec.format);
+	const u32 texel = vk_format_texel_bytes(rec.format);
 
 	// Total size and per-mip offsets, tightly packed.
 	VkDeviceSize total = 0;
@@ -765,7 +723,7 @@ VkImage VK_TextureRegistry::Create(LPCSTR debug_name, const Desc& desc, const vo
                                    ETexturePriority priority_tier)
 {
 	if (0 == desc.width || 0 == desc.height || 0 == desc.mips || 0 == desc.layers ||
-		(0 == r5_texel_size(desc.format) && 0 == r5_block_size(desc.format)))
+		(0 == vk_format_texel_bytes(desc.format) && 0 == r5_block_size(desc.format)))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK textures: bad create for '%s' (%ux%u x%u fmt %u)",
@@ -1747,7 +1705,7 @@ static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u
 
 	auto source_mip_bytes = [&](u32 width, u32 height, u32 depth, size_t& bytes) -> bool
 	{
-		const size_t source_texel_bytes = expansion == EExpand::None ? r5_texel_size(desc.format) :
+		const size_t source_texel_bytes = expansion == EExpand::None ? vk_format_texel_bytes(desc.format) :
 			expansion == EExpand::RGB24 ? 3 : 2;
 		if (source_texel_bytes)
 		{
@@ -1998,8 +1956,6 @@ static VkImage r5_create_prepared(VK_TextureRegistry& registry, LPCSTR debug_nam
 		out_mem_usage = u32(image_bytes);
 	if (VK_TextureRegistry::EAdmission::Bypass != admission)
 		r5_flush_admission_telemetry();
-	if (out_effective_skip)
-		*out_effective_skip = skipped_mips + pressure_skip + admission_extra;
 	return image;
 }
 
@@ -2220,15 +2176,6 @@ void VK_TextureRegistry::Stats(u32& live, u32& retired, u64& bytes)
 		bytes += RecordBytes(kv.second);
 }
 
-u64 VK_TextureRegistry::RetiredBytes()
-{
-	xrCriticalSectionGuard guard(m_guard);
-	u64 bytes = 0;
-	for (const Retired& retired : m_retired)
-		bytes += RecordBytes(retired.rec);
-	return bytes;
-}
-
 u64 VK_TextureRegistry::MarkCandidate(VkImage image)
 {
 	xrCriticalSectionGuard guard(m_guard);
@@ -2247,25 +2194,8 @@ void VK_TextureRegistry::ClearCandidate(VkImage image)
 		it->second.is_residency_candidate = FALSE;
 }
 
-void VK_TextureRegistry::CandidateStats(u32& images, u64& bytes)
-{
-	xrCriticalSectionGuard guard(m_guard);
-	images = 0;
-	bytes = 0;
-	for (const auto& kv : m_records)
-	{
-		const Record& rec = kv.second;
-		if (rec.is_residency_candidate)
-		{
-			++images;
-			bytes += RecordBytes(rec);
-		}
-	}
-}
-
 // Attribution snapshot for the reset-memory record (candidate-is-a-subset-of-live contract in
-// vkTexture.h). One m_guard scope folds Stats()/RetiredBytes()/CandidateStats() into a single lock and
-// m_records walk, with the same RecordBytes() estimate.
+// vkTexture.h).
 VK_TextureRegistry::MemorySnapshot VK_TextureRegistry::SnapshotMemory()
 {
 	MemorySnapshot snap;
@@ -2664,14 +2594,6 @@ u64 VK_TextureRegistry::ImageBytes(VkImage image)
 // Residency controller support (contract in vkTexture.h). The per-mip formula of RecordBytes, summed
 // only over the surviving range [additional_skip, mips): the shape DemoteMips(image, additional_skip,
 // ...) would carve out, not the full [0, mips) range of ImageBytes/RecordBytes.
-u64 VK_TextureRegistry::EstimateDemotedBytes(VkImage image, u32 additional_skip)
-{
-	SScanSnapshot snap;
-	snap.image = image;
-	SnapshotForScan(&snap, 1);
-	return EstimateDemotedBytesOf(snap, additional_skip);
-}
-
 u64 VK_TextureRegistry::EstimateDemotedBytesOf(const SScanSnapshot& rec, u32 additional_skip)
 {
 	if (!rec.found)
@@ -2723,19 +2645,11 @@ void VK_TextureRegistry::SnapshotForScan(SScanSnapshot* entries, u32 count)
 	}
 }
 
-// Residency census support (contract in vkTexture.h). The per-mip formula of EstimateDemotedBytes, but
+// Residency census support (contract in vkTexture.h). The per-mip formula of EstimateDemotedBytesOf, but
 // first reconstructs level-0 dimensions from the record's current top mip (`current_skip`) before
 // walking to `from_skip`, so it can estimate growth (from_skip < current_skip) as well as further
 // demotion, for the census's "what would the corpus cost at its wanted skip" question
 // (r5_vk_residency_auto_scan, vkResidency.cpp).
-u64 VK_TextureRegistry::EstimateBytesAtSkip(VkImage image, u32 current_skip, u32 from_skip, u32 original_mips)
-{
-	SScanSnapshot snap;
-	snap.image = image;
-	SnapshotForScan(&snap, 1);
-	return EstimateBytesAtSkipOf(snap, current_skip, from_skip, original_mips);
-}
-
 u64 VK_TextureRegistry::EstimateBytesAtSkipOf(const SScanSnapshot& rec, u32 current_skip, u32 from_skip, u32 original_mips)
 {
 	if (!rec.found)
@@ -2787,7 +2701,7 @@ VkImage VK_TextureRegistry::DemoteMips(VkImage old_image, u32 drop_mips, LPCSTR 
 	}
 
 	if (old_rec.layers != 1 || old_rec.depth != 1 || old_rec.mips <= drop_mips ||
-	    (0 == r5_texel_size(old_rec.format) && 0 == r5_block_size(old_rec.format)))
+	    (0 == vk_format_texel_bytes(old_rec.format) && 0 == r5_block_size(old_rec.format)))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK residency: '%s' cannot demote (layers %u depth %u mips %u drop %u)",
@@ -2993,22 +2907,11 @@ void VK_TextureRegistry::Release(VkImage image)
 	if (--it->second.refs > 0)
 		return;
 
-	// A queued frame may still sample this image, so it retires against the timeline instead of dying
-	// here. The value is timeline_next + 1, not timeline_next: timeline_next advances to a frame's own
-	// submit value only after that submit, at the tail of VK_FrameLoop::EndFrame (vkFrameLoop.cpp), so
-	// until then it holds the last frame's already-submitted value. A Release() mid-frame (the ImGui
-	// atlas rebuild in EnsureFontResources runs before ImGui::NewFrame, inside the still-recording
-	// frame) keyed to timeline_next would let CollectGarbage() free the image when that older
-	// submission completes, possibly before the open frame's command buffer, which already holds draws
-	// against the old atlas, is even submitted. Keying to this frame's own submit value defers the free
-	// until that submit completes, as the render-target retirement in VK_RenderTargets::Destroy
-	// (vkRenderTarget.cpp) does.
+	// A queued frame, or the one being recorded (the ImGui atlas rebuild releases the old atlas
+	// mid-frame), may still sample this image, so it retires against the timeline (vkRetire.h).
 	Retired r;
 	r.rec = it->second;
-	r.timeline_value = FrameLoopVK.timeline_next + 1;
-	// The image's own upload (asynchronous, no host wait) was submitted at or before this value; the
-	// free must also wait for the upload timeline to reach it, not only the frame timeline.
-	r.upload_value = HWVK.upload_timeline_next.load();
+	r.stamp = VK_RetireStamp::FrameAndUpload();
 	m_retired.push_back(r);
 	m_records.erase(it);
 
@@ -3032,24 +2935,7 @@ void VK_TextureRegistry::CollectGarbage(BOOL force)
 	if (m_retired.empty())
 		return;
 
-	u64 completed = 0, upload_completed = 0;
-	if (!force)
-	{
-		vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-		vkGetSemaphoreCounterValue(HWVK.device, HWVK.upload_timeline, &upload_completed);
-	}
-
-	for (u32 i = 0; i < m_retired.size();)
-	{
-		if (force || (m_retired[i].timeline_value <= completed && m_retired[i].upload_value <= upload_completed))
-		{
-			FreeRecord(m_retired[i].rec);
-			m_retired[i] = m_retired.back();
-			m_retired.pop_back();
-		}
-		else
-			++i;
-	}
+	vk_reap_retired(m_retired, VK_RetireGate(force != FALSE), [this](Retired& r) { FreeRecord(r.rec); });
 }
 
 void VK_TextureRegistry::FreeRecord(Record& rec)
@@ -3093,14 +2979,11 @@ void VK_TextureRegistry::Destroy()
 	m_video_dirty.clear();
 	//	The 2D, cube and 3D stand-ins were records, freed above; only the handles remain.
 	m_fallback_image = VK_NULL_HANDLE;
-	m_fallback_alloc = VK_NULL_HANDLE;
 	m_fallback_view = VK_NULL_HANDLE;
 	m_fallback_array_view = VK_NULL_HANDLE;
 	m_fallback_cube = VK_NULL_HANDLE;
-	m_fallback_cube_alloc = VK_NULL_HANDLE;
 	m_fallback_cube_view = VK_NULL_HANDLE;
 	m_fallback_3d = VK_NULL_HANDLE;
-	m_fallback_3d_alloc = VK_NULL_HANDLE;
 	m_fallback_3d_view = VK_NULL_HANDLE;
 	if (m_fallback_sampler)
 		vkDestroySampler(HWVK.device, m_fallback_sampler, nullptr);

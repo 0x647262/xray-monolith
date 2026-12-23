@@ -5,11 +5,13 @@
 //	ORDER-DEPENDENT SIDE EFFECTS (renderable_Render decides what an object contributes from the phase it is called
 //	in; CActor's shadow arm un-hides head bones that the first-person body draw then re-hides). Moving a call can
 //	change the picture in a way no draw-state census sees.
-//	2. Every `continue` in render_scene_static owns a counter, and the throttled report checks that the dispositions
-//	sum to the visual count. An uncounted exit is geometry dropped without a name.
-//	The walks draw immediately rather than building a graph, so work a later scope must own (distortion, emissive,
-//	forward-blended, wallmarks, LOD impostors) is stashed in a member list and drained by the pass holding the right
-//	render scope. Under PHASE_SMAP those stashes are suppressed (see add_Dynamic).
+//	2. Every `continue` in render_static_admit owns a counter (bar the static 3DSS arm, which no real content reaches),
+//	and the throttled report checks that the dispositions sum to the visual count. An uncounted exit is geometry dropped
+//	without a name.
+//	There is no dsgraph: the static walk collects and state-sorts its draws, the dynamic walk draws immediately, and work
+//	a later scope must own (distortion, emissive, forward-blended, wallmarks, LOD impostors) is stashed in a member list
+//	and drained by the pass holding the right render scope. Under PHASE_SMAP those stashes are suppressed (see
+//	add_Dynamic).
 
 #include "stdafx.h"
 #include "r5.h"
@@ -294,17 +296,33 @@ void CRender::render_scene_lods()
 static void r5_report_scope_mismatch(const SPS* ps, u32 scope_attachments, bool forward_class = false);
 static u32 r5_staged_color_count();
 
+//	One stashed element draw, bound at pass 0. World before element: binders such as m_texgen read the CURRENT
+//	transform once, when set_Element applies the constant table, so an element set before its own world projects its
+//	projective lookups through the previous draw's world. (The world, view and projection constants themselves are
+//	uploaded again whenever the transform changes.) apply_object comes right before apply_lmaterial. The caller holds
+//	the entry's field of view and any HUD bracket around the call.
+static void r5_draw_stashed(dxRender_Visual* v, ShaderElement* e, const Fmatrix& xform, IRenderable* robj, float ssa,
+                            u32 demand_flags, EVkDemandPath path)
+{
+	RCache.set_xform_world(xform);
+	RCache.set_Element(e);
+	RImplementation.apply_object(robj);
+	RImplementation.apply_lmaterial();
+	r5_vk_demand_touch_element0(e, ssa, r5_vk_demand_flags_for(v, e) | demand_flags, path);
+	v->Render(calcLOD(ssa, v->vis.sphere.R));
+}
+
 void CRender::render_scene_distort()
 {
 	//	Nothing distortive in view: no draws below, but rt_Distort must still hold the neutral rather than
 	//	the last frame that drew something. c_final_ctl.y's scale also goes to zero (m_distort_active), so
-	//	the composite is safe either way; the neutral is for mode 12's unscaled raw-rt_Distort debug decode,
-	//	which has no scale gate.
+	//	the composite is safe either way; the neutral is for r__vkdebug_gbuffer 8, which shows rt_Distort's offset
+	//	from the neutral, amplified and with no m_distort_active gate.
 	m_distort_active = !m_distort.empty();
 	if (!m_distort_active)
 	{
 		//	The 127/127/0/127 neutral lands once, on the first empty frame after a write (or after the target
-		//	was created: -nodistort holds m_distort empty for the WHOLE session, and mode 12 would otherwise
+		//	was created: -nodistort holds m_distort empty for the WHOLE session, and mode 8 would otherwise
 		//	decode undefined memory). Every later empty frame finds it already neutral and skips the scope
 		//	open. phase_distort_begin() forces its scope open (RCache.set_RT_apply()) and takes no depth:
 		//	nothing draws here.
@@ -319,8 +337,7 @@ void CRender::render_scene_distort()
 	//	R4's three-phase drain (r_dsgraph_render_distort): static, then non-HUD dynamic, then HUD (one CHudInitializer swap
 	//	for the third). Static and dynamic sort DESCENDING by distSQ (their Distort field's Reverse=true flips
 	//	DSGraphItem::operator<, so ascending by it is descending by distSQ); mapHUDSorted's Reverse is FALSE, so HUD sorts
-	//	ASCENDING: nearest drawn LAST. The distortion write overwrites rather than blends, so drawing nearest last makes
-	//	the near element win an overlap; sorting HUD descending would make the FAR one win.
+	//	ASCENDING: nearest drawn first. In a HUD overlap the FARTHEST element is therefore blended on top, as on R4.
 	static xr_vector<const DistortEntry*> s_distort_phase;
 	const auto by_distSQ_desc = [](const DistortEntry* a, const DistortEntry* b)
 	{ return a->distSQ > b->distSQ; };
@@ -351,24 +368,14 @@ void CRender::render_scene_distort()
 			rmNear();
 		for (const DistortEntry* d : s_distort_phase)
 		{
-			//	World before element: the table binders (m_texgen and the xform family) capture the CURRENT
-			//	transform when set_Element applies the constant table, so an element set before its own world
-			//	projects its projective lookups through the previous draw's world. R4 survives the reverse
-			//	order only because its buckets pin Fidentity first. Do not re-swap these two lines.
 			//	The entry's own field of view (R4's render_graph_sorted draws each item under
 			//	CCustomFOVInitializer(item.fov)) is set before the element so its table captures the custom
 			//	projection. No depth change, as in R4's sorted drain.
 			CCustomFOVInitializer fov_projection(d->fov);
-			RCache.set_xform_world(d->xform);
-			RCache.set_Element(d->e);
-			apply_object(d->robj);
-			apply_lmaterial();
 			//	DistortEntry carries distSQ (every push site sets it from the same ssa-discard distance the
-			//	collecting walk already computed), converted to ssa here like every other call site.
+			//	collecting walk already computed), converted to ssa here.
 			const float ssa = d->v->vis.sphere.R * d->v->vis.sphere.R / (d->distSQ + EPS);
-			r5_vk_demand_touch_element0(d->e, ssa,
-			    r5_vk_demand_flags_for(d->v, d->e) | (hud_phase ? vkDemandHUD : 0), EVkDemandPath::Distort);
-			d->v->Render(calcLOD(ssa, d->v->vis.sphere.R));
+			r5_draw_stashed(d->v, d->e, d->xform, d->robj, ssa, hud_phase ? vkDemandHUD : 0, EVkDemandPath::Distort);
 		}
 		if (hud_phase)
 			rmNormal();
@@ -384,7 +391,6 @@ void CRender::render_scene_distort()
 			    (u32)m_distort.size(), m_forward_count);
 		}
 	}
-	m_distort_count = (u32)m_distort.size();
 	m_distort.clear();
 }
 
@@ -466,9 +472,10 @@ void CRender::render_scene_water(bool ice)
 //	R4 also calls set_Stencil(ALWAYS/REPLACE, ref 0x01) at this site, but the REPLACE never executes: set_Stencil only
 //	mutates dx10StateManager's pending depth-stencil DESC, and SetDepthStencilState clears m_bDSSChanged before its
 //	pointer compare, so the first emissive element's set_Element drops it; only the stencil REFERENCE survives. R5
-//	omits the write. The one post-emissive stencil consumer, the scene-combine element phase_composite draws, tests
-//	LESSEQUAL with the REFERENCE as left operand (0x01 <= stencil), which admits every G-buffer pixel (bit 0 set) and
-//	rejects the sky at 0, so an un-retired marker of 7 or 9 passes exactly as a retired 1 would.
+//	omits the write. The local lights that follow set their own stencil state, and the scene-combine element
+//	phase_composite draws tests LESSEQUAL with the REFERENCE as left operand (0x01 <= stencil), which admits every
+//	G-buffer pixel (bit 0 set) and rejects the sky at 0, so an un-retired marker of 7 or 9 passes exactly as a retired 1
+//	would.
 //	The accumulator scope keeps the scene depth-stencil for the whole phase; this pass re-attaches rt_Depth for its
 //	own depth test so an occluded lamp does not glow through a wall. HUD entries re-apply the HUD projection as in
 //	render_scene_distort.
@@ -523,15 +530,8 @@ void CRender::render_scene_emissive()
 					continue;
 				//	Own field of view, as R4's sorted-graph drain (see render_scene_distort).
 				CCustomFOVInitializer fov_projection(em.fov);
-				RCache.set_xform_world(em.xform);
-				RCache.set_Element(em.e);
-				apply_object(em.robj);
-				apply_lmaterial();
-				//	Bloom-emissive stash drain. em.ssa is the admission ssa the collecting walk already
-				//	computed (see EmissiveEntry).
-				r5_vk_demand_touch_element0(em.e, em.ssa,
-				    r5_vk_demand_flags_for(em.v, em.e) | vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
-				em.v->Render(calcLOD(em.ssa, em.v->vis.sphere.R));
+				r5_draw_stashed(em.v, em.e, em.xform, em.robj, em.ssa,
+				                vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
 			}
 			if (hud_pass)
 				rmNormal();
@@ -592,18 +592,10 @@ void CRender::render_scene_emissive()
 			//	room for. Same lazy-argument gate as the sibling site.
 			if (RenderDebug::Enabled() && em.e->passes[0] != nullptr)
 				r5_report_scope_mismatch(em.e->passes[0]->ps._get(), r5_staged_color_count());
-			//	World before element (see render_scene_distort for why that order is load-bearing). Do not
-			//	re-swap these two lines. Own field of view, as R4's sorted-graph drain.
+			//	Own field of view, as R4's sorted-graph drain.
 			CCustomFOVInitializer fov_projection(em.fov);
-			RCache.set_xform_world(em.xform);
-			RCache.set_Element(em.e);
-			apply_object(em.robj);
-			apply_lmaterial();
-			//	Accumulator emissive stash drain. em.ssa is the admission ssa the collecting walk already
-			//	computed.
-			r5_vk_demand_touch_element0(em.e, em.ssa,
-			    r5_vk_demand_flags_for(em.v, em.e) | vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
-			em.v->Render(calcLOD(em.ssa, em.v->vis.sphere.R));
+			r5_draw_stashed(em.v, em.e, em.xform, em.robj, em.ssa,
+			                vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
 			++m_emissive_drawn;
 		}
 		if (hud_pass)
@@ -647,8 +639,8 @@ static void r5_render_hud_ui3d()
 }
 
 //	Forward-blended geometry held back from the G-buffer. These write alpha-blended colour into the LDR
-//	image AFTER the composite has tonemapped it (the swapchain on R5, rt_Generic_0 on R4), so they never
-//	pass through the tonemap curve, exposure or fog. The caller binds that image at slot 0 with rt_Depth
+//	image AFTER the composite has tonemapped it (R4's rt_Generic_0; rt_scene here, the swapchain without bloom), so
+//	they never pass through the tonemap curve, exposure or fog. The caller binds that image at slot 0 with rt_Depth
 //	attached (phase_forward_begin). Depth test on (the scene already wrote depth), write off (blended
 //	surfaces do not occlude). Each element carries its own blend state from its blender. HUD entries
 //	re-apply the HUD projection, the same convention render_scene_distort uses.
@@ -750,19 +742,12 @@ void CRender::render_scene_forward()
 		//	and firing between_queue1_and_sorted() once between the halves reproduces R4's relative order. That span runs only
 		//	on the world pass (hud_pass==0): fade_render never touches HUD geometry, and r_dsgraph_render_sorted_hud is a
 		//	separate, later R4 call.
-		auto draw_entry = [&](const ForwardEntry& f)
+		auto draw_entry = [](const ForwardEntry& f)
 		{
-			//	World before element (see render_scene_distort). Do not re-swap these two lines.
 			//	Own field of view: R4's queue-1 packet draw takes the near depth range with it, its
 			//	strict-sorted drain does not, and a HUD entry already sits inside the HUD pass's near range.
 			CCustomFOVInitializer fov_projection(f.fov, !f.hud && !f.e->flags.bStrictB2F);
-			RCache.set_xform_world(f.xform);
-			RCache.set_Element(f.e);
-			apply_object(f.robj);
-			apply_lmaterial();
-			//	Forward stash drain. f.ssa is the admission ssa the collecting walk already computed.
-			r5_vk_demand_touch_element0(f.e, f.ssa, r5_vk_demand_flags_for(f.v, f.e) | (f.hud ? vkDemandHUD : 0), EVkDemandPath::Forward);
-			f.v->Render(calcLOD(f.ssa, f.v->vis.sphere.R));
+			r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, f.hud ? vkDemandHUD : 0, EVkDemandPath::Forward);
 		};
 		for (auto it = m_forward.begin(); it != strict_begin; ++it)
 		{
@@ -807,14 +792,8 @@ void CRender::render_scene_forward()
 					continue;
 				//	Own field of view; the cam bracket already holds the near range.
 				CCustomFOVInitializer fov_projection(f.fov);
-				RCache.set_xform_world(f.xform);
-				RCache.set_Element(f.e);
-				apply_object(f.robj);
-				apply_lmaterial();
-				//	Cam-attached forward bucket. f.ssa is the admission ssa the collecting walk already computed.
 				//	Flagged HUD: CHudInitializer(2) is the CAM projection, HUD-adjacent.
-				r5_vk_demand_touch_element0(f.e, f.ssa, r5_vk_demand_flags_for(f.v, f.e) | vkDemandHUD, EVkDemandPath::Forward);
-				f.v->Render(calcLOD(f.ssa, f.v->vis.sphere.R));
+				r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, vkDemandHUD, EVkDemandPath::Forward);
 			}
 			rmNormal();
 		}
@@ -876,11 +855,9 @@ void CRender::render_scene_forward()
 				CTexture* t = (*P.T)[i].second._get();
 				if (!t)
 					continue;
-				//	IScopeLense is the field to read. On DX11 it is dispatched first in r__dsgraph_build and every non-zero case returns
-				//	immediately (type 1 pins the element to mapHUD keyed on EPS, so a lens is forced to the front; 2 and 3 get their own
-				//	passes). R5 implements none of that DX11-only block, so a lens falls through to the ordinary blended path and the
-				//	distance sort orders it against the glass in front of it. Non-zero here means the sort is the defect, not the depth
-				//	range.
+				//	IScopeLense is the field to read. add_Dynamic routes a HUD lens into the scope queues while scope_3D_fake_enabled
+				//	is on, and drops types 2 and 3 while it is off, so a non-zero value here is a type-1 lens drawn as ordinary HUD
+				//	geometry, distance-sorted against the glass in front of it: look at the sort, not the depth range.
 				RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK hud tex: '%s' slot %u  %ux%u | scope lens %u%s",
 				    t->cName.c_str(), (*P.T)[i].first, t->get_Width(), t->get_Height(),
 				    u32(f.e->flags.iScopeLense),
@@ -942,12 +919,7 @@ static void r5_render_cam_deferred()
 			r5_report_scope_mismatch(f.e->passes[0]->ps._get(), r5_staged_color_count());
 		//	Own field of view; the cam bracket already holds the near range.
 		CCustomFOVInitializer fov_projection(f.fov);
-		RCache.set_xform_world(f.xform);
-		RCache.set_Element(f.e);
-		RImplementation.apply_object(f.robj);
-		RImplementation.apply_lmaterial();
-		r5_vk_demand_touch_element0(f.e, f.ssa, r5_vk_demand_flags_for(f.v, f.e) | vkDemandHUD, EVkDemandPath::Dynamic);
-		f.v->Render(calcLOD(f.ssa, f.v->vis.sphere.R));
+		r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, vkDemandHUD, EVkDemandPath::Dynamic);
 	}
 	//	Shader bus object mask: the same draws into the mask target under this projection, first pass only
 	//	like the colour draw above (R4's r_dsgraph_render_hud_mask over mapCamAttached).
@@ -983,19 +955,12 @@ void CRender::render_scope_hud()
 	//	r__dsgraph_build.cpp's CalcSSA at routing time, see ScopeLenseEntry) as
 	//	`V->Render(calcLOD(item.ssa, V->vis.sphere.R))`. A forced Render(1.f) would discard that per-item
 	//	SSA, always draw full detail and break the GLOD transition.
-	auto draw_scope = [this](const ScopeLenseEntry& s)
+	auto draw_scope = [](const ScopeLenseEntry& s)
 	{
 		//	Own field of view, as R4's sorted-graph drain draws mapHUD/mapScopeHUD items; the caller's
 		//	bracket holds the near range.
 		CCustomFOVInitializer fov_projection(s.fov);
-		RCache.set_xform_world(s.xform);
-		RCache.set_Element(s.e);
-		apply_object(s.robj);
-		apply_lmaterial();
-		//	3DSS lens/zwrite drain (single pass, s.e->passes[0], matching set_Element(s.e)'s implicit pass
-		//	0). s.ssa is the same value calcLOD below consumes.
-		r5_vk_demand_touch_element0(s.e, s.ssa, r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::ScopeHud);
-		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+		r5_draw_stashed(s.v, s.e, s.xform, s.robj, s.ssa, vkDemandHUD, EVkDemandPath::ScopeHud);
 	};
 
 	if (!m_scope_back.empty())
@@ -1023,7 +988,7 @@ void CRender::render_scope_hud()
 					continue;
 				if (RenderDebug::Enabled())
 					r5_report_scope_mismatch(s.e->passes[iPass]->ps._get(), r5_staged_color_count());
-				//	World before element (see render_scene_distort). Do not re-swap these two lines.
+				//	World before element (see r5_draw_stashed). Do not re-swap these two lines.
 				CCustomFOVInitializer fov_projection(s.fov);
 				RCache.set_xform_world(s.xform);
 				RCache.set_Element(s.e, iPass);
@@ -1079,14 +1044,7 @@ void CRender::render_ScopeSorted()
 	{
 		//	Own field of view, as R4's mapScopeHUDSorted drain.
 		CCustomFOVInitializer fov_projection(s.fov);
-		RCache.set_xform_world(s.xform);
-		RCache.set_Element(s.e);
-		apply_object(s.robj);
-		apply_lmaterial();
-		//	Same shape as render_scope_hud's draw_scope: reticle drain, single pass (set_Element(s.e)
-		//	defaults to pass 0), real ssa.
-		r5_vk_demand_touch_element0(s.e, s.ssa, r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::ScopeHud);
-		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+		r5_draw_stashed(s.v, s.e, s.xform, s.robj, s.ssa, vkDemandHUD, EVkDemandPath::ScopeHud);
 	}
 	rmNormal();
 	RCache.set_xform_world(Fidentity);
@@ -1436,10 +1394,10 @@ struct R5StaticFrame
 	u32 sectors_reached = 0;
 	SectorTraverseStats camera_walk_stats{};
 
-	u32 drawn = 0, skipped = 0, culled = 0, tiny = 0, occluded = 0,
-	    skip_hier = 0, skip_lod = 0, skip_lod_child = 0, nulls = 0, b2f_forward = 0, water_ssfx = 0,
-	    wmarks = 0, lods = 0, pass_draws = 0, no_sector = 0, sector_unreached = 0,
-	    hom_tests = 0, hom_rasters = 0, admitted = 0;
+	u32 drawn = 0, skipped = 0, culled = 0, tiny = 0,
+	    skip_hier = 0, skip_lod = 0, nulls = 0, b2f_forward = 0, water_ssfx = 0,
+	    wmarks = 0, lods = 0, pass_draws = 0,
+	    hom_tests = 0, hom_rasters = 0;
 	u32 by_type[16] = {};
 	//	Static population census: local, not `static`, matching by_type's per-frame-then-print convention;
 	//	printed in this function's -dxdebug report block.
@@ -1452,8 +1410,6 @@ struct R5StaticFrame
 	//	so flora_drawn == flora_admitted holds exactly when flora_routed is 0 (every shipped tree blender,
 	//	Blender_tree.cpp); otherwise it undercounts by that amount, and the log line says so.
 	u32 flora_considered = 0, flora_admitted = 0, flora_routed = 0, flora_drawn = 0,
-	    flora_rej_lod_child = 0, flora_rej_no_sector = 0,
-	    flora_rej_unreached = 0, flora_rej_frustum = 0, flora_rej_occluded = 0,
 	    flora_rej_no_shader = 0, flora_rej_ssa = 0, flora_rej_no_element = 0;
 	//	The dedup sets are function-scope statics of render_scene_static.
 	xr_set<u64>& seen_tiny;
@@ -1461,14 +1417,9 @@ struct R5StaticFrame
 	//	Nearest thing each rejection disposition discarded this frame, so a close rejection stands out
 	//	against the distant clutter that is meant to be dropped. Reset per frame, not per report window: the
 	//	point is where the player is standing right now.
-	float near_cull = 1e30f, near_occ = 1e30f, near_hier = 1e30f, near_lod = 1e30f;
-	float near_nosector = 1e30f, near_unreached = 1e30f;
-	dxRender_Visual* near_cull_v = nullptr;
-	dxRender_Visual* near_occ_v = nullptr;
+	float near_hier = 1e30f, near_lod = 1e30f;
 	dxRender_Visual* near_hier_v = nullptr;
 	dxRender_Visual* near_lod_v = nullptr;
-	dxRender_Visual* near_nosector_v = nullptr;
-	dxRender_Visual* near_unreached_v = nullptr;
 	CTimer walk, prof;
 	float t_element = 0.f, t_render = 0.f;
 };
@@ -1609,8 +1560,7 @@ void CRender::render_static_camera_walk(R5StaticFrame& ctx)
 		                      m_camera_walk_vis, false, &HOM, Device.vCameraPosition};
 		cam_walk.run(m_camera_sector_frustums, m_walk_sector_root);
 		std::sort(m_camera_walk_vis.begin(), m_camera_walk_vis.end());
-		//	HOM tests/rasters feed the census; the nodes HOM culled are NOT added to `occluded` (they are
-		//	already inside the pruned count below, and the residual check sums each visual exactly once).
+		//	HOM tests/rasters feed the census.
 		ctx.hom_tests += cam_walk.hom_tests;
 		ctx.hom_rasters += cam_walk.hom_rasters;
 		//	Every visual the recursion pruned (sector unreached, frustum, HOM, LOD gate) is a named
@@ -1640,8 +1590,7 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 		//	Flora-specific census (the report is RenderDebug::Enabled()-gated): considered is every non-null
 		//	MT_TREE_ST/MT_TREE_PM entry reaching this point; the rejection buckets below partition it
 		//	exactly, so a capture can name which gate drops flora instead of inferring it from the generic
-		//	(type-blind) counters. Cheap unconditional increments like near_cull/near_occ below; only the
-		//	PRINT is gated and throttled.
+		//	(type-blind) counters. Cheap unconditional increments; only the PRINT is gated and throttled.
 		const bool is_flora = (MT_TREE_ST == V->Type || MT_TREE_PM == V->Type);
 		if (is_flora)
 			++ctx.flora_considered;
@@ -1743,50 +1692,25 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 		//	draw phase feeds to CRender::set_LOD + Visual::Render (item.ssa in r__dsgraph_render.cpp).
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 
-		//	Screen-area discard, the test R4 applies to everything it inserts (r__dsgraph_build.cpp). Frustum rejection keeps
-		//	whatever is in front of the camera, however small: on an open view that is thousands of visuals each paying a full
-		//	element switch, descriptor push and draw for a handful of pixels. r_ssaDISCARD is computed every frame in
-		//	Calculate().
-		//	Emissive visuals are exempt as in R4 (a distant lamp or anomaly glow must stay visible at range); R4 reads the
-		//	flag off the dynamic element, E[4].
-		//	Between r_ssaDISCARD and fade_k times it, a visual survives on a coin weighted by how far above the threshold it
-		//	sits, so geometry thins out with distance instead of a ring of it appearing at one step. The coin is a hash of the
-		//	visual's world position, stable frame to frame (a per-frame random would make the object flicker).
-		const ShaderElement* sh_d = V->shader->E[4]._get();
-		const bool exempt = V->flags.test(IRenderVisualFlags::eIgnoreOptimization) ||
-			(sh_d && sh_d->flags.bEmissive);
-		if (!exempt)
+		//	Screen-area discard. Frustum rejection keeps whatever is in front of the camera, however small: on an open view
+		//	that is thousands of visuals each paying a full element switch, descriptor push and draw for a handful of pixels.
+		if (r5_ssa_discard_static(V, ssa))
 		{
-			//	Ssa computed above, shared with the calcLOD use below.
-			const float fade_start = r_ssaDISCARD * ps_r__ssaDISCARD_fade_k;
-			bool reject = ssa < r_ssaDISCARD;
-			if (!reject && ssa < fade_start)
-			{
-				const float survival = (ssa - r_ssaDISCARD) / (fade_start - r_ssaDISCARD);
-				const float val = GetFvectorHash(V->vis.sphere.P) * (1.f / 4294967296.f);
-				reject = val > _powf(survival, ps_r__ssaDISCARD_exp);
-			}
-			if (reject)
-			{
-				++ctx.tiny;
-				if (is_flora)
-					++ctx.flora_rej_ssa;
-				//	Names what the screen-area discard removed: a count alone cannot answer "is my missing
-				//	fence in here". Texture names identify content where visual names are empty; deduped and
-				//	capped so a dense frame cannot flood the log.
-				if (V->shader)
-				{
-					const ShaderElement* se = V->shader->E[0]._get();
-					SPass* P = (se && !se->passes.empty()) ? se->passes[0]._get() : nullptr;
-					CTexture* t0 = (P && P->T._get() && !P->T->empty()) ? (*P->T)[0].second._get() : nullptr;
-					const u64 key = u64(size_t(t0)) ^ (u64(V->Type) << 56);
-					if (RenderDebug::Enabled() && ctx.seen_tiny.size() < 24 && ctx.seen_tiny.insert(key).second)
-						RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssa-drop: type %u dist %.0f ssa %.5f (limit %.5f) tex '%s'",
-						    u32(V->Type), _sqrt(distSQ), ssa, r_ssaDISCARD,
-						    t0 ? t0->cName.c_str() : "?");
-				}
-				continue;
-			}
+			++ctx.tiny;
+			if (is_flora)
+				++ctx.flora_rej_ssa;
+			//	Names what the screen-area discard removed: a count alone cannot answer "is my missing
+			//	fence in here". Texture names identify content where visual names are empty; deduped and
+			//	capped so a dense frame cannot flood the log.
+			const ShaderElement* se = V->shader->E[0]._get();
+			SPass* P = (se && !se->passes.empty()) ? se->passes[0]._get() : nullptr;
+			CTexture* t0 = (P && P->T._get() && !P->T->empty()) ? (*P->T)[0].second._get() : nullptr;
+			const u64 key = u64(size_t(t0)) ^ (u64(V->Type) << 56);
+			if (RenderDebug::Enabled() && ctx.seen_tiny.size() < 24 && ctx.seen_tiny.insert(key).second)
+				RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssa-drop: type %u dist %.0f ssa %.5f (limit %.5f) tex '%s'",
+				    u32(V->Type), _sqrt(distSQ), ssa, r_ssaDISCARD,
+				    t0 ? t0->cName.c_str() : "?");
+			continue;
 		}
 		ShaderElement* E = rimp_select_sh_static(V, distSQ);
 		if (!E)
@@ -1854,8 +1778,8 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 		//	Water that declines the gate above goes to the FORWARD list, as on R4: effects_water.s compiles the visible element
 		//	with sorting(2, false), so iPriority / 2 = 1 (R4's secondary bucket, drawn by render_forward() into the LDR buffer
 		//	after the combine). It does not carry bStrictB2F, but the priority half of the gate below catches it; the forward
-		//	pass draws it alpha-blended into the swapchain with the scene depth attached. Water never reaches the deferred base
-		//	pass.
+		//	pass draws it alpha-blended into the composited image with the scene depth attached. Water never reaches the
+		//	deferred base pass.
 
 		//	Priority decides deferred vs forward, as in R4 (render_forward() draws the SECONDARY priority bucket,
 		//	`iPriority / 2` in r__dsgraph_build): priority 0 goes to the G-buffer, priority 1 goes forward after the tonemap.
@@ -1903,12 +1827,10 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 		//	early-returns on a null pass, and the Render after it would go out with the previous pass's state).
 		//	COLLECT ONLY: the draw happens after the walk, in state order, the same split as R4 (build files, render sorts and
 		//	draws). See the draw phase below.
-		++ctx.admitted;
 		u32 pass_issues = 0;
-		//	Bucket indices computed once (ssa/R do not vary per pass) and applied per push_back below (see r5_ssa_bucket). The
-		//	increment lives here, not at `++admitted`, because the census counts one push_back per real Render() call, matching
-		//	RCache.stat.r.s_static.add. Only the -dxdebug census reads them, so the computations are skipped otherwise; flora is
-		//	not part of it.
+		//	Bucket indices computed once (ssa/R do not vary per pass) and applied per push_back below (see r5_ssa_bucket),
+		//	because the census counts one push_back per real Render() call, matching RCache.stat.r.s_static.add. Only the
+		//	-dxdebug census reads them, so the computations are skipped otherwise; flora is not part of it.
 		const bool hist_on = !is_flora && RenderDebug::Enabled();
 		u32 hist_ssa_b = 0, hist_lod_b = 0;
 		if (hist_on)
@@ -2005,9 +1927,8 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 	LmatTrack lmat_track;
 
 	//	Demand stamp, once per p-run instead of once per draw: touch_pass_pixels only raises a texture's max projected size
-	//	and ORs flags, so the run's max ssa and OR of flags land the same per-texture state as touching every draw
-	//	(r5_vk_demand_flags_for never sets vkDemandForced, so size_proxy stays an ssa). The -vkdebug demand-coverage census
-	//	counts touch calls, so its static count reports touched p-runs, not draws.
+	//	and ORs flags, so the run's max ssa and OR of flags land the same per-texture state as touching every draw. The
+	//	-vkdebug demand-coverage census counts touch calls, so its static count reports touched p-runs, not draws.
 	float run_max_ssa = 0.f;
 	u32 run_flags = 0;
 	const auto flush_demand = [&]()
@@ -2146,9 +2067,8 @@ void CRender::render_static_report_accounting(R5StaticFrame& ctx)
 	//	Wall-clock throttled, not a first-N-frames gate (frames 1-3 are loading frames). Not gated on -dxdebug: it is a
 	//	fault report with its own throttle. The sum must equal `considered`: every `continue` in the walk owns a counter.
 	{
-		const u32 accounted = ctx.drawn + ctx.culled + ctx.occluded + ctx.tiny + ctx.skip_hier + ctx.skip_lod +
-			ctx.skip_lod_child + ctx.nulls + ctx.skipped + ctx.b2f_forward +
-			ctx.water_ssfx + ctx.wmarks + ctx.lods + ctx.no_sector + ctx.sector_unreached;
+		const u32 accounted = ctx.drawn + ctx.culled + ctx.tiny + ctx.skip_hier + ctx.skip_lod +
+			ctx.nulls + ctx.skipped + ctx.b2f_forward + ctx.water_ssfx + ctx.wmarks + ctx.lods;
 		static u32 s_accounted_last = 0;
 		if (accounted != u32(Visuals.size()) && RenderDebug::Throttled(s_accounted_last, 10000))
 			RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK scene: %u visuals unaccounted for - a disposition is missing a "
@@ -2160,9 +2080,8 @@ void CRender::render_static_report_accounting(R5StaticFrame& ctx)
 	//	a matching flora_rej_*/flora_routed counter shows up here instead of silently skewing the census.
 	//	NOT gated on -dxdebug: this is a fault report, not a stats sample.
 	{
-		const u32 flora_accounted = ctx.flora_admitted + ctx.flora_routed + ctx.flora_rej_lod_child +
-			ctx.flora_rej_no_sector + ctx.flora_rej_unreached + ctx.flora_rej_frustum + ctx.flora_rej_occluded +
-			ctx.flora_rej_no_shader + ctx.flora_rej_ssa + ctx.flora_rej_no_element;
+		const u32 flora_accounted = ctx.flora_admitted + ctx.flora_routed + ctx.flora_rej_no_shader +
+			ctx.flora_rej_ssa + ctx.flora_rej_no_element;
 		static u32 s_flora_accounted_last = 0;
 		if (flora_accounted != ctx.flora_considered && RenderDebug::Throttled(s_flora_accounted_last, 10000))
 			RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK flora: %u considered vs %u accounted - a flora "
@@ -2176,7 +2095,6 @@ void CRender::render_static_report_accounting(R5StaticFrame& ctx)
 	frame_stats.vis_considered = u32(Visuals.size());
 	frame_stats.vis_drawn = ctx.drawn;
 	frame_stats.vis_culled = ctx.culled;
-	frame_stats.vis_occluded = ctx.occluded;
 }
 
 //	render_scene_static: the throttled -dxdebug scene, sector, type, pass-mix, flora and static census report.
@@ -2200,48 +2118,39 @@ void CRender::render_static_report_census(R5StaticFrame& ctx)
 			CTexture* t = (P && P->T._get() && !P->T->empty()) ? (*P->T)[0].second._get() : nullptr;
 			return t ? t->cName.c_str() : "?";
 		};
-		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK nearest-dropped: frustum %.1fm '%s' | occluded %.1fm '%s' | "
-		    "hier %.1fm '%s' | lod %.1fm '%s' | no-sector %.1fm '%s' | "
-		    "sector-unreached %.1fm '%s'",
-		    ctx.near_cull < 1e29f ? _sqrt(ctx.near_cull) : -1.f, name_of(ctx.near_cull_v),
-		    ctx.near_occ < 1e29f ? _sqrt(ctx.near_occ) : -1.f, name_of(ctx.near_occ_v),
+		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK nearest-dropped: "
+		    "hier %.1fm '%s' | lod %.1fm '%s'",
 		    ctx.near_hier < 1e29f ? _sqrt(ctx.near_hier) : -1.f, name_of(ctx.near_hier_v),
-		    ctx.near_lod < 1e29f ? _sqrt(ctx.near_lod) : -1.f, name_of(ctx.near_lod_v),
-		    ctx.near_nosector < 1e29f ? _sqrt(ctx.near_nosector) : -1.f, name_of(ctx.near_nosector_v),
-		    ctx.near_unreached < 1e29f ? _sqrt(ctx.near_unreached) : -1.f, name_of(ctx.near_unreached_v));
+		    ctx.near_lod < 1e29f ? _sqrt(ctx.near_lod) : -1.f, name_of(ctx.near_lod_v));
 		//	Census: the camera-seeded portal walk's breakdown for THIS frame (not the throttled aggregate r5_sectors.cpp
-		//	prints): sectors reached, portals clipped, SSA-fade/HOM-reject columns, beside the no-sector/sector-unreached counts
-		//	they feed. `sectors_reached` is the visitor's own tally. hom-tests/hom-rasters are the static walk's
+		//	prints): sectors reached, portals clipped, SSA-fade/HOM-reject columns. `sectors_reached` is the visitor's own
+		//	tally. hom-tests/hom-rasters are the static walk's
 		//	HOM.visible(V->vis) calls; `rasters` << `tests` shows the frame-delay cache skipping most. Dynamic/particle pairs
 		//	are on '* VK scene dynamic'/'* VK scene particles' (m_hom_dyn_cache).
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK scene sectors: seed %p reached %u (visitor %u), portals clipped %u, "
-		    "depth %u | faded %u ssa-faded %u ssa-rej %u band-rej %u hom-rej %u | "
-		    "%u visuals no-sector, %u sector-unreached | %u hom-tests, %u hom-rasters",
+		    "depth %u | faded %u ssa-faded %u ssa-rej %u band-rej %u hom-rej %u | %u hom-tests, %u hom-rasters",
 		    pLastSector, ctx.camera_walk_stats.sectors_visited, ctx.sectors_reached,
 		    ctx.camera_walk_stats.portals_clipped, ctx.camera_walk_stats.max_depth,
 		    ctx.camera_walk_stats.portals_fade_full, ctx.camera_walk_stats.portals_ssa_faded,
 		    ctx.camera_walk_stats.portals_ssa_rejected, ctx.camera_walk_stats.portals_rejected_ssa_band,
-		    ctx.camera_walk_stats.portals_rejected_hom, ctx.no_sector, ctx.sector_unreached,
-		    ctx.hom_tests, ctx.hom_rasters);
+		    ctx.camera_walk_stats.portals_rejected_hom, ctx.hom_tests, ctx.hom_rasters);
 		++m_scene_reports;
 		//	Every disposition is printed beside the total, so the line proves its own arithmetic: an unaccounted difference
 		//	between `considered` and the sum is a silent drop.
 		//	`lod billboards` counts objects substituted by an impostor (render_scene_lods); `lod skipped` the close parents whose
-		//	children draw at full detail; `lod child skipped` the children of a FAR parent (ssa <= r_ssaLOD_B) that did not draw,
-		//	so the billboard has no ghosted full-detail geometry beside it. The emissive pair is the PREVIOUS frame's
+		//	children draw at full detail. The emissive pair is the PREVIOUS frame's
 		//	(render_scene_emissive runs after this walk), both from the same earlier frame. The dtex range is this frame's live
 		//	HQ/LQ switch distance.
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK scene: frame %u - %u considered, %u drawn, %u frustum-culled, %u "
-		    "occluded, %u too small, %u hier skipped, %u lod skipped, %u lod child "
-		    "skipped, %u null, %u without a usable shader, "
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK scene: frame %u - %u considered, %u drawn, %u frustum-culled, "
+		    "%u too small, %u hier skipped, %u lod skipped, %u null, %u without a usable shader, "
 		    "%u pipelines, ring %u/%u KB | %u blended forward, %u ssfx-water, "
-		    "%u wallmarks, %u lod billboards, %u no-sector, %u sector-unreached | "
+		    "%u wallmarks, %u lod billboards | "
 		    "emissive %u/%u drawn | dtex %.1f m",
-		    m_scene_reports, u32(Visuals.size()), ctx.drawn, ctx.culled, ctx.occluded, ctx.tiny,
-		    ctx.skip_hier, ctx.skip_lod, ctx.skip_lod_child, ctx.nulls, ctx.skipped,
+		    m_scene_reports, u32(Visuals.size()), ctx.drawn, ctx.culled, ctx.tiny,
+		    ctx.skip_hier, ctx.skip_lod, ctx.nulls, ctx.skipped,
 		    u32(PipelineManagerVK.builds), u32(ConstantRingVK.cursor / 1024),
 		    u32(ConstantRingVK.slice_size / 1024), ctx.b2f_forward, ctx.water_ssfx, ctx.wmarks, ctx.lods,
-		    ctx.no_sector, ctx.sector_unreached, m_emissive_drawn, m_emissive_collected, r_dtex_range);
+		    m_emissive_drawn, m_emissive_collected, r_dtex_range);
 		//	Per-type counts: trees and skinned meshes cost far more per draw than a static mesh, so the mix decides whether the
 		//	fix is culling, batching or the flora path. MT_LOD is absent: the LOD arm `continue`s before this array is touched
 		//	(see `lod billboards` above).
@@ -2261,13 +2170,9 @@ void CRender::render_static_report_census(R5StaticFrame& ctx)
 		//	if at all, by a different pass); flora_drawn == flora_admitted holds exactly when flora_routed is 0, which every
 		//	shipped tree blender guarantees (Blender_tree.cpp sets none of isWater/bWmark/bEmissive-forward/iScopeLense).
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK flora: frame %u - %u considered, %u admitted, %u routed, %u "
-		    "drawn | rejected - %u lod-child, %u no-sector, "
-		    "%u unreached, %u frustum, %u occluded, %u no-shader, %u "
-		    "ssa-discard, %u no-element",
+		    "drawn | rejected - %u no-shader, %u ssa-discard, %u no-element",
 		    m_scene_reports, ctx.flora_considered, ctx.flora_admitted, ctx.flora_routed,
-		    ctx.flora_drawn, ctx.flora_rej_lod_child, ctx.flora_rej_no_sector,
-		    ctx.flora_rej_unreached, ctx.flora_rej_frustum, ctx.flora_rej_occluded,
-		    ctx.flora_rej_no_shader, ctx.flora_rej_ssa, ctx.flora_rej_no_element);
+		    ctx.flora_drawn, ctx.flora_rej_no_shader, ctx.flora_rej_ssa, ctx.flora_rej_no_element);
 		//	Static population census (VK-vs-DX vert/dip comparison): one increment per real Render() this walk's draw loop will
 		//	issue for an admitted static visual (the r5_ssa_bucket call site at m_flat_draws.push_back, the granularity
 		//	RCache.stat.r.s_static.add fires at), not per visual. r_ssaDISCARD and calcLOD's [0,1] output are R4-verbatim. A shift
@@ -2856,7 +2761,6 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	}
 
 	//	Skeleton root: same recursive contract as MT_HIERRARHY.
-	//	CalculateWallmarks mirrors R4's own gate: i_mask[fl_normal], i.e. NOT this shadow-capture phase.
 	if (V->Type == MT_SKELETON_ANIM || V->Type == MT_SKELETON_RIGID)
 	{
 		CKinematics* pV = static_cast<CKinematics*>(V);
@@ -3130,7 +3034,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 							continue;
 						if (!smap && RenderDebug::Enabled())
 							r5_report_scope_mismatch(E->passes[iPass]->ps._get(), r5_staged_color_count(), forward_class);
-						//	World before element (see render_scene_distort). Do not re-swap these two lines.
+						//	World before element (see r5_draw_stashed). Do not re-swap these two lines.
 						//	The object's own field of view (val_fCustomFOV, set by a script attachment), set
 						//	before the element so its table captures the custom projection. R4 draws a HUD entry
 						//	from mapCustomFOV inside the HUD bracket (near range already held) and a world entry
@@ -3335,7 +3239,7 @@ void CRender::draw_ui3d_icon(const Ui3dIcon& icon)
 {
 	dxRender_Visual* visual = icon.visual;
 	const float ssa = visual->vis.sphere.R * visual->vis.sphere.R / icon.distSQ;
-	//	World before element, see render_scene_distort.
+	//	World before element, see r5_draw_stashed.
 	RCache.set_xform_world(icon.xform);
 	if (icon.material)
 		RCache.set_Element(icon.material);
@@ -3895,19 +3799,15 @@ void CRender::render_sun_shadows()
 	//	for everything that follows.
 	Target->phase_smap_minmax_build();
 
-	//	Everything from here to the composite is forward-blended into the visible buffer, so slot 0 has to
-	//	be rt_Color rather than the G-buffer's rt_Position. The other three are dropped: none of these
-	//	passes writes position, heat or motion, and leaving them attached only makes the pipeline advertise
-	//	outputs no shader fills. Depth is bound explicitly below, so the scene still occludes the dome and
-	//	the particles. The one blended list NOT here is the forward pass: it draws after the composite so
-	//	the tonemap cannot touch it.
+	//	Hand the following passes rt_Color alone at slot 0, not the G-buffer set: the other three attachments
+	//	would only make pipelines advertise outputs no shader fills.
 	RCache.set_RT(Target->rt_Color->pRT, 0);
 	RCache.set_RT(nullptr, 1);
 	RCache.set_RT(nullptr, 2);
 	RCache.set_RT(nullptr, 3);
 	//	EXPLICIT, never inherited: the sun cascade walk above leaves CASCADE 2'S SHADOW MAP as the bound
-	//	ZB, so without this the sky dome depth-tests against the sun's view of the level (a
-	//	treeline-silhouette black sky). Every scope-opening block owns ALL its attachments.
+	//	ZB, so a later draw that inherits it depth-tests against the sun's view of the level. Every
+	//	scope-opening block owns ALL its attachments.
 	RCache.set_ZB_Read(Target->rt_Depth->pZRT);
 }
 
@@ -3922,12 +3822,8 @@ void CRender::render_distort_no_bloom()
 	//	background luminance changes ("blocky smoke", washed fire glow). Ordinary (non-SSFX) water also
 	//	draws at R4's actual slot, after the SSR/blur/waves block below, never before the composite.
 
-	//	Writes rt_Distort only. R4's own mask-production slot is post-forward, post-bloom (see the late
-	//	call site after Target->phase_bloom() below, the normal bloom-enabled path). R5_NO_BLOOM has no
-	//	equivalent late point: that composite owns the swapchain directly and samples s_distort itself,
-	//	pre-forward (the R5_NO_BLOOM shader arm of composite, r5_rendertarget.cpp), so THIS early call is
-	//	R5's accepted degraded-path substitute for that one fallback shape, kept only because nothing later
-	//	in a bloom-less frame reads rt_Distort again.
+	//	Writes rt_Distort only. Without the bloom set phase_combine_final, which applies the mask, does not
+	//	run; this call only keeps rt_Distort current for the visualiser's mode 8.
 	if (!Target->BloomActive())
 	{
 		R5_PHASE(R5P_distort);
@@ -3977,9 +3873,10 @@ void CRender::render_lighting()
 	render_scene_emissive();
 
 	//	R4's phase_ssfx_volumetric_blur (`if (o.ssfx_volumetric)`), at R4's position: after the per-light loop and the
-	//	emissive block, well before phase_volumetric_spot()'s combine-time slot. It reads rt_vol_spot/rt_ssfx_volumetric and
-	//	writes rt_ssfx_accum, sharing no target with the emissive pass, so their order is submission parity, not a data
-	//	dependency. Shares R5P_vol_spot with that later call (see r5.h).
+	//	emissive block, well before phase_volumetric_spot()'s combine-time slot. It blurs rt_ssfx_volumetric through
+	//	rt_ssfx_volumetric_tmp, and upsamples it into rt_vol_spot when the shader set has no combine for it. It shares no
+	//	target with the emissive pass, so their order is submission parity, not a data dependency. Shares R5P_vol_spot with
+	//	that later call (see r5.h).
 	{
 		R5_PHASE(R5P_vol_spot);
 		if (RImplementation.o.ssfx_volumetric)
@@ -4129,8 +4026,8 @@ void CRender::render_forward_section(R5RenderFrame& ctx)
 {
 	//	When the G-buffer visualiser is active, the composite writes raw buffer values rather than the lit
 	//	frame. The forward pass draws alpha-blended geometry (water, glass, reticles) on top of the
-	//	swapchain, contaminating the debug output, so it is suppressed and each mode shows the buffer and
-	//	nothing else.
+	//	composite's output, contaminating the debug view, so it is suppressed and each mode shows the buffer
+	//	and nothing else.
 	if (!r__vkdebug_gbuffer)
 	{
 		R5_PHASE(R5P_forward);
@@ -4161,7 +4058,7 @@ void CRender::render_forward_section(R5RenderFrame& ctx)
 		render_scene_forward();
 
 		//	The forward-class particles drew inside render_scene_forward, in R4's priority-1 dynamic slot
-		//	ahead of the strict-sorted glass and the HUD. LDR on the swapchain, no tonemap, no exposure, no
+		//	ahead of the strict-sorted glass and the HUD. LDR, no tonemap, no exposure, no
 		//	composite fog: identical treatment to DX11's. RenderLast (rain, lightning) already ran once above,
 		//	R4's only slot for it.
 
@@ -4471,7 +4368,7 @@ void CRender::render_frame_end(const R5RenderFrame& ctx)
 
 	//	See m_prev_view (r5.h) for the gating rationale. This runs only when THIS frame drew a real scene from the main
 	//	camera (the scene block's three-part gate plus !m_svp_frame, matching R4's !IsSVPFrame() guard on both its capture
-	//	sites). It makes m_prev_view/m_prev_project/m_prev_full live, per-frame, correctly-gated values a screen-space
+	//	sites). It makes m_prev_view/m_prev_full live, per-frame, correctly-gated values a screen-space
 	//	consumer can read; it does NOT by itself resolve the static/camera motion-vector arm (R4's G-buffer PS writes no
 	//	per-pixel static velocity into rt_ssfx_motion_vectors; see rt_MotionVectors in r5_rendertarget.h).
 	//	The ELSE matters as much as the IF: a menu_only frame or a not-yet-loaded/invalid Target frame is a gap a consumer
@@ -4546,26 +4443,6 @@ void CRender::render_phase_census()
 
 		if (RenderDebug::Enabled() && s_census_frames && RenderDebug::Throttled(s_census_last, 1000))
 		{
-			//	Names in eR5Phase order, so the line reads as a frame. Unsized on purpose: a slot added to
-			//	eR5Phase without a name here would otherwise leave a null in the array and print through a
-			//	null %s. The static_assert turns that into a build error.
-			static const char* const s_name[] =
-			{
-				"hom", "skyL", "skyMv", "sceneBg", "flat", "fluid", "dyn",
-				"partG", "hud", "lods", "details", "prehudSnap", "wmark", "ssfxData", "smap", "rain",
-				"ssfxSSS",
-				//	smapS/smapP sit right after accum because they are nested in it: the per-light depth
-				//	passes run inside phase_accumulate, and reading them adjacently makes the set
-				//	interpretable.
-				"skyD", "water", "distort", "accum", "smapS", "smapP", "vspot", "emis", "ssao",
-				"ssfxAO", "ssfxAOb", "ssfxIL", "comp",
-				"ssfxSSR", "ssfxWat", "ssfxRain",
-				"fwd", "volsun", "shafts", "lum", "bloom", "ssfxFog", "ssfxMblur", "3dss", "ppchain", "smaa", "ssfxTaa", "upscale", "prevPos", "comb2",
-				"flares", "pp", "ui3d", "ppui"
-			};
-			static_assert(sizeof(s_name) / sizeof(s_name[0]) == R5P_COUNT,
-			              "eR5Phase and the census name list are out of step");
-
 			//	GPU time per phase, from timestamp queries. Its frames are the ones whose stamps came back in
 			//	this window, so the line carries its own frame count.
 			VK_GpuPhaseTimer::Totals gpu;
@@ -4587,7 +4464,7 @@ void CRender::render_phase_census()
 						continue;
 					}
 					string64 entry;
-					xr_sprintf(entry, "%s %.2f ", s_name[i], ms);
+					xr_sprintf(entry, "%s %.2f ", r5_phase_name(i), ms);
 					xr_strcat(gline, entry);
 				}
 				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,

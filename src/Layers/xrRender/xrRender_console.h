@@ -412,7 +412,8 @@ extern ECORE_API int ps_r__tex_evict_interval;
 #if defined(USE_VK)
 // What shared code asks of the R5 renderer. R5 defines these (r5_upscaler.cpp, r5_latency.cpp, r5.cpp); they are
 // declared here so no shared file has to include an R5 header. r5_console.cpp and the definitions' own files see
-// the R5 headers' declarations of the same names, so a signature that drifts fails to compile there.
+// the R5 headers' declarations of the same names, so a return type that drifts fails to compile there (a drifted
+// parameter list fails at link).
 // Console side:
 bool r5_upscaler_device_ready();
 bool r5_upscaler_available(u32 mode);

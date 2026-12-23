@@ -247,7 +247,7 @@ public:
 	{
 		u32 key;    // CB_Buffer<stage> | index
 		u32 size;   // DX-layout padded size, bytes - read by
-		            // VK_PipelineManager::GetLayout to decide which bindings
+		            // VK_PipelineManager::GetLayoutEntry to decide which bindings
 		            // exist; kept alongside `shadow` rather than folded into
 		            // it so that reader stays untouched by this ownership
 		            // change.

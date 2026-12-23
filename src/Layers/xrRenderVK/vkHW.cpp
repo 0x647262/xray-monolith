@@ -17,30 +17,11 @@
 
 #include "stdafx.h"
 #include "vkHW.h"
-#include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
-#include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
 #include "vkBarrier.h"
-#include "vkGpuPhaseTimer.h"
-#include "vkGpuProfiler.h"
-#include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
-#include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
-#include "vkRenderTarget.h"
-#include "vkConstantRing.h"
-#include "vkIndirectRing.h"
-#include "vkTexture.h"
+#include "vkRenderTarget.h" // RenderTargetsVK.Stats for the streaming reserve breakdown
 #include "vkLog.h"
-#include "vkStreamline.h"
-#include "vkDraw.h"
-#include "vkFeatureBits.h"
-#include "vkHash.h"
+#include "vkWsi.h" // WsiVK.DeviceWaitIdle
 #include "../xrRenderVK/vkDebugGate.h"
-#include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
-#include <algorithm>
-#include <condition_variable>
-#include <map>
-#include <mutex>
-#include <thread>
-#include <unordered_map>
 #define VMA_IMPLEMENTATION
 #include "vk_mem_alloc.h"
 
@@ -52,7 +33,7 @@ VK_HW HWVK;
 //	RendererLog(..., ERendererLogVisibility::MainAndDedicated, ...). Routine analysis
 //	evidence (this file's DedicatedOnly records and every census) prints only when
 //	the gate is on.
-extern float r__vk_streaming_budget;
+float r__vk_streaming_budget = 0.80f;
 
 namespace
 {
@@ -638,7 +619,7 @@ BOOL VK_HW::DeviceLocalStreamingBudget(u64& out_target, u64& out_usage,
 	//	a fixed fact about the device - so it cannot itself oscillate with the
 	//	driver's own live-budget re-reporting.
 	const u64 heap_size = device_local_heap_size;
-	//	CMD4 (xrRender_console.cpp) is the authority on the legal range;
+	//	CMD4 (r5_console.cpp) is the authority on the legal range;
 	//	re-applied here so a config/CLI path that wrote the cvar directly
 	//	cannot ask for a ceiling outside it.
 	const float fraction = clampr(r__vk_streaming_budget, 0.10f, 1.00f);
@@ -1060,14 +1041,7 @@ void VK_HW::DestroyStaticBuffer(VkBuffer buffer)
 		return;
 	if (!m_retired_buffer_set.insert(buffer).second)
 		return;
-	RetiredBuffer r;
-	r.buffer = buffer;
-		// timeline_next + 1, matching VK_TextureRegistry::Release: timeline_next is still the
-		// last frame's already-submitted value until EndFrame's submit bumps it, and a
-		// buffer freed mid-frame must survive until THIS frame's submit completes.
-	r.timeline_value = FrameLoopVK.timeline_next + 1;
-	r.upload_value = upload_timeline_next.load();
-	m_retired_buffers.push_back(r);
+	m_retired_buffers.push_back({buffer, VK_RetireStamp::FrameAndUpload()});
 }
 
 void VK_HW::CollectStaticBuffers(BOOL force)
@@ -1084,31 +1058,16 @@ void VK_HW::CollectStaticBuffers(BOOL force)
 	if (m_retired_buffers.empty())
 		return;
 
-	u64 completed = 0, upload_completed = 0;
-	if (!force)
+	vk_reap_retired(m_retired_buffers, VK_RetireGate(force != FALSE), [this](RetiredBuffer& r)
 	{
-		vkGetSemaphoreCounterValue(device, FrameLoopVK.timeline, &completed);
-		vkGetSemaphoreCounterValue(device, upload_timeline, &upload_completed);
-	}
-
-	for (u32 i = 0; i < m_retired_buffers.size();)
-	{
-		if (force || (m_retired_buffers[i].timeline_value <= completed &&
-		              m_retired_buffers[i].upload_value <= upload_completed))
+		auto it = m_static_buffers.find(r.buffer);
+		if (it != m_static_buffers.end())
 		{
-			auto it = m_static_buffers.find(m_retired_buffers[i].buffer);
-			if (it != m_static_buffers.end())
-			{
-				vmaDestroyBuffer(vma_allocator, it->first, it->second);
-				m_static_buffers.erase(it);
-			}
-			m_retired_buffer_set.erase(m_retired_buffers[i].buffer);
-			m_retired_buffers[i] = m_retired_buffers.back();
-			m_retired_buffers.pop_back();
+			vmaDestroyBuffer(vma_allocator, it->first, it->second);
+			m_static_buffers.erase(it);
 		}
-		else
-			++i;
-	}
+		m_retired_buffer_set.erase(r.buffer);
+	});
 }
 
 void VK_HW::DestroyAllStaticBuffers()

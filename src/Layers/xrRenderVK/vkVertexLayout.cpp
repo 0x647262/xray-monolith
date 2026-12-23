@@ -422,8 +422,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             ++missing;
 
             //	Without vertexAttributeRobustness, an input left undescribed is an invalid pipeline
-            //	(VUID-VkGraphicsPipelineCreateInfo-Input-07904), so it gets a placeholder: the shader's
-            //	own reflected format (so the base-type rule holds) at offset 0 of stream 0, the only
+            //	(VUID-VkGraphicsPipelineCreateInfo-Input-07904), so it gets a placeholder: one 32-bit
+            //	component of the input's reflected base type at offset 0 of stream 0, the only
             //	stream always bound for a declaration with elements. The input then reads stream 0's
             //	data, not its own; the gap stays counted and logged here and by the caller. With
             //	robustness the input is left undescribed and reads (0,0,0,1), D3D11's unfed value.

@@ -74,7 +74,7 @@ public:
 		Streamed = 0,      // ordinary demand-streamed scene content; matches VMA's own 0.5 default
 		PressureRecovered, // DemoteMips output only - see r5_create_image
 		Utility,           // this file's own process-lifetime UI/procedural surfaces
-		Critical,          // CreateStorageFallback's 1x1 stand-ins only
+		Critical,          // the 1x1 fallback stand-ins only
 	};
 
 	// How a normal DDS/PNG load meets the soft device-local streaming target (CreateFromDDS /
@@ -184,13 +184,11 @@ public:
 	VkImageView ViewFor(VkImage image, u16 vk_dim, const VK_ViewSlot* who = nullptr,
 	                    VkImageViewType* out_type = nullptr);
 
-	// D3D11 samples (0,0,0,0) from an unbound SRV and the r3 corpus relies on it: passes routinely leave
-	// declared textures unbound. Vulkan has no null descriptor without robustness2, so a 1x1
-	// transparent-black image reproduces the D3D behaviour.
-	VkImageView FallbackView() const { return m_fallback_view; }
-	// The unbound-slot view whose type matches what the shader declared. Vulkan checks the view type
-	// against the OpTypeImage Dim and Arrayed bit, so a cube slot left unbound needs a cube view, not the
-	// flat one.
+	// The unbound-slot view. D3D11 samples (0,0,0,0) from an unbound SRV and the r3 corpus relies on it:
+	// passes routinely leave declared textures unbound. Vulkan has no null descriptor without robustness2,
+	// so a 1x1 transparent-black image reproduces the D3D behaviour. Its view type matches what the shader
+	// declared: Vulkan checks it against the OpTypeImage Dim and Arrayed bit, so a cube slot left unbound
+	// needs a cube view, not the flat one.
 	VkImageView FallbackViewFor(u16 vk_dim) const;
 	// Dedicated stand-in for an unbound VK_DESCRIPTOR_TYPE_STORAGE_IMAGE slot. GENERAL is the only
 	// layout that descriptor type accepts, and one dispatch's descriptor set can legally name an unbound
@@ -208,7 +206,8 @@ public:
 	void Release(VkImage image);
 
 	// Frees retired images whose last-use frame the timeline has passed. Called once per frame from
-	// Begin(); Release cannot destroy immediately because a queued frame may still sample the image.
+	// CRenderDeviceRenderR5::EstablishFrame; Release cannot destroy immediately because a queued frame may
+	// still sample the image.
 	void CollectGarbage(BOOL force = FALSE);
 
 	// Probe budgets are per level, not per process: DeferredLoad leaves textures without surfaces for the
@@ -253,34 +252,11 @@ public:
 	// 0 if `image` is unknown or already retired.
 	u64 ImageBytes(VkImage image);
 
-	// Residency controller support (vkResidency.cpp): the exact byte sum of the mip range that would
-	// survive `additional_skip` further levels dropped from `image`'s current resident state, i.e. what
-	// DemoteMips(image, additional_skip, debug_name) would produce. Not ImageBytes' full current total,
-	// which stays the correct larger figure for a promotion's transient-overlap check (the surviving old
-	// image must coexist with the new one). Used for a demotion candidate's overlap check so a texture
-	// near the tail of its mip chain is not blocked by a bound sized off mips it is about to shed.
-	// Registry-guarded read only, no allocation, no GPU work. 0 if `image` is unknown or retired, or if
-	// `additional_skip` would drop the whole chain (mips <= additional_skip); the caller must never
-	// demote that far.
-	u64 EstimateDemotedBytes(VkImage image, u32 additional_skip = 1);
-
-	// Residency census support (r5_vk_residency_auto_scan, vkResidency.cpp): the byte cost of holding
-	// `image`'s original mip pyramid resident from `from_skip` (inclusive) to `original_mips`
-	// (exclusive), for any `from_skip`, not just the record's current top level. Level-0 dimensions are
-	// reconstructed by shifting the record's current width/height (its top mip, at `current_skip`) back
-	// up by `current_skip`, the power-of-two mip-halving assumption every per-mip walk in this file
-	// makes (EstimateDemotedBytes, RecordBytes); the walk then sums with the same per-mip formula.
-	// `from_skip == current_skip` reproduces ImageBytes(image) exactly. Registry-guarded read only, no
-	// allocation, no GPU work. 0 if `image` is unknown or retired, `original_mips` is 0, or
-	// `from_skip >= original_mips`.
-	u64 EstimateBytesAtSkip(VkImage image, u32 current_skip, u32 from_skip, u32 original_mips);
-
 	// Residency scan support (r5_vk_residency_auto_scan, vkResidency.cpp): the per-image registry
 	// metadata one scan tick reads for a whole batch, copied out in one m_guard acquisition
-	// (SnapshotForScan) instead of one lock per Shape()/ImageBytes()/EstimateBytesAtSkip()/
-	// EstimateDemotedBytes() call (3-7 per texture). Plain data: nothing in it pins the image, so it is a
-	// point-in-time copy like each of those single-call lookups; the caller keys it by `image` and falls
-	// back to a one-element SnapshotForScan if the handle it needs changed.
+	// (SnapshotForScan) instead of one lock per texture and query. Plain data: nothing in it pins the
+	// image, so it is a point-in-time copy like a single-call lookup; the caller keys it by `image` and
+	// falls back to a one-element SnapshotForScan if the handle it needs changed.
 	struct SScanSnapshot
 	{
 		VkImage image = VK_NULL_HANDLE; // IN: handle to look up
@@ -292,10 +268,18 @@ public:
 	// Fills every entry past its `image` key under one m_guard acquisition. VK_NULL_HANDLE / unknown
 	// handles come back found == FALSE, bytes == 0, as the single-image queries answer.
 	void SnapshotForScan(SScanSnapshot* entries, u32 count);
-	// EstimateDemotedBytes / EstimateBytesAtSkip evaluated on a snapshot with no lock: the one
-	// implementation both the single-image queries above and the scan use, so the two cannot disagree.
-	// 0 when !snap.found.
+	// The exact byte sum of the mip range that would survive `additional_skip` further levels dropped from
+	// the snapshot's resident state, i.e. what DemoteMips(image, additional_skip, ...) would produce. Used
+	// for a demotion candidate's overlap check, so a texture near the tail of its mip chain is not blocked
+	// by a bound sized off mips it is about to shed. 0 when !snap.found, or when `additional_skip` would
+	// drop the whole chain (mips <= additional_skip); the caller must never demote that far.
 	static u64 EstimateDemotedBytesOf(const SScanSnapshot& snap, u32 additional_skip = 1);
+	// The byte cost of holding the original mip pyramid resident from `from_skip` (inclusive) to
+	// `original_mips` (exclusive), for any `from_skip`, not just the current top level. Level-0 dimensions
+	// are reconstructed by shifting the snapshot's width/height (its top mip, at `current_skip`) back up by
+	// `current_skip`, the power-of-two mip-halving assumption every per-mip walk makes;
+	// `from_skip == current_skip` reproduces snap.bytes. 0 when !snap.found, `original_mips` is 0, or
+	// `from_skip >= original_mips`.
 	static u64 EstimateBytesAtSkipOf(const SScanSnapshot& snap, u32 current_skip, u32 from_skip, u32 original_mips);
 
 	// Manual demotion: builds a smaller candidate holding old_image's surviving mip levels
@@ -314,22 +298,18 @@ public:
 
 	// live/retired counts and estimated bytes, for the leak dump
 	void Stats(u32& live, u32& retired, u64& bytes);
-	// Attribution only: bytes still held by timeline-retired image records.
-	// It overlaps VMA heap usage and must never be summed into pressure.
-	u64 RetiredBytes();
 	// Candidate images are created by the residency controller before their render-thread publish. They
 	// remain part of live bytes but are reported separately so replacement overlap is visible.
 	// MarkCandidate returns the registry's resident-content attribution bytes (not a second VMA pressure
 	// total).
 	u64 MarkCandidate(VkImage image);
 	void ClearCandidate(VkImage image);
-	void CandidateStats(u32& images, u64& bytes);
 
-	// Attribution snapshot for the reset-memory record. Same population and single m_guard scope as
-	// Stats()/RetiredBytes()/CandidateStats() above, folded into one lock and one m_records walk.
+	// Attribution snapshot for the reset-memory record: Stats()'s population plus the timeline-retired
+	// bytes and the residency candidates, under one m_guard acquisition and one m_records walk.
 	// candidate_count/candidate_bytes are the is_residency_candidate subset of live_count/live_bytes
-	// (MarkCandidate's contract), never additive on top. Uses the RecordBytes() estimate every other
-	// census here uses.
+	// (MarkCandidate's contract), never additive on top. Retired bytes overlap VMA heap usage and must
+	// never be summed into pressure. Uses the RecordBytes() estimate every other census here uses.
 	struct MemorySnapshot
 	{
 		u32 live_count = 0;
@@ -418,8 +398,7 @@ private:
 	struct Retired
 	{
 		Record rec;
-		u64 timeline_value = 0; // safe to free once the timeline reaches this
-		u64 upload_value = 0;   // ...and the upload timeline reaches this (async upload may still be in flight)
+		VK_RetireStamp stamp; // with the upload timeline: the image's own upload may still be in flight
 	};
 
 	BOOL Upload(Record& rec, const void* const* mips_data);
@@ -446,15 +425,12 @@ private:
 	xrCriticalSection m_guard;
 
 	VkImage m_fallback_image = VK_NULL_HANDLE;
-	VmaAllocation m_fallback_alloc = VK_NULL_HANDLE;
 	VkImageView m_fallback_view = VK_NULL_HANDLE;
 	// The same image as a one-layer array; owned by its record.
 	VkImageView m_fallback_array_view = VK_NULL_HANDLE;
 	VkImage m_fallback_cube = VK_NULL_HANDLE;
-	VmaAllocation m_fallback_cube_alloc = VK_NULL_HANDLE;
 	VkImage m_fallback_3d = VK_NULL_HANDLE;
 	VkImageView m_fallback_3d_view = VK_NULL_HANDLE;
-	VmaAllocation m_fallback_3d_alloc = VK_NULL_HANDLE;
 	VkImageView m_fallback_cube_view = VK_NULL_HANDLE;
 	VkSampler m_fallback_sampler = VK_NULL_HANDLE;
 

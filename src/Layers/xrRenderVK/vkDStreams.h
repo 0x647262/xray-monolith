@@ -65,28 +65,22 @@ public:
 	//	treat that as fatal rather than hand back a pointer into a slice too small for the request.
 	BOOL GrowNow(u32 used_prefix_bytes, u32 required_end_bytes);
 
-	// True high-water for the shared streams, same idea as VK_ConstantRing::frame_peak. R_DStreams.h's vk_frame_begin() calls this
-	// with mPosition as its first statement, before mPosition resets to 0 for the new frame: the only moment mPosition still reads
-	// "how full did last frame's slice get" instead of "nothing written yet this frame".
-
-	// frame_peak_max is never reset, with the Device.dwFrame it happened on. `position` is the stream's own unit (_VertexStream's
-	// mPosition is bytes, _IndexStream's is an index count); every peak below is in bytes. The shared dynamic index stream also
-	// prints the periodic "VK dyn streams" line from here, after the vertex stream's call of the same frame, when the debug gate
-	// is on.
-	// Out of line (unlike VK_ConstantRing's inline sibling): this header is pulled in by R_DStreams.h across every renderer
-	// generation's TUs, most of which never include Device.h, so the Device.dwFrame read belongs in the .cpp.
+	// True high-water for the shared streams. R_DStreams.h's vk_frame_begin() calls this with mPosition as its first statement,
+	// before mPosition resets to 0 for the new frame: the only moment mPosition still reads "how full did last frame's slice get"
+	// instead of "nothing written yet this frame".
+	// frame_peak_max is never reset. `position` is the stream's own unit (_VertexStream's mPosition is bytes, _IndexStream's is
+	// an index count); every peak below is in bytes. The shared dynamic index stream also prints the periodic "VK dyn streams"
+	// line from here, after the vertex stream's call of the same frame, when the debug gate is on.
 	void NoteFrameHighWater(u32 position);
 	// Folds a frame's fill level into the peaks without the periodic line: teardown uses it for the frame that never reached
 	// another frame begin.
 	void FoldPeak(u32 position);
-	u32 FramePeak() const { return frame_peak; }
 	u32 FramePeakMax() const { return frame_peak_max; }
-	u32 FramePeakMaxFrame() const { return frame_peak_max_frame; }
 	// Largest single-frame fill since the last ResetWindowPeak(), in bytes.
 	u32 WindowPeak() const { return window_peak; }
 	void ResetWindowPeak() { window_peak = 0; }
 
-	// Never-reset count of successful grows this run (VK_ConstantRing::grows' counterpart for the mid-frame-wrap growth path).
+	// Never-reset count of successful grows this run (mid-frame growth, see GrowNow).
 	u32 Grows() const { return grows; }
 
 private:
@@ -103,9 +97,7 @@ private:
 	BOOL            m_coherent = TRUE;
 	shared_str      m_name;
 
-	u32             frame_peak = 0;
 	u32             frame_peak_max = 0;
-	u32             frame_peak_max_frame = 0;
 	u32             window_peak = 0;
 	u32             grows = 0;
 };

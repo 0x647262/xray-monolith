@@ -5,30 +5,12 @@
 #include "stdafx.h"
 #include "vkHW.h"
 #include "vkHW_internal.h"
-#include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
-#include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
-#include "vkBarrier.h"
-#include "vkGpuPhaseTimer.h"
-#include "vkGpuProfiler.h"
-#include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
-#include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
-#include "vkRenderTarget.h"
-#include "vkConstantRing.h"
-#include "vkIndirectRing.h"
-#include "vkTexture.h"
+#include "vkRenderTarget.h" // RenderTargetsVK.CollectGarbage on the swapchain OOM retry
+#include "vkTexture.h" // TexturesVK.CollectGarbage, same retry
 #include "vkLog.h"
-#include "vkStreamline.h"
-#include "vkDraw.h"
-#include "vkFeatureBits.h"
-#include "vkHash.h"
-#include "../xrRenderVK/vkDebugGate.h"
+#include "vkWsi.h" // WsiVK
 #include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
 #include <algorithm>
-#include <condition_variable>
-#include <map>
-#include <mutex>
-#include <thread>
-#include <unordered_map>
 
 //	HDR10 surface-format negotiation, R5's counterpart of R4's hdr10 branch. R4 negotiates one HDR pair
 //	(DXGI_FORMAT_R10G10B10A2_UNORM + RGB_FULL_G2084_NONE_P2020, checked with CheckColorSpaceSupport) and falls

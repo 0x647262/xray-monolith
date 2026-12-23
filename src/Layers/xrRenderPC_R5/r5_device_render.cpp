@@ -43,7 +43,6 @@
 #include "r5_bus_lifecycle.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRenderVK/vkStreamline.h"
 #include "../xrRenderVK/vkConstantTable.h"
 #include "../xrRenderVK/vkVertexLayout.h"
 #include "../xrRenderVK/vkConstantRing.h"
@@ -379,7 +378,7 @@ static void r5_reset_format_u32(char* out, size_t cap, bool valid, u32 v)
 // (VK_RenderTargets::SnapshotMemory, VK_TextureRegistry::SnapshotMemory, VK_HW::SnapshotResetMemory,
 // r5_vk_residency_telemetry) takes and releases its own owner lock, so no two owner locks are held at once and
 // the sample is not one atomic instant: a worker can mutate live/retired/residency state between two reads.
-// rt.retire_min/retire_max are Retired::timeline_value keys (the timeline value a retiree becomes safe to free
+// rt.retire_min/retire_max are Retired::stamp.frame keys (the timeline value a retiree becomes safe to free
 // at), never byte sizes. tex byte fields are RecordBytes() estimates and tex.candidate_* is a subset of
 // tex.live_*, never additive. hw.staging_* covers only NoteStagingAlloc/NoteStagingFree-tracked transient
 // buffers; persistent video staging is untracked.
@@ -1109,9 +1108,9 @@ public:
 			                         : why.c_str());
 		}
 		R_ASSERT(FrameLoopVK.Create());
-		//	16 MB per frame in flight. A single $Globals block is ~7.6 KB and a frame issues thousands of draws, so a
-		//	slice sized for the menu runs dry mid-frame on a real level, and everything after the ring is exhausted
-		//	silently loses its constants, including the UI, which draws last.
+		//	16 MB per frame in flight to start. A single $Globals block is ~7.6 KB and a frame issues thousands of
+		//	draws, so a slice sized for the menu runs dry mid-frame on a real level. Draws past the end of the slice
+		//	then go through the ring's emergency spill buffer until it grows at the next frame boundary.
 		R_ASSERT(ConstantRingVK.Create(16 * 1024 * 1024));
 		//	Optional (null when multiDrawIndirect is absent or the allocation fails; Alloc() then returns nullptr and
 		//	callers fall back to direct draws), so no R_ASSERT.

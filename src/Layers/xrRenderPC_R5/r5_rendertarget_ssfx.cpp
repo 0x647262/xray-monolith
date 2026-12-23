@@ -46,11 +46,9 @@
 #include "../xrRender/du_sphere_part.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
 #include "r5_rendertarget_internal.h"
-#include "r5_internal.h" // calcLOD
 
 #include "../xrRenderVK/vkGpuProfiler.h" // R5_GPU_SUBZONE
 extern Fvector4 ps_ssfx_ao_setup1;
-extern Fvector4 ps_ssfx_fog;
 extern int ps_ssfx_is_underground;
 
 //////////////////////////////////////////////////////////////////////////
@@ -82,11 +80,9 @@ static STextureList* g_ssfxao_blur_tex_from_temp3 = nullptr;
 
 //	Shared copy stage: a one-line passthrough draw that backs the history saves and
 //	scratch refreshes of AO, IL, SSR, SSS, fog scattering, the scene/generic_temp pair and
-//	rt_ssfx_prevPos. R4 does these with CopyResource; this render graph has no equivalent
-//	entry point outside r5_transfer_blit (swapchain/rtPDA/rtSVP captures, a heavier
-//	barrier-explicit path), so the copy is a draw through the same texture-sample path as
-//	every other pass. Callers try r5_ssfx_copy_direct (vkCmdCopyImage) first and fall
-//	back to this draw.
+//	rt_ssfx_prevPos. R4 does these with CopyResource. Callers try r5_ssfx_copy_direct
+//	(vkCmdCopyImage) first and fall back to this draw, which also serves a pair that
+//	transfer declines.
 static VkShaderModule g_ssfx_copy_ps = VK_NULL_HANDLE;
 static vkState* g_ssfx_copy_state = nullptr;
 static R_constant_table g_ssfx_copy_table;
@@ -143,7 +139,7 @@ void r5_ssfxao_shutdown()
 //	Fixed-function tail + sampler bank shared by every SSFX AO/IL corpus draw: the common
 //	bank (r5_pp_prog_samplers: smp_nofilter/smp_rtlinear/smp_linear/smp_base) plus
 //	smp_jitter (POINT/WRAP), R4's r_dx10Sampler("smp_jitter") on ssfx_ao.ps/
-//	ssfx_ao_blur.ps. ssao_init's prog_sampler uses the same POINT/WRAP pair for the same
+//	ssfx_ao_blur.ps. ssao_init programs the same POINT/WRAP pair for the same
 //	tiling-noise reason.
 static BOOL r5_ssfx_ao_il_state(R_constant_table& table, LPCSTR required, vkState*& out)
 {
@@ -174,12 +170,9 @@ BOOL CRenderTarget::ssfx_copy_init()
 	if (!r5_pp_fixed_function_state(g_ssfx_copy_table, "smp_nofilter", g_ssfx_copy_state))
 		return FALSE;
 
-	R_constant* c_img = g_ssfx_copy_table.get("s_image");
+	const R_constant* c_img = r5_require_constant(g_ssfx_copy_table, "s_image", "VK ssfx: 's_image' missing from ssfx copy reflection");
 	if (!c_img)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx: 's_image' missing from ssfx copy reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfx_copy_tex_from_temp);
 	xr_delete(g_ssfx_copy_tex_from_position);
 	xr_delete(g_ssfx_copy_tex_from_temp2);
@@ -188,51 +181,49 @@ BOOL CRenderTarget::ssfx_copy_init()
 	xr_delete(g_ssfx_copy_tex_from_generic_temp);
 	xr_delete(g_ssfx_copy_tex_from_ssfx_sss_tmp);
 	g_ssfx_copy_tex_from_temp = xr_new<STextureList>();
-	g_ssfx_copy_tex_from_temp->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx_temp->pTexture));
+	r5_bind_tex(*g_ssfx_copy_tex_from_temp, *c_img, rt_ssfx_temp->pTexture);
 	g_ssfx_copy_tex_from_position = xr_new<STextureList>();
-	g_ssfx_copy_tex_from_position->push_back(std::make_pair(u32(c_img->samp.index), rt_Position->pTexture));
-	if (rt_ssfx_temp2)
+	r5_bind_tex(*g_ssfx_copy_tex_from_position, *c_img, rt_Position->pTexture);
+	if (r5_rt_has_image(rt_ssfx_temp2))
 	{
 		g_ssfx_copy_tex_from_temp2 = xr_new<STextureList>();
-		g_ssfx_copy_tex_from_temp2->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx_temp2->pTexture));
+		r5_bind_tex(*g_ssfx_copy_tex_from_temp2, *c_img, rt_ssfx_temp2->pTexture);
 	}
 	if (r5_rt_has_image(rt_ssfx))
 	{
 		g_ssfx_copy_tex_from_ssfx = xr_new<STextureList>();
-		g_ssfx_copy_tex_from_ssfx->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx->pTexture));
+		r5_bind_tex(*g_ssfx_copy_tex_from_ssfx, *c_img, rt_ssfx->pTexture);
 	}
 	if (r5_rt_has_image(rt_scene))
 	{
 		g_ssfx_copy_tex_from_scene = xr_new<STextureList>();
-		g_ssfx_copy_tex_from_scene->push_back(std::make_pair(u32(c_img->samp.index), rt_scene->pTexture));
+		r5_bind_tex(*g_ssfx_copy_tex_from_scene, *c_img, rt_scene->pTexture);
 	}
 	if (r5_rt_has_image(rt_ssfx_generic_temp))
 	{
 		g_ssfx_copy_tex_from_generic_temp = xr_new<STextureList>();
-		g_ssfx_copy_tex_from_generic_temp->push_back(std::make_pair(u32(c_img->samp.index),
-		                                                            rt_ssfx_generic_temp->pTexture));
+		r5_bind_tex(*g_ssfx_copy_tex_from_generic_temp, *c_img, rt_ssfx_generic_temp->pTexture);
 	}
 	if (r5_rt_has_image(rt_ssfx_sss_tmp))
 	{
 		g_ssfx_copy_tex_from_ssfx_sss_tmp = xr_new<STextureList>();
-		g_ssfx_copy_tex_from_ssfx_sss_tmp->push_back(std::make_pair(u32(c_img->samp.index),
-		                                                            rt_ssfx_sss_tmp->pTexture));
+		r5_bind_tex(*g_ssfx_copy_tex_from_ssfx_sss_tmp, *c_img, rt_ssfx_sss_tmp->pTexture);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx: copy stage ready");
 	return TRUE;
 }
 
-//	The two halves of R4's CopyResource, for sections that precede the shared copy stage
-//	in this translation unit. The caller owns the destination target and the render
-//	scope; this owns the pass, the reflection and the draw.
+//	The shared copy stage for the other r5_rendertarget*.cpp files: a source list for a
+//	texture, and the draw. The caller owns the destination target and the render scope;
+//	this owns the pass, the reflection and the draw.
 STextureList* r5_ssfx_copy_list(const ref_texture& src)
 {
 	const R_constant* C = g_ssfx_copy_table.get("s_image");
 	if (!C || !src)
 		return nullptr;
 	STextureList* list = xr_new<STextureList>();
-	list->push_back(std::make_pair(u32(C->samp.index), src));
+	r5_bind_tex(*list, *C, src);
 	return list;
 }
 
@@ -250,7 +241,7 @@ void r5_ssfx_copy_blit(STextureList* src)
 //	rt_ssfx_generic_temp). g_SsfxCopyPS is a raw point sample at 1:1 uv, so the transfer
 //	yields identical pixels without a render scope, pipeline or descriptor update.
 //	Returns FALSE with nothing recorded when VK_RenderTargets::CopyColor declines
-//	(unknown view, format/extent mismatch, MSAA, depth, volume); the caller then runs the
+//	(unknown view, format/extent mismatch, depth, volume); the caller then runs the
 //	draw path above. The raw End + invalidate_RT pair is mandatory: End bypasses RCache,
 //	so without the dirty flag the next set_RT_apply early-outs on its unchanged staged
 //	bindings, never reopens a scope, and every following draw is dropped for having no
@@ -617,8 +608,7 @@ static void r5_bind_pos_special(STextureList* list, R_constant_table& table)
 	CRT* rt = r5_ssfx_pos_special();
 	if (!rt || !rt->pTexture)
 		return;
-	if (const R_constant* c = table.get("s_pos_special"))
-		list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
+	r5_bind_tex(*list, table, "s_pos_special", rt->pTexture);
 }
 
 BOOL CRenderTarget::ssfxao_init()
@@ -641,27 +631,18 @@ BOOL CRenderTarget::ssfxao_init()
 	if (!r5_ssfx_ao_il_state(g_ssfxao_blur_table, "smp_nofilter", g_ssfxao_blur_state))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
-	R_constant* c_pos = g_ssfxao_build_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxao_build_table, "s_position",
+		"VK ssfx_ao: 's_position' missing from ssfx_ao reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_ao: 's_position' missing from ssfx_ao reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxao_build_tex);
 	g_ssfxao_build_tex = xr_new<STextureList>();
-	g_ssfxao_build_tex->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "s_motion_vectors", rt_MotionVectors);
-	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "ssfx_ao", rt_ssfx_ao);
-	bind_if(g_ssfxao_build_tex, g_ssfxao_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_tex(*g_ssfxao_build_tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxao_build_tex, g_ssfxao_build_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxao_build_tex, g_ssfxao_build_table, "ssfx_ao", rt_ssfx_ao);
+	r5_bind_rt(*g_ssfxao_build_tex, g_ssfxao_build_table, "s_prev_pos", rt_ssfx_prevPos);
 	r5_bind_pos_special(g_ssfxao_build_tex, g_ssfxao_build_table);
-	if (const R_constant* J = g_ssfxao_build_table.get("jitter0"))
-		g_ssfxao_build_tex->push_back(std::make_pair(u32(J->samp.index), r5_shared_ssao_jitter(0)));
+	r5_bind_tex(*g_ssfxao_build_tex, g_ssfxao_build_table, "jitter0", r5_shared_ssao_jitter(0));
 
 	R_constant* c_pos_b = g_ssfxao_blur_table.get("s_position");
 	R_constant* c_img_b = g_ssfxao_blur_table.get("ao_image");
@@ -673,13 +654,13 @@ BOOL CRenderTarget::ssfxao_init()
 	xr_delete(g_ssfxao_blur_tex_from_temp);
 	xr_delete(g_ssfxao_blur_tex_from_temp3);
 	g_ssfxao_blur_tex_from_temp = xr_new<STextureList>();
-	g_ssfxao_blur_tex_from_temp->push_back(std::make_pair(u32(c_img_b->samp.index), rt_ssfx_temp->pTexture));
-	g_ssfxao_blur_tex_from_temp->push_back(std::make_pair(u32(c_pos_b->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxao_blur_tex_from_temp, g_ssfxao_blur_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_tex(*g_ssfxao_blur_tex_from_temp, *c_img_b, rt_ssfx_temp->pTexture);
+	r5_bind_tex(*g_ssfxao_blur_tex_from_temp, *c_pos_b, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxao_blur_tex_from_temp, g_ssfxao_blur_table, "s_motion_vectors", rt_MotionVectors);
 	g_ssfxao_blur_tex_from_temp3 = xr_new<STextureList>();
-	g_ssfxao_blur_tex_from_temp3->push_back(std::make_pair(u32(c_img_b->samp.index), rt_ssfx_temp3->pTexture));
-	g_ssfxao_blur_tex_from_temp3->push_back(std::make_pair(u32(c_pos_b->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxao_blur_tex_from_temp3, g_ssfxao_blur_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_tex(*g_ssfxao_blur_tex_from_temp3, *c_img_b, rt_ssfx_temp3->pTexture);
+	r5_bind_tex(*g_ssfxao_blur_tex_from_temp3, *c_pos_b, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxao_blur_tex_from_temp3, g_ssfxao_blur_table, "s_motion_vectors", rt_MotionVectors);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_ao: ready");
 	return TRUE;
@@ -740,8 +721,7 @@ BOOL CRenderTarget::phase_ssfx_ao()
 	            g_ssfxao_build_tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	RCache.set_c("ao_setup", ps_ssfx_ao.x, ps_ssfx_ao.y, ps_ssfx_ao.z, ps_ssfx_ao.w);
-	// R4's standard constant binder supplies this to the corpus shader; R5's
-	// direct SPIR-V compile path has no binder, so upload it explicitly.
+	// The same value the standard binder for this name uploads.
 	if (g_ssfxao_build_table.get("ssfx_ao_setup2"))
 		RCache.set_c("ssfx_ao_setup2", ps_ssfx_ao_setup1.x, ps_ssfx_ao_setup1.y,
 		             ps_ssfx_ao_setup1.z, ps_ssfx_ao_setup1.w);
@@ -750,7 +730,7 @@ BOOL CRenderTarget::phase_ssfx_ao()
 				//	R4's Matrix_previous.mul(m_saved_viewproj, Device.mInvView) (Matrix_previous/
 				//	Matrix_current in r4_rendertarget_phase_ssao.cpp, captured once per frame in
 				//	r4_R_render.cpp). RImplementation.m_prev_full (CaptureFrameHistory, r5.h) is the
-				//	equivalent, as the mblur port (g_FinalPS, phase_combine_final) uses.
+				//	equivalent, as phase_combine_final's motion-blur upload uses.
 		Fmatrix m_previous_ao;
 		m_previous_ao.mul(RImplementation.m_prev_full, Device.mInvView);
 		RCache.set_c("m_previous", m_previous_ao);
@@ -873,42 +853,31 @@ BOOL CRenderTarget::ssfxil_init()
 	if (!r5_ssfx_ao_il_state(g_ssfxil_blur_table, "smp_nofilter", g_ssfxil_blur_state))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
-	R_constant* c_pos = g_ssfxil_build_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxil_build_table, "s_position",
+		"VK ssfx_il: 's_position' missing from ssfx_il reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_il: 's_position' missing from ssfx_il reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxil_build_tex);
 	g_ssfxil_build_tex = xr_new<STextureList>();
-	g_ssfxil_build_tex->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxil_build_tex, g_ssfxil_build_table, "s_accumulator", rt_Accumulator);
-	bind_if(g_ssfxil_build_tex, g_ssfxil_build_table, "s_motion_vectors", rt_MotionVectors);
-	bind_if(g_ssfxil_build_tex, g_ssfxil_build_table, "ssfx_ao", rt_ssfx_il);
-	bind_if(g_ssfxil_build_tex, g_ssfxil_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	if (const R_constant* J = g_ssfxil_build_table.get("jitter0"))
-		g_ssfxil_build_tex->push_back(std::make_pair(u32(J->samp.index), r5_shared_ssao_jitter(0)));
+	r5_bind_tex(*g_ssfxil_build_tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "s_accumulator", rt_Accumulator);
+	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "ssfx_ao", rt_ssfx_il);
+	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_tex(*g_ssfxil_build_tex, g_ssfxil_build_table, "jitter0", r5_shared_ssao_jitter(0));
 
-	R_constant* c_img_b = g_ssfxil_blur_table.get("ao_image");
+	const R_constant* c_img_b = r5_require_constant(g_ssfxil_blur_table, "ao_image",
+		"VK ssfx_il: 'ao_image' missing from ssfx_il_blur reflection");
 	if (!c_img_b)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_il: 'ao_image' missing from ssfx_il_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxil_blur_tex_from_temp2);
 	xr_delete(g_ssfxil_blur_tex_from_temp3);
 	g_ssfxil_blur_tex_from_temp2 = xr_new<STextureList>();
-	g_ssfxil_blur_tex_from_temp2->push_back(std::make_pair(u32(c_img_b->samp.index), rt_ssfx_temp2->pTexture));
-	bind_if(g_ssfxil_blur_tex_from_temp2, g_ssfxil_blur_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_tex(*g_ssfxil_blur_tex_from_temp2, *c_img_b, rt_ssfx_temp2->pTexture);
+	r5_bind_rt(*g_ssfxil_blur_tex_from_temp2, g_ssfxil_blur_table, "s_motion_vectors", rt_MotionVectors);
 	g_ssfxil_blur_tex_from_temp3 = xr_new<STextureList>();
-	g_ssfxil_blur_tex_from_temp3->push_back(std::make_pair(u32(c_img_b->samp.index), rt_ssfx_temp3->pTexture));
-	bind_if(g_ssfxil_blur_tex_from_temp3, g_ssfxil_blur_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_tex(*g_ssfxil_blur_tex_from_temp3, *c_img_b, rt_ssfx_temp3->pTexture);
+	r5_bind_rt(*g_ssfxil_blur_tex_from_temp3, g_ssfxil_blur_table, "s_motion_vectors", rt_MotionVectors);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_il: ready");
 	return TRUE;
@@ -1091,7 +1060,7 @@ static u32 r5_ssfxbloom_bind_assets(STextureList* list, R_constant_table& table)
 		}
 		if (!g_ssfxbloom_asset_tex[i])
 			g_ssfxbloom_asset_tex[i].create(g_ssfxbloom_assets[i].path);
-		list->push_back(std::make_pair(u32(c->samp.index), g_ssfxbloom_asset_tex[i]));
+		r5_bind_tex(*list, *c, g_ssfxbloom_asset_tex[i]);
 	}
 	return missing;
 }
@@ -1161,41 +1130,26 @@ BOOL CRenderTarget::ssfxbloom_init()
 	if (!r5_pp_fixed_function_state(g_ssfxbloom_upsample_table, "smp_rtlinear", g_ssfxbloom_upsample_state))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
 	//	Build: CBlender_ssfx_bloom_build E[0].
 	xr_delete(g_ssfxbloom_build_tex);
 	g_ssfxbloom_build_tex = xr_new<STextureList>();
-	bind_if(g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_position", rt_Position);
-	bind_if(g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_scene", rt_blur_2);
-	bind_if(g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_emissive", rt_ssfx_bloom_emissive);
-	bind_if(g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_hud_mask", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_position", rt_Position);
+	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_scene", rt_blur_2);
+	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_emissive", rt_ssfx_bloom_emissive);
+	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_hud_mask", rt_MotionVectors);
 
-		//	Combine: E[1]. R4's shader contract names the completed pyramid s_bloom, not
-		//	s_ssfx_bloom; bind_if silently skips a name the reflection lacks, so a bind under
-		//	only "s_ssfx_bloom" would match nothing and the final combine would run with no
-		//	bloom.
-		//	s_starburst/s_lenscolors/s_ssfx_lensdirt are R4 static fx\ assets bound via
-		//	r5_ssfxbloom_bind_assets (FS.exist-checked; absence degrades only that slot).
-		//	s_emissive is registered to match R4's C.r_dx10Texture("s_emissive",
-		//	r2_RT_ssfx_bloom_emissive) on E[1], but the deployed ssfx_bloom_combine.ps (GAMMA
-		//	corpus) never declares it: the emissive contribution reaches this pass baked into the
-		//	alpha of s_ssfx_bloom/s_bloom (the build pass's "bloom.a is only Emissive"), so R4's
-		//	registration is a dead resource the DX10 reflection drops (r_dx10Texture: `if (!C)
-		//	return;`). bind_if is the same soft-fail shape and never binds.
+	//	Combine: E[1]. R4's blender names the completed pyramid s_bloom, while the GAMMA SSS24 and Atmospherics
+	//	ssfx_bloom_combine.ps declare s_ssfx_bloom, so both names are bound and the one the body lacks is skipped.
+	//	s_starburst/s_lenscolors/s_ssfx_lensdirt are R4 static fx\ assets bound via r5_ssfxbloom_bind_assets
+	//	(FS.exist-checked; absence degrades only that slot). s_emissive is offered as R4 registers it on E[1], but
+	//	the GAMMA body does not declare it: the emissive contribution reaches this pass in the alpha of the bloom
+	//	pyramid.
 	xr_delete(g_ssfxbloom_combine_tex);
 	g_ssfxbloom_combine_tex = xr_new<STextureList>();
-	//	Both names: the GAMMA SSS24 and Atmospherics ssfx_bloom_combine.ps declare
-	//	s_ssfx_bloom, while R4's blender still names s_bloom. bind_if skips
-	//	whichever one the body lacks.
-	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom", rt_ssfx_bloom_tmp2);
-	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_ssfx_bloom", rt_ssfx_bloom_tmp2);
-	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom_lens", rt_ssfx_bloom_lens);
-	bind_if(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_emissive", rt_ssfx_bloom_emissive);
+	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom", rt_ssfx_bloom_tmp2);
+	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_ssfx_bloom", rt_ssfx_bloom_tmp2);
+	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom_lens", rt_ssfx_bloom_lens);
+	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_emissive", rt_ssfx_bloom_emissive);
 	{
 		const u32 missing = r5_ssfxbloom_bind_assets(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table);
 		if (missing)
@@ -1208,7 +1162,7 @@ BOOL CRenderTarget::ssfxbloom_init()
 		//	as combine above (shared g_ssfxbloom_asset_tex via r5_ssfxbloom_bind_assets).
 	xr_delete(g_ssfxbloom_flares_tex);
 	g_ssfxbloom_flares_tex = xr_new<STextureList>();
-	bind_if(g_ssfxbloom_flares_tex, g_ssfxbloom_flares_table, "s_emissive", rt_ssfx_bloom_emissive);
+	r5_bind_rt(*g_ssfxbloom_flares_tex, g_ssfxbloom_flares_table, "s_emissive", rt_ssfx_bloom_emissive);
 	r5_ssfxbloom_bind_assets(g_ssfxbloom_flares_tex, g_ssfxbloom_flares_table);
 
 	//	Downsample, R4's six sources: bloom1, tmp2, tmp4, tmp8, tmp16, tmp32.
@@ -1218,7 +1172,7 @@ BOOL CRenderTarget::ssfxbloom_init()
 	{
 		xr_delete(g_ssfxbloom_downsample_tex[i]);
 		g_ssfxbloom_downsample_tex[i] = xr_new<STextureList>();
-		bind_if(g_ssfxbloom_downsample_tex[i], g_ssfxbloom_downsample_table, "s_bloom", *down_src[i]);
+		r5_bind_rt(*g_ssfxbloom_downsample_tex[i], g_ssfxbloom_downsample_table, "s_bloom", *down_src[i]);
 	}
 
 	//	Upsample, R4's five (s_downsample, s_bloom) pairs.
@@ -1230,8 +1184,8 @@ BOOL CRenderTarget::ssfxbloom_init()
 	{
 		xr_delete(g_ssfxbloom_upsample_tex[i]);
 		g_ssfxbloom_upsample_tex[i] = xr_new<STextureList>();
-		bind_if(g_ssfxbloom_upsample_tex[i], g_ssfxbloom_upsample_table, "s_downsample", *up_ds[i]);
-		bind_if(g_ssfxbloom_upsample_tex[i], g_ssfxbloom_upsample_table, "s_bloom", *up_bl[i]);
+		r5_bind_rt(*g_ssfxbloom_upsample_tex[i], g_ssfxbloom_upsample_table, "s_downsample", *up_ds[i]);
+		r5_bind_rt(*g_ssfxbloom_upsample_tex[i], g_ssfxbloom_upsample_table, "s_bloom", *up_bl[i]);
 	}
 
 	//	Lens blur, R4's two (s_downsample==s_bloom) self-blur phases: tmp4 then
@@ -1241,8 +1195,8 @@ BOOL CRenderTarget::ssfxbloom_init()
 	{
 		xr_delete(g_ssfxbloom_lensblur_tex[i]);
 		g_ssfxbloom_lensblur_tex[i] = xr_new<STextureList>();
-		bind_if(g_ssfxbloom_lensblur_tex[i], g_ssfxbloom_upsample_table, "s_downsample", *lens_src[i]);
-		bind_if(g_ssfxbloom_lensblur_tex[i], g_ssfxbloom_upsample_table, "s_bloom", *lens_src[i]);
+		r5_bind_rt(*g_ssfxbloom_lensblur_tex[i], g_ssfxbloom_upsample_table, "s_downsample", *lens_src[i]);
+		r5_bind_rt(*g_ssfxbloom_lensblur_tex[i], g_ssfxbloom_upsample_table, "s_bloom", *lens_src[i]);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_bloom: ready");
@@ -1426,7 +1380,7 @@ BOOL CRenderTarget::ssfxvolcombine_init()
 	const bool accum_ok = r5_rt_has_image(rt_ssfx_accum), local_ok = r5_rt_has_image(rt_ssfx_volumetric);
 	if (!accum_ok || !local_ok)
 	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volcombine: scratch targets unavailable (accum=%s local=%s), mounted combine disabled", rt_ssfx_accum ? "ok" : "null", rt_ssfx_volumetric ? "ok" : "null");
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volcombine: scratch targets unavailable (accum=%s local=%s), mounted combine disabled", accum_ok ? "ok" : "null", local_ok ? "ok" : "null");
 		return FALSE;
 	}
 	if (!pp_stage_init("stub_screen_space", "ssfx_volumetric_combine",
@@ -1451,10 +1405,8 @@ BOOL CRenderTarget::ssfxvolcombine_init()
 	}
 	xr_delete(g_ssfxvolcombine_tex);
 	g_ssfxvolcombine_tex = xr_new<STextureList>();
-	g_ssfxvolcombine_tex->push_back(
-	    std::make_pair(u32(c_buffer->samp.index), rt_ssfx_accum->pTexture));
-	g_ssfxvolcombine_tex->push_back(
-	    std::make_pair(u32(c_point->samp.index), rt_ssfx_volumetric->pTexture));
+	r5_bind_tex(*g_ssfxvolcombine_tex, *c_buffer, rt_ssfx_accum->pTexture);
+	r5_bind_tex(*g_ssfxvolcombine_tex, *c_point, rt_ssfx_volumetric->pTexture);
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_volcombine: ready");
 	return TRUE;
 }
@@ -1469,19 +1421,16 @@ BOOL CRenderTarget::ssfxvolblur_init()
 		return FALSE;
 	if (!r5_pp_fixed_function_state(g_ssfxvolblur_table, "smp_rtlinear", g_ssfxvolblur_state))
 		return FALSE;
-	R_constant* c_vol = g_ssfxvolblur_table.get("vol_buffer");
+	const R_constant* c_vol = r5_require_constant(g_ssfxvolblur_table, "vol_buffer",
+		"VK ssfx_volblur: 'vol_buffer' missing from ssfx_volumetric_blur reflection");
 	if (!c_vol)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volblur: 'vol_buffer' missing from ssfx_volumetric_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxvolblur_tex_from_vol);
 	xr_delete(g_ssfxvolblur_tex_from_tmp);
 	g_ssfxvolblur_tex_from_vol = xr_new<STextureList>();
-	g_ssfxvolblur_tex_from_vol->push_back(std::make_pair(u32(c_vol->samp.index), rt_ssfx_volumetric->pTexture));
+	r5_bind_tex(*g_ssfxvolblur_tex_from_vol, *c_vol, rt_ssfx_volumetric->pTexture);
 	g_ssfxvolblur_tex_from_tmp = xr_new<STextureList>();
-	g_ssfxvolblur_tex_from_tmp->push_back(
-	    std::make_pair(u32(c_vol->samp.index), rt_ssfx_volumetric_tmp->pTexture));
+	r5_bind_tex(*g_ssfxvolblur_tex_from_tmp, *c_vol, rt_ssfx_volumetric_tmp->pTexture);
 
 	if (!r5_fullscreen_vs())
 		return FALSE;
@@ -1497,8 +1446,7 @@ BOOL CRenderTarget::ssfxvolblur_init()
 		return FALSE;
 	xr_delete(g_ssfxresize_tex_from_volumetric);
 	g_ssfxresize_tex_from_volumetric = xr_new<STextureList>();
-	g_ssfxresize_tex_from_volumetric->push_back(
-	    std::make_pair(u32(c_img->samp.index), rt_ssfx_volumetric->pTexture));
+	r5_bind_tex(*g_ssfxresize_tex_from_volumetric, *c_img, rt_ssfx_volumetric->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_volblur: ready");
 	return TRUE;
@@ -1594,9 +1542,8 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 //	holds data.
 //
 //	Two of the gloss body's uniforms are not set by R4's phase: they are R4 standard-
-//	binding globals, auto-populated for any blender declaring a same-named uniform, a
-//	mechanism this port's hand-built table lookups bypass. They are bound explicitly below
-//	from the same cvars.
+//	binding globals. The corpus table carries the same binders; the uploads below repeat
+//	them from the same cvars.
 //////////////////////////////////////////////////////////////////////////
 
 static VkShaderModule g_ssfxssr_build_ps = VK_NULL_HANDLE;
@@ -1698,64 +1645,49 @@ BOOL CRenderTarget::ssfxssr_init()
 	if (!g_ssfxssr_blue_noise)
 		g_ssfxssr_blue_noise.create("fx\\blue_noise");
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-	auto bind_if_tex = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_texture& tex)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), tex));
-	};
-
-	R_constant* c_pos = g_ssfxssr_build_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxssr_build_table, "s_position",
+		"VK ssfx_ssr: 's_position' missing from ssfx_ssr reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_ssr: 's_position' missing from ssfx_ssr reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxssr_build_tex);
 	g_ssfxssr_build_tex = xr_new<STextureList>();
-	g_ssfxssr_build_tex->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxssr_build_tex, g_ssfxssr_build_table, "ssr_image", rt_ssfx_ssr);
-	bind_if(g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_rimage", rt_ssfx_generic_temp);
-	bind_if(g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_motion_vectors", rt_MotionVectors);
-	bind_if(g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	bind_if(g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_gloss_data", rt_ssfx_temp3);
+	r5_bind_tex(*g_ssfxssr_build_tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "ssr_image", rt_ssfx_ssr);
+	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_rimage", rt_ssfx_generic_temp);
+	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_gloss_data", rt_ssfx_temp3);
 	if (g_ssfxssr_blue_noise)
-		bind_if_tex(g_ssfxssr_build_tex, g_ssfxssr_build_table, "blue_noise", g_ssfxssr_blue_noise);
+		r5_bind_tex(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "blue_noise", g_ssfxssr_blue_noise);
 		//	The sky cubes the BUILD pass declares (also bound on the gloss table below). Unbound,
 		//	r5_ssfx_ssr would draw with sky_s0/t36 and sky_s1/t37 declared and nothing bound, and
 		//	the draw-time diagnostic (vkDraw.cpp) reports both as reading the cube stand-in, a flat
 		//	substitute for the sky the reflection falls back to when the ray leaves the screen.
-		//	`bind_if_tex` no-ops when the reflected table lacks the name, so this is inert for
+		//	r5_bind_tex no-ops when the reflected table lacks the name, so this is inert for
 		//	corpora whose build body does not declare them.
 	if (g_ssfxssr_sky0)
-		bind_if_tex(g_ssfxssr_build_tex, g_ssfxssr_build_table, "sky_s0", g_ssfxssr_sky0);
+		r5_bind_tex(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "sky_s0", g_ssfxssr_sky0);
 	if (g_ssfxssr_sky1)
-		bind_if_tex(g_ssfxssr_build_tex, g_ssfxssr_build_table, "sky_s1", g_ssfxssr_sky1);
+		r5_bind_tex(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "sky_s1", g_ssfxssr_sky1);
 
 	//	The blur needs 'ssr_image'. Its other inputs depend on the mounted shader: SSS 24's samples the albedo
 	//	as 's_diffuse', the Atmospherics rewrite samples 's_position' and no albedo. R4's blender names ssr_image
 	//	and s_diffuse for both blur passes, and DX11 ignores a name the shader does not declare. It never names
 	//	s_position, so that one gets the position buffer the build pass reads.
-	R_constant* c_img = g_ssfxssr_blur_table.get("ssr_image");
+	const R_constant* c_img = r5_require_constant(g_ssfxssr_blur_table, "ssr_image",
+		"VK ssfx_ssr: 'ssr_image' missing from ssfx_ssr_blur reflection");
 	if (!c_img)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_ssr: 'ssr_image' missing from ssfx_ssr_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxssr_blur_tex_from_ssfx);
 	xr_delete(g_ssfxssr_blur_tex_from_temp);
 	g_ssfxssr_blur_tex_from_ssfx = xr_new<STextureList>();
-	g_ssfxssr_blur_tex_from_ssfx->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx->pTexture));
+	r5_bind_tex(*g_ssfxssr_blur_tex_from_ssfx, *c_img, rt_ssfx->pTexture);
 	g_ssfxssr_blur_tex_from_temp = xr_new<STextureList>();
-	g_ssfxssr_blur_tex_from_temp->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx_temp->pTexture));
+	r5_bind_tex(*g_ssfxssr_blur_tex_from_temp, *c_img, rt_ssfx_temp->pTexture);
 	for (STextureList* blur_inputs : {g_ssfxssr_blur_tex_from_ssfx, g_ssfxssr_blur_tex_from_temp})
 	{
-		bind_if(blur_inputs, g_ssfxssr_blur_table, "s_diffuse", rt_Color);
-		bind_if(blur_inputs, g_ssfxssr_blur_table, "s_position", rt_Position);
+		r5_bind_rt(*blur_inputs, g_ssfxssr_blur_table, "s_diffuse", rt_Color);
+		r5_bind_rt(*blur_inputs, g_ssfxssr_blur_table, "s_position", rt_Position);
 	}
 
 		//	R3\ssfx_ssr_combine.ps (deployed corpus) declares 'ssr_image'/'s_gloss_data' itself
@@ -1778,24 +1710,24 @@ BOOL CRenderTarget::ssfxssr_init()
 	}
 	xr_delete(g_ssfxssr_combine_tex);
 	g_ssfxssr_combine_tex = xr_new<STextureList>();
-	g_ssfxssr_combine_tex->push_back(std::make_pair(u32(c_img_c->samp.index), rt_ssfx_temp2->pTexture));
-	g_ssfxssr_combine_tex->push_back(std::make_pair(u32(c_gloss_c->samp.index), rt_ssfx_temp3->pTexture));
-	g_ssfxssr_combine_tex->push_back(std::make_pair(u32(c_rimage_c->samp.index), rt_ssfx_generic_temp->pTexture));
-	bind_if(g_ssfxssr_combine_tex, g_ssfxssr_combine_table, "s_position", rt_Position);
+	r5_bind_tex(*g_ssfxssr_combine_tex, *c_img_c, rt_ssfx_temp2->pTexture);
+	r5_bind_tex(*g_ssfxssr_combine_tex, *c_gloss_c, rt_ssfx_temp3->pTexture);
+	r5_bind_tex(*g_ssfxssr_combine_tex, *c_rimage_c, rt_ssfx_generic_temp->pTexture);
+	r5_bind_rt(*g_ssfxssr_combine_tex, g_ssfxssr_combine_table, "s_position", rt_Position);
 
 	xr_delete(g_ssfxssr_gloss_tex);
 	g_ssfxssr_gloss_tex = xr_new<STextureList>();
-	bind_if(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_position", rt_Position);
-	bind_if(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_diffuse", rt_Color);
-	bind_if(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_position", rt_Position);
+	r5_bind_rt(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_diffuse", rt_Color);
+	r5_bind_rt(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_motion_vectors", rt_MotionVectors);
 	if (r5_shared_env0())
-		bind_if_tex(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "env_s0", r5_shared_env0());
+		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "env_s0", r5_shared_env0());
 	if (r5_shared_env1())
-		bind_if_tex(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "env_s1", r5_shared_env1());
+		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "env_s1", r5_shared_env1());
 	if (g_ssfxssr_sky0)
-		bind_if_tex(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "sky_s0", g_ssfxssr_sky0);
+		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "sky_s0", g_ssfxssr_sky0);
 	if (g_ssfxssr_sky1)
-		bind_if_tex(g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "sky_s1", g_ssfxssr_sky1);
+		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "sky_s1", g_ssfxssr_sky1);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_ssr: ready");
 	return TRUE;
@@ -1964,40 +1896,29 @@ BOOL CRenderTarget::ssfxsss_init()
 	if (!r5_ssfx_ao_il_state(g_ssfxsss_blur_table, "smp_nofilter", g_ssfxsss_blur_state))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
-	R_constant* c_pos = g_ssfxsss_build_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxsss_build_table, "s_position",
+		"VK ssfx_sss: 's_position' missing from ssfx_sss reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_sss: 's_position' missing from ssfx_sss reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxsss_build_tex);
 	g_ssfxsss_build_tex = xr_new<STextureList>();
-	g_ssfxsss_build_tex->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_motion_vectors", rt_MotionVectors);
-	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "sss_image", rt_ssfx_sss);
-	bind_if(g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_tex(*g_ssfxsss_build_tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "sss_image", rt_ssfx_sss);
+	r5_bind_rt(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_prev_pos", rt_ssfx_prevPos);
 	r5_bind_pos_special(g_ssfxsss_build_tex, g_ssfxsss_build_table);
-	if (const R_constant* J = g_ssfxsss_build_table.get("jitter0"))
-		g_ssfxsss_build_tex->push_back(std::make_pair(u32(J->samp.index), r5_shared_ssao_jitter(0)));
+	r5_bind_tex(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "jitter0", r5_shared_ssao_jitter(0));
 
-	R_constant* c_img = g_ssfxsss_blur_table.get("sss_image");
+	const R_constant* c_img = r5_require_constant(g_ssfxsss_blur_table, "sss_image",
+		"VK ssfx_sss: 'sss_image' missing from ssfx_sss_blur reflection");
 	if (!c_img)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_sss: 'sss_image' missing from ssfx_sss_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxsss_blur_tex_from_ssfx);
 	xr_delete(g_ssfxsss_blur_tex_from_temp);
 	g_ssfxsss_blur_tex_from_ssfx = xr_new<STextureList>();
-	g_ssfxsss_blur_tex_from_ssfx->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx->pTexture));
+	r5_bind_tex(*g_ssfxsss_blur_tex_from_ssfx, *c_img, rt_ssfx->pTexture);
 	g_ssfxsss_blur_tex_from_temp = xr_new<STextureList>();
-	g_ssfxsss_blur_tex_from_temp->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx_temp->pTexture));
+	r5_bind_tex(*g_ssfxsss_blur_tex_from_temp, *c_img, rt_ssfx_temp->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_sss: ready");
 	return TRUE;
@@ -2083,10 +2004,9 @@ void CRenderTarget::ssfx_sss_clear()
 //	occupant table is a static side table keyed by light pointer. It is re-validated
 //	against the live light list's membership on every call, by pointer VALUE and never by
 //	dereference, so a light destroyed since it was assigned a slot is dropped without
-//	touching freed memory. R4's two cached distance fields collapse to one camera distance
-//	computed per call (there is nowhere to cache them here). R4's sort comparator is not a
-//	strict weak ordering (undefined behaviour to sort with), so the sort below ports its
-//	INTENT, priority first and distance as the tiebreaker, with a valid comparator.
+//	touching freed memory. R4 caches two camera distances on the light (distance and
+//	distance_lpos); here each walk computes them into its candidate list. The sort is R4's
+//	SortLights: priority first, then distance.
 //
 //	Writes the buffer the local-light accumulation bodies sample: accum_init binds this
 //	target to their reflections and phase_accumulate uploads each light's slot by name.
@@ -2142,7 +2062,7 @@ static bool r5_ssfxsssext_visible(CLight_R5* L)
 	return false;
 }
 
-//	Not R4's SortLights verbatim; see the section header.
+//	R4's SortLights.
 static bool r5_ssfxsssext_sort(const SSSExtCandidate& a, const SSSExtCandidate& b)
 {
 	if (a.priority != b.priority)
@@ -2191,10 +2111,9 @@ BOOL CRenderTarget::ssfxsssext_init()
 		//	Missing-asset preflight: local-light SSS is optional GAMMA content, absent on a vanilla
 		//	install far more often than broken. Checked directly (same probe shape as
 		//	r5_setup_shader_options' o.ssfx_sss install check) so an absent corpus returns FALSE
-		//	silently; phase_ssfx_sss_ext's catch is then the only log an absent install produces
-		//	(one-time DedicatedOnly), rather than r5_pp_corpus_compile's generic "%s.ps not in this
-		//	install" MainAndDedicated path used by every other corpus stage (which have no
-		//	install-optional distinction). pp_stage_init below still logs MainAndDedicated for a
+		//	silently, leaving phase_ssfx_sss_ext's one-time DedicatedOnly line as the only record,
+		//	instead of the MainAndDedicated errors the corpus loader raises for every other stage
+		//	(which have no install-optional distinction). pp_stage_init below still logs for a
 		//	genuine compile/reflection failure on a corpus that exists: that is a real bug and
 		//	stays loud.
 	string_path ssfxsssext_fn;
@@ -2216,21 +2135,13 @@ BOOL CRenderTarget::ssfxsssext_init()
 	if (!r5_pp_fixed_function_state(g_ssfxsssext_combine_table, "smp_nofilter", g_ssfxsssext_combine_state))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
-	R_constant* c_pos = g_ssfxsssext_build_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxsssext_build_table, "s_position",
+		"VK ssfx_sss_ext: 's_position' missing from ssfx_sss_ext reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_sss_ext: 's_position' missing from ssfx_sss_ext reflection");
 		return FALSE;
-	}
 		//	The per-light payload this producer exists to deliver: a build shader missing either
 		//	would still draw (and copy out a history frame) with every light's contribution
-		//	silently dropped. Required, not bind_if, because that is "runs but wrong", not the
+		//	silently dropped. Required, not optional, because that is "runs but wrong", not the
 		//	logged no-op the guard is for.
 	if (!g_ssfxsssext_build_table.get("lights_data") || !g_ssfxsssext_build_table.get("id_offset"))
 	{
@@ -2240,22 +2151,20 @@ BOOL CRenderTarget::ssfxsssext_init()
 	xr_delete(g_ssfxsssext_build_tex_ext);
 	xr_delete(g_ssfxsssext_build_tex_ext2);
 	g_ssfxsssext_build_tex_ext = xr_new<STextureList>();
-	g_ssfxsssext_build_tex_ext->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
-	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext);
-	bind_if(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_tex(*g_ssfxsssext_build_tex_ext, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext);
+	r5_bind_rt(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
 	r5_bind_pos_special(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table);
-	if (const R_constant* J = g_ssfxsssext_build_table.get("jitter0"))
-		g_ssfxsssext_build_tex_ext->push_back(std::make_pair(u32(J->samp.index), r5_shared_ssao_jitter(0)));
+	r5_bind_tex(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "jitter0", r5_shared_ssao_jitter(0));
 
 	g_ssfxsssext_build_tex_ext2 = xr_new<STextureList>();
-	g_ssfxsssext_build_tex_ext2->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
-	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext2);
-	bind_if(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_tex(*g_ssfxsssext_build_tex_ext2, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext2);
+	r5_bind_rt(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
 	r5_bind_pos_special(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table);
-	if (const R_constant* J = g_ssfxsssext_build_table.get("jitter0"))
-		g_ssfxsssext_build_tex_ext2->push_back(std::make_pair(u32(J->samp.index), r5_shared_ssao_jitter(0)));
+	r5_bind_tex(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "jitter0", r5_shared_ssao_jitter(0));
 
 		//	Both halves of the combine are required: a combine element missing either input would
 		//	still draw with the other treated as absent (an unbound optional slot reads transparent
@@ -2269,8 +2178,8 @@ BOOL CRenderTarget::ssfxsssext_init()
 	}
 	xr_delete(g_ssfxsssext_combine_tex);
 	g_ssfxsssext_combine_tex = xr_new<STextureList>();
-	g_ssfxsssext_combine_tex->push_back(std::make_pair(u32(c_img1->samp.index), rt_ssfx_sss_ext->pTexture));
-	g_ssfxsssext_combine_tex->push_back(std::make_pair(u32(c_img2->samp.index), rt_ssfx_sss_ext2->pTexture));
+	r5_bind_tex(*g_ssfxsssext_combine_tex, *c_img1, rt_ssfx_sss_ext->pTexture);
+	r5_bind_tex(*g_ssfxsssext_combine_tex, *c_img2, rt_ssfx_sss_ext2->pTexture);
 
 	//	Targets are zero-initialised on creation: force the white clear before any read.
 	g_ssfxsssext_bank_dirty[0] = g_ssfxsssext_bank_dirty[1] = true;
@@ -2286,15 +2195,14 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		[&]
 		{
 						//	Missing-asset guard: degrade to a logged no-op, never a crash. rt_ssfx_sss_tmp keeps
-						//	whatever it last held (or its create-time zero seed), and the return value tells
-						//	the CRender::Render call site not to expect a fresh mask this frame.
+						//	whatever it last held (or its create-time zero seed).
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_sss_ext: setup failed, local-light SSS stays idle");
 		});
 	if (!m_ssfxsssext_ready)
 		return FALSE;
 
 		//	Slot admission/eviction: R4's LightSlot[8] reconciliation loop, adapted per the section
-		//	header. Re-evaluated every other frame, R4's sss_currentframe throttle.
+		//	header. Re-evaluated every third frame, R4's sss_currentframe throttle.
 	static xr_vector<SSSExtCandidate> candidates;
 		//	Census: considered/candidates/admitted are refreshed only on a check_membership walk
 		//	(the throttle above), so the printed numbers reflect the last real evaluation. They
@@ -2650,7 +2558,7 @@ void CRenderTarget::ssfx_sss_ext_clear()
 //	never runs, so its dangling-pointer re-validation never runs either, and a light
 //	destroyed while the feature is disabled would leave a stale, possibly reused-address
 //	pointer in g_ssfxsssext_slot[]. Failing closed here costs nothing while the feature is
-//	live (the producer repopulates every slot from a fresh v_all_lights scan every other
+//	live (the producer repopulates every slot from a fresh v_all_lights scan every third
 //	frame) and removes the only path by which a new CLight_R5 at a reused address could
 //	inherit a stranger's old slot.
 //////////////////////////////////////////////////////////////////////////
@@ -2823,7 +2731,7 @@ BOOL CRenderTarget::ssfx_ice_snapshot()
 		return FALSE;
 
 	//	CopyColor is legal mid-G-buffer once the scope is closed; it declines (format or extent
-	//	mismatch, MSAA) with nothing recorded, which leaves the previous frame's content in the
+	//	mismatch) with nothing recorded, which leaves the previous frame's content in the
 	//	destination - said once, because the ice shader then fades against stale data.
 	RenderScopeVK.End(cmd);
 	const BOOL color_copied =
@@ -3016,8 +2924,7 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 	}
 
 		//	"Save Frame": copies the reflection the build above left in rt_ssfx_temp into
-		//	rt_ssfx_water, R4's persistent slot for the (out-of-scope) FINAL water material's
-		//	later read.
+		//	rt_ssfx_water, R4's persistent slot for the final water material's later read.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
 	if (!r5_ssfx_copy_direct(rt_ssfx_temp, rt_ssfx_water) && m_ssfx_copy_ready && g_ssfx_copy_tex_from_temp)
 	{
@@ -3107,28 +3014,24 @@ BOOL CRenderTarget::ssfxwater_init()
 	if (!g_ssfxwater_height)
 		g_ssfxwater_height.create("fx\\water_height");
 
-	R_constant* c_blur = g_ssfxwater_blur_table.get("water_buffer");
+	const R_constant* c_blur = r5_require_constant(g_ssfxwater_blur_table, "water_buffer",
+		"VK ssfx_water: 'water_buffer' missing from ssfx_water_blur reflection");
 	if (!c_blur)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_water: 'water_buffer' missing from ssfx_water_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxwater_blur_tex_from_temp);
 	xr_delete(g_ssfxwater_blur_tex_from_temp2);
 	g_ssfxwater_blur_tex_from_temp = xr_new<STextureList>();
-	g_ssfxwater_blur_tex_from_temp->push_back(std::make_pair(u32(c_blur->samp.index), rt_ssfx_temp->pTexture));
+	r5_bind_tex(*g_ssfxwater_blur_tex_from_temp, *c_blur, rt_ssfx_temp->pTexture);
 	g_ssfxwater_blur_tex_from_temp2 = xr_new<STextureList>();
-	g_ssfxwater_blur_tex_from_temp2->push_back(std::make_pair(u32(c_blur->samp.index), rt_ssfx_temp2->pTexture));
+	r5_bind_tex(*g_ssfxwater_blur_tex_from_temp2, *c_blur, rt_ssfx_temp2->pTexture);
 
-	R_constant* c_noblur = g_ssfxwater_noblur_table.get("water_buffer");
+	const R_constant* c_noblur = r5_require_constant(g_ssfxwater_noblur_table, "water_buffer",
+		"VK ssfx_water: 'water_buffer' missing from ssfx_water_noblur reflection");
 	if (!c_noblur)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_water: 'water_buffer' missing from ssfx_water_noblur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxwater_noblur_tex);
 	g_ssfxwater_noblur_tex = xr_new<STextureList>();
-	g_ssfxwater_noblur_tex->push_back(std::make_pair(u32(c_noblur->samp.index), rt_ssfx_temp2->pTexture));
+	r5_bind_tex(*g_ssfxwater_noblur_tex, *c_noblur, rt_ssfx_temp2->pTexture);
 
 		//	The waves list is what phase_ssfx_water_waves gates its draw on. A body that generates
 		//	the waves procedurally (SSS24's Voronoi ssfx_water_waves.ps reflects no resource) has
@@ -3144,7 +3047,7 @@ BOOL CRenderTarget::ssfxwater_init()
 		if (g_ssfxwater_height)
 		{
 			g_ssfxwater_waves_tex = xr_new<STextureList>();
-			g_ssfxwater_waves_tex->push_back(std::make_pair(u32(c_waves->samp.index), g_ssfxwater_height));
+			r5_bind_tex(*g_ssfxwater_waves_tex, *c_waves, g_ssfxwater_height);
 		}
 	}
 	else
@@ -3275,8 +3178,8 @@ void CRenderTarget::phase_ssfx_water_waves()
 	if (!m_ssfxwater_ready || !g_ssfxwater_waves_tex || RImplementation.m_water.empty())
 		return;
 
-		//	R4's 512x512 viewport matches rt_ssfx_water_waves's create-time size, so
-		//	r5_set_single_RT gives the correct viewport (the policy stated in the bloom section).
+		//	rt_ssfx_water_waves is 512x512 on this path and r5_set_single_RT takes the viewport
+		//	from it (the policy stated in the bloom section). R4 draws its waves at 256x256.
 	RCache.set_VS(g_ssfxwater_waves_vs);
 	r5_set_single_RT(rt_ssfx_water_waves->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_water_waves, "ssfx_water waves");
@@ -3341,36 +3244,26 @@ BOOL CRenderTarget::ssfxfog_init()
 	if (!r5_pp_fixed_function_state(g_ssfxfog_blur_table, "smp_rtlinear", g_ssfxfog_blur_state))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
-	R_constant* c_pos = g_ssfxfog_main_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxfog_main_table, "s_position",
+		"VK ssfx_fog: 's_position' missing from ssfx_fog_scattering reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_fog: 's_position' missing from ssfx_fog_scattering reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxfog_main_tex);
 	g_ssfxfog_main_tex = xr_new<STextureList>();
-	g_ssfxfog_main_tex->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxfog_main_tex, g_ssfxfog_main_table, "s_image", rt_scene);
-	bind_if(g_ssfxfog_main_tex, g_ssfxfog_main_table, "s_blur_2", rt_blur_2);
+	r5_bind_tex(*g_ssfxfog_main_tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxfog_main_tex, g_ssfxfog_main_table, "s_image", rt_scene);
+	r5_bind_rt(*g_ssfxfog_main_tex, g_ssfxfog_main_table, "s_blur_2", rt_blur_2);
 
-	R_constant* c_img = g_ssfxfog_blur_table.get("s_image");
+	const R_constant* c_img = r5_require_constant(g_ssfxfog_blur_table, "s_image",
+		"VK ssfx_fog: 's_image' missing from ssfx_fog_scattering_blur reflection");
 	if (!c_img)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_fog: 's_image' missing from ssfx_fog_scattering_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxfog_blur_tex_from_scene);
 	xr_delete(g_ssfxfog_blur_tex_from_blur4);
 	g_ssfxfog_blur_tex_from_scene = xr_new<STextureList>();
-	g_ssfxfog_blur_tex_from_scene->push_back(std::make_pair(u32(c_img->samp.index), rt_scene->pTexture));
+	r5_bind_tex(*g_ssfxfog_blur_tex_from_scene, *c_img, rt_scene->pTexture);
 	g_ssfxfog_blur_tex_from_blur4 = xr_new<STextureList>();
-	g_ssfxfog_blur_tex_from_blur4->push_back(std::make_pair(u32(c_img->samp.index), rt_blur_4->pTexture));
+	r5_bind_tex(*g_ssfxfog_blur_tex_from_blur4, *c_img, rt_blur_4->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_fog: ready");
 	return TRUE;
@@ -3492,24 +3385,17 @@ BOOL CRenderTarget::ssfxmblur_init()
 	if (!r5_pp_fixed_function_state(g_ssfxmblur_table, "smp_nofilter", g_ssfxmblur_state))
 		return FALSE;
 
-	R_constant* c_pos = g_ssfxmblur_table.get("s_position");
+	const R_constant* c_pos = r5_require_constant(g_ssfxmblur_table, "s_position",
+		"VK ssfx_mblur: 's_position' missing from ssfx_motion_blur reflection");
 	if (!c_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_mblur: 's_position' missing from ssfx_motion_blur reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxmblur_tex);
 	g_ssfxmblur_tex = xr_new<STextureList>();
-	g_ssfxmblur_tex->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
+	r5_bind_tex(*g_ssfxmblur_tex, *c_pos, rt_Position->pTexture);
 		//	R4's r2_RT_generic0 is R5's rt_scene (the substitute used in the fog section too).
-	bind_if(g_ssfxmblur_tex, g_ssfxmblur_table, "s_image", rt_scene);
+	r5_bind_rt(*g_ssfxmblur_tex, g_ssfxmblur_table, "s_image", rt_scene);
 		//	R4's r2_RT_ssfx_motion_vectors is R5's rt_MotionVectors.
-	bind_if(g_ssfxmblur_tex, g_ssfxmblur_table, "ssfx_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxmblur_tex, g_ssfxmblur_table, "ssfx_motion_vectors", rt_MotionVectors);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_mblur: ready");
 	return TRUE;
@@ -3526,10 +3412,10 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 		return FALSE;
 
 		//	The frame-start criterion ("first frame contains no garbage"): R4 has NO such guard
-		//	here. Matrix_previous/Matrix_current are static locals holding their default
-		//	construction on the first frame after a level load (see g_FinalPS's mblur() port for
-		//	the R4 citation). R5's CaptureFrameHistory contract lets every temporal consumer gate
-		//	on it instead, as g_FinalPS's mblur_on does and this pass does.
+		//	here, its previous view-projection being a function static, initialised once per
+		//	process: empty on the first frame, and after a level load the last frame of the
+		//	previous level. R5 gates on CaptureFrameHistory's m_history_valid, as
+		//	phase_combine_final's motion blur does.
 	if (!RImplementation.m_history_valid)
 		return FALSE;
 
@@ -3540,16 +3426,15 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 	r5_set_pass(g_ssfxmblur_state, g_ssfxmblur_ps, "r5_ssfx_mblur", &g_ssfxmblur_table, g_ssfxmblur_tex);
 
 		//	R4's Matrix_current/Matrix_previous: THIS frame's projection alone, and last frame's
-		//	full transform composed with THIS frame's inverse view; same derivation as g_FinalPS's
-		//	mblur() port.
+		//	full transform composed with THIS frame's inverse view, as in phase_combine_final.
 	Fmatrix m_previous_mblur;
 	m_previous_mblur.mul(RImplementation.m_prev_full, Device.mInvView);
 	RCache.set_c("m_current", Device.mProject);
 	RCache.set_c("m_previous", m_previous_mblur);
 
 		//	"ssfx_timedelta"/"ssfx_motionblur" are R4 standard-binding globals, not set by R4's
-		//	phase_ssfx_motion_blur; bound explicitly here with the same values, as fog scattering
-		//	does for "ssfx_fog".
+		//	phase_ssfx_motion_blur; bound explicitly here over the standard binders, as fog
+		//	scattering does for "ssfx_fog". ssfx_timedelta's .y (the frame index) is uploaded as 0.
 	RCache.set_c("ssfx_timedelta", Device.fTimeDelta, 0.f, 0.f, 0.f);
 	RCache.set_c("ssfx_motionblur", ps_ssfx_motionblur);
 
@@ -3566,12 +3451,8 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 		//	the shared "ssfx copy back" utility from the fog section, reused; its
 		//	rt_ssfx_generic_temp source list already exists.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
-		//	Motion-blur false success: the shader pass above wrote its blurred result into
-		//	rt_ssfx_generic_temp, but nothing downstream reads it until THIS copy lands it in
-		//	rt_scene. A failed copy-back means the blur was computed and thrown away (the frame is
-		//	byte-identical to blur off), so returning TRUE regardless would report success on a
-		//	frame with no observable effect. Propagate the real outcome, with a throttled census
-		//	note so a persistent copy-back failure is diagnosable.
+		//	The blur reaches the frame only through this copy into rt_scene. FALSE, with a throttled
+		//	note so a persistent failure is diagnosable, when neither copy path is available.
 	if (r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_scene))
 		return TRUE;
 	if (m_ssfx_copy_ready && g_ssfx_copy_tex_from_generic_temp)
@@ -3635,35 +3516,28 @@ BOOL CRenderTarget::ssfxrain_init()
 
 	//	Ssfx_color_buffer is the one input the shader body definitely samples -
 	//	the required check anchor.
-	R_constant* c_img = g_ssfxrain_table.get("ssfx_color_buffer");
+	const R_constant* c_img = r5_require_constant(g_ssfxrain_table, "ssfx_color_buffer",
+		"VK ssfx_rain: 'ssfx_color_buffer' missing from ssfx_rain reflection");
 	if (!c_img)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_rain: 'ssfx_color_buffer' missing from ssfx_rain reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxrain_tex);
 	g_ssfxrain_tex = xr_new<STextureList>();
 		//	R4's r2_RT_generic0 is R5's rt_scene (substitute as in the fog/motion-blur sections).
-	g_ssfxrain_tex->push_back(std::make_pair(u32(c_img->samp.index), rt_scene->pTexture));
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
+	r5_bind_tex(*g_ssfxrain_tex, *c_img, rt_scene->pTexture);
 		//	s_position: declared by R4's blender for every element but, in this shader version,
-		//	sampled only through screenspace_common.h's included helpers, if at all. Optional
-		//	(bind_if), not a hard requirement.
-	bind_if(g_ssfxrain_tex, g_ssfxrain_table, "s_position", rt_Position);
+		//	sampled only through screenspace_common.h's included helpers, if at all. Optional,
+		//	not a hard requirement.
+	r5_bind_rt(*g_ssfxrain_tex, g_ssfxrain_table, "s_position", rt_Position);
 		//	R4's r2_RT_ssfx_volumetric is R5's rt_ssfx_volumetric, populated earlier this frame by
 		//	phase_ssfx_volumetric_blur's CRender::Render call site (R4's ordering: r4_R_render.cpp
 		//	runs volumetric blur well before phase_combine's rain slot).
-	bind_if(g_ssfxrain_tex, g_ssfxrain_table, "volumetric_buffer", rt_ssfx_volumetric);
+	r5_bind_rt(*g_ssfxrain_tex, g_ssfxrain_table, "volumetric_buffer", rt_ssfx_volumetric);
 		//	R4's r2_RT_ssfx_bloom1: exists only when o.ssfx_bloom created it; declared by R4's
-		//	blender but unreferenced by the deployed ssfx_rain.ps either way, so bind_if's
+		//	blender but unreferenced by the deployed ssfx_rain.ps either way, so the
 		//	missing-reflection skip covers the common case. This guard only avoids dereferencing an
 		//	uncreated ref_rt on an install with SSFX rain but not SSFX bloom.
 	if (rt_ssfx_bloom1)
-		bind_if(g_ssfxrain_tex, g_ssfxrain_table, "bloom_buffer", rt_ssfx_bloom1);
+		r5_bind_rt(*g_ssfxrain_tex, g_ssfxrain_table, "bloom_buffer", rt_ssfx_bloom1);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_rain: ready");
 	return TRUE;
@@ -3759,12 +3633,6 @@ BOOL CRenderTarget::ssfxtaa_init()
 	    !r5_rt_has_image(rt_prev_color))
 		return FALSE;
 
-	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
-	{
-		if (const R_constant* c = table.get(name))
-			list->push_back(std::make_pair(u32(c->samp.index), rt->pTexture));
-	};
-
 	//	E[0] "ssfx_taa_prepare": reads last frame's rt_ssfx_taa + this frame's
 	//	rt_Position/rt_MotionVectors, writes a refined MV+depth+smoothed-
 	//	magnitude buffer.
@@ -3772,17 +3640,15 @@ BOOL CRenderTarget::ssfxtaa_init()
 		return FALSE;
 	if (!r5_pp_fixed_function_state(g_ssfxtaa_prep_table, "smp_linear", g_ssfxtaa_prep_state))
 		return FALSE;
-	R_constant* c_prep_pos = g_ssfxtaa_prep_table.get("s_position");
+	const R_constant* c_prep_pos = r5_require_constant(g_ssfxtaa_prep_table, "s_position",
+		"VK ssfx_taa: 's_position' missing from ssfx_taa_prepare reflection");
 	if (!c_prep_pos)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_taa: 's_position' missing from ssfx_taa_prepare reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxtaa_prep_tex);
 	g_ssfxtaa_prep_tex = xr_new<STextureList>();
-	g_ssfxtaa_prep_tex->push_back(std::make_pair(u32(c_prep_pos->samp.index), rt_Position->pTexture));
-	bind_if(g_ssfxtaa_prep_tex, g_ssfxtaa_prep_table, "s_ssfx_taa", rt_ssfx_taa);
-	bind_if(g_ssfxtaa_prep_tex, g_ssfxtaa_prep_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_tex(*g_ssfxtaa_prep_tex, *c_prep_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxtaa_prep_tex, g_ssfxtaa_prep_table, "s_ssfx_taa", rt_ssfx_taa);
+	r5_bind_rt(*g_ssfxtaa_prep_tex, g_ssfxtaa_prep_table, "s_motion_vectors", rt_MotionVectors);
 
 		//	E[1] "ssfx_taa": the resolve. smp_point is REQUIRED here (unlike motion blur's dead
 		//	declaration): ssfx_taa.ps samples through it throughout (find_closest_fragment_ 3x3's
@@ -3792,51 +3658,47 @@ BOOL CRenderTarget::ssfxtaa_init()
 		return FALSE;
 	if (!r5_pp_fixed_function_state(g_ssfxtaa_resolve_table, "smp_point", g_ssfxtaa_resolve_state))
 		return FALSE;
-	R_constant* c_cur = g_ssfxtaa_resolve_table.get("s_current");
+	const R_constant* c_cur = r5_require_constant(g_ssfxtaa_resolve_table, "s_current",
+		"VK ssfx_taa: 's_current' missing from ssfx_taa reflection");
 	if (!c_cur)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_taa: 's_current' missing from ssfx_taa reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxtaa_resolve_tex_scene);
 	g_ssfxtaa_resolve_tex_scene = xr_new<STextureList>();
-	g_ssfxtaa_resolve_tex_scene->push_back(std::make_pair(u32(c_cur->samp.index), rt_scene->pTexture));
+	r5_bind_tex(*g_ssfxtaa_resolve_tex_scene, *c_cur, rt_scene->pTexture);
 		//	R4's r2_RT_ssfx_taa_pv_frame: R5 reuses the same registry-named buffer, rt_prev_color,
 		//	for E[1]'s "s_previous" read. Correct only because phase_ssfx_taa also writes
 		//	rt_prev_color itself between E[1] and E[2] (see that copy); otherwise this read would
 		//	see whatever CaptureFrameHistory last blitted in, which by then holds THIS frame's
 		//	SHARPENED output.
 	{
-		STextureList* list = g_ssfxtaa_resolve_tex_scene;
-		bind_if(list, g_ssfxtaa_resolve_table, "s_previous", rt_prev_color);
-		bind_if(list, g_ssfxtaa_resolve_table, "s_motion_vectors", rt_ssfx_taa);
-		bind_if(list, g_ssfxtaa_resolve_table, "s_mv", rt_MotionVectors);
-		bind_if(list, g_ssfxtaa_resolve_table, "s_depth", rt_Position);
-		bind_if(list, g_ssfxtaa_resolve_table, "s_previous_depth", rt_ssfx_prevPos);
+		STextureList& list = *g_ssfxtaa_resolve_tex_scene;
+		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_previous", rt_prev_color);
+		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_motion_vectors", rt_ssfx_taa);
+		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_mv", rt_MotionVectors);
+		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_depth", rt_Position);
+		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_previous_depth", rt_ssfx_prevPos);
 				//	3D-scope mask: declared by R4's blender, unreferenced in the deployed ssfx_taa.ps
 				//	body; optional either way.
-		bind_if(list, g_ssfxtaa_resolve_table, "s_ssfx_temp", rt_ssfx_temp);
+		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_ssfx_temp", rt_ssfx_temp);
 	}
 
-		//	E[2] "ssfx_taa_sharp": reads E[1]'s output back (R4's rt_ssfx_prev_frame post-copy;
+		//	E[2] "ssfx_taa_sharp": reads E[1]'s output back (R4's rt_ssfx_taa_pv_frame post-copy;
 		//	R5's rt_ssfx_generic_temp, E[1]'s actual draw destination below).
 	if (!pp_stage_init("stub_screen_space", "ssfx_taa_sharp", "r5_ssfx_taa_sharp", g_ssfxtaa_sharp_table, g_ssfxtaa_sharp_ps, g_ssfxtaa_sharp_vs))
 		return FALSE;
 	if (!r5_pp_fixed_function_state(g_ssfxtaa_sharp_table, "smp_point", g_ssfxtaa_sharp_state))
 		return FALSE;
-	R_constant* c_sharp_cur = g_ssfxtaa_sharp_table.get("s_current");
+	const R_constant* c_sharp_cur = r5_require_constant(g_ssfxtaa_sharp_table, "s_current",
+		"VK ssfx_taa: 's_current' missing from ssfx_taa_sharp reflection");
 	if (!c_sharp_cur)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_taa: 's_current' missing from ssfx_taa_sharp reflection");
 		return FALSE;
-	}
 	xr_delete(g_ssfxtaa_sharp_tex);
 	g_ssfxtaa_sharp_tex = xr_new<STextureList>();
-	g_ssfxtaa_sharp_tex->push_back(std::make_pair(u32(c_sharp_cur->samp.index), rt_ssfx_generic_temp->pTexture));
+	r5_bind_tex(*g_ssfxtaa_sharp_tex, *c_sharp_cur, rt_ssfx_generic_temp->pTexture);
 		//	"Debug" in R4's blender: dead in the deployed ssfx_taa_sharp.ps body; bound if present.
-	bind_if(g_ssfxtaa_sharp_tex, g_ssfxtaa_sharp_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxtaa_sharp_tex, g_ssfxtaa_sharp_table, "s_motion_vectors", rt_MotionVectors);
 
-		//	E[0]'s tail copy (R4's CopyResource(rt_ssfx_taa, rt_ssfx_accum),
+		//	E[0]'s tail copy (R4's CopyResource(rt_ssfx_taa_data, rt_ssfx_accum),
 		//	rendertarget_phase_smaa.cpp): the shared "ssfx copy" shader/state/table with a source
 		//	list bound to rt_ssfx_accum.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
@@ -3847,13 +3709,11 @@ BOOL CRenderTarget::ssfxtaa_init()
 		{
 			xr_delete(g_ssfxtaa_copy_from_accum);
 			g_ssfxtaa_copy_from_accum = xr_new<STextureList>();
-			g_ssfxtaa_copy_from_accum->push_back(
-			    std::make_pair(u32(c_copy_img->samp.index), rt_ssfx_accum->pTexture));
+			r5_bind_tex(*g_ssfxtaa_copy_from_accum, *c_copy_img, rt_ssfx_accum->pTexture);
 
 			xr_delete(g_ssfxtaa_copy_from_resolve);
 			g_ssfxtaa_copy_from_resolve = xr_new<STextureList>();
-			g_ssfxtaa_copy_from_resolve->push_back(
-			    std::make_pair(u32(c_copy_img->samp.index), rt_ssfx_generic_temp->pTexture));
+			r5_bind_tex(*g_ssfxtaa_copy_from_resolve, *c_copy_img, rt_ssfx_generic_temp->pTexture);
 		}
 	}
 
@@ -3938,11 +3798,11 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		    g_generic_temp_last_writer, g_generic_temp_last_writer_frame, Device.dwFrame);
 	}
 
-		//	R4's accumulate copy, same position: `HW.pContext->CopyResource(rt_ssfx_prev_frame,
+		//	R4's accumulate copy, same position: `HW.pContext->CopyResource(rt_ssfx_taa_pv_frame,
 		//	dest_rt)` runs BEFORE the sharpen pass below, so next frame's E[1] resolve blends
 		//	against the UN-sharpened result. R5 reuses rt_prev_color both for that role (E[1]'s
-		//	"s_previous") and as the general previous-composited-frame contract other consumers
-		//	(motion blur, SSR) read. CaptureFrameHistory is the only other writer and runs once at
+		//	"s_previous") and as the previous-composited-frame image any shader can sample by that
+		//	registry name. CaptureFrameHistory is the only other writer and runs once at
 		//	end-of-frame, when FinalCompositeSource() already holds THIS frame's SHARPENED output
 		//	(E[2] below writes in place). Without this copy every resolve would blend against an
 		//	already-sharpened history and re-sharpen it, compounding ringing/over-contrast, so
@@ -4025,7 +3885,7 @@ static void r5_ssfxupscale_shutdown()
 static STextureList* upscale_source_list(const R_constant& slot, const ref_texture& source)
 {
 	STextureList* list = xr_new<STextureList>();
-	list->push_back(std::make_pair(u32(slot.samp.index), source));
+	r5_bind_tex(*list, slot, source);
 	return list;
 }
 
@@ -4036,18 +3896,14 @@ BOOL CRenderTarget::ssfx_upscale_sharp_init()
 		return FALSE;
 	if (!r5_pp_fixed_function_state(g_upscale_sharp_table, "smp_point", g_upscale_sharp_state))
 		return FALSE;
-	const R_constant* c_current = g_upscale_sharp_table.get("s_current");
+	const R_constant* c_current = r5_require_constant(g_upscale_sharp_table, "s_current",
+		"VK upscale: 's_current' missing from ssfx_taa_sharp reflection");
 	if (!c_current)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK upscale: 's_current' missing from ssfx_taa_sharp reflection");
 		return FALSE;
-	}
 	xr_delete(g_upscale_sharp_tex);
 	g_upscale_sharp_tex = upscale_source_list(*c_current, rt_upscale_out->pTexture);
 	//	Declared by the shader and unread by its body, as in the TAA sharpen.
-	if (const R_constant* c_motion = g_upscale_sharp_table.get("s_motion_vectors"))
-		g_upscale_sharp_tex->push_back(std::make_pair(u32(c_motion->samp.index), rt_MotionVectors->pTexture));
+	r5_bind_rt(*g_upscale_sharp_tex, g_upscale_sharp_table, "s_motion_vectors", rt_MotionVectors);
 	return TRUE;
 }
 
@@ -4062,13 +3918,10 @@ BOOL CRenderTarget::ssfx_upscale_init()
 		return FALSE;
 	if (!r5_pp_fixed_function_state(g_upscale_scale_table, "smp_rtlinear", g_upscale_scale_state))
 		return FALSE;
-	const R_constant* c_image = g_upscale_scale_table.get("s_image");
+	const R_constant* c_image = r5_require_constant(g_upscale_scale_table, "s_image",
+		"VK upscale: 's_image' missing from the scaling copy reflection");
 	if (!c_image)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK upscale: 's_image' missing from the scaling copy reflection");
 		return FALSE;
-	}
 	xr_delete(g_upscale_scale_from_scene);
 	xr_delete(g_upscale_scale_from_out);
 	g_upscale_scale_from_scene = upscale_source_list(*c_image, rt_scene->pTexture);
@@ -4381,9 +4234,9 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	//	would otherwise build the pipelines inside the first level frame. Targets and order are the live
 	//	phases': AO builds into rt_ssfx_temp and blurs temp3 <-> temp, IL builds into temp2 and blurs
 	//	temp3 <-> temp2, SSR writes temp3 (gloss), rt_ssfx (build), temp and temp2 (blurs) and combines
-	//	into rt_scene, the SSS contact shadow builds into rt_ssfx and blurs temp <-> temp2, fog blurs
-	//	into the two blur targets and draws into rt_ssfx_generic_temp, TAA prepares into rt_ssfx_accum
-	//	and resolves into rt_ssfx_generic_temp.
+	//	into rt_scene, the SSS contact shadow builds into rt_ssfx and blurs into temp then rt_ssfx_sss,
+	//	fog blurs into the two blur targets and draws into rt_ssfx_generic_temp, TAA prepares into
+	//	rt_ssfx_accum and resolves into rt_ssfx_generic_temp.
 	if (o.ssfx_ao)
 	{
 		r5_stage_ensure(rt.m_ssfxao_ready, rt.m_ssfxao_failed, [&] { return rt.ssfxao_init(); },

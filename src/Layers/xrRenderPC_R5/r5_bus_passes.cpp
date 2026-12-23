@@ -15,7 +15,6 @@
 #include "r5_bus_buffers.h"
 #include "r5_rt_ops.h"
 #include "r5_rendertarget.h"
-#include "r5_upscaler.h" // r5_upscaler_active - decides whether the post stage needs its own scene copy
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/FVF.h"
@@ -270,12 +269,12 @@ void bus_pass_check(const bus_pass_run& r, const ShaderBus::lane* l, const xr_ve
 	const ShaderBus::pass_spec& p = r.spec;
 	if (p.cs.size() && r.engine != engine_none)
 	{
-		reason = "compute passes cannot write the scene, albedo, light or heat";
+		reason = "compute passes cannot write the scene";
 		return;
 	}
 	if (r.engine != engine_none && p.pingpong.size())
 	{
-		reason = "repeated pixel passes cannot write the scene, albedo, light or heat";
+		reason = "repeated pixel passes cannot write the scene";
 		return;
 	}
 

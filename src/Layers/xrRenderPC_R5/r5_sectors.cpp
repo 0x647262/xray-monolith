@@ -598,15 +598,8 @@ void TraverseSectors(CSector_R5* seed, const CFrustum& frustum, const Fvector& v
 	if (!seed)
 		return;
 
-	//	A caller without a reusable table (r5_fluid's per-frame query) gets a
-	//	local one: the recursion's bookkeeping lives in it either way.
-	R5_SectorFrustums local;
-	R5_SectorFrustums* fr = out_frustums;
-	if (!fr)
-	{
-		fr = &local;
-		fr->reset(RImplementation.m_sectors.size());
-	}
+	//	The recursion's bookkeeping lives in the caller's table.
+	R5_SectorFrustums* const fr = out_frustums;
 
 	//	Visited-portal table, one slot per (sector, portal-list entry). Sized
 	//	lazily to the level's total; a size change means a different level, so

@@ -74,7 +74,6 @@ enum eR5Phase
 	R5P_smap,       // render_scene_smap (bracketed by its own VK_GpuPhaseScope, not an R5_PHASE scope)
 	R5P_rain,       // render_rain_smap + phase_rain
 	R5P_ssfx_sss,   // phase_ssfx_sss
-	R5P_sky_depth,  // the depth-tested sky/cloud draw into rt_Color
 	R5P_water,      // render_scene_water
 	R5P_distort,    // render_scene_distort
 	R5P_accum,      // phase_accumulate
@@ -234,8 +233,8 @@ struct R5FrameStats
 	// Camera-seeded portal walk of render_scene_static.
 	SectorTraverseStats walk;
 	u32 sectors_reached = 0;
-	// Static visuals: tested, drawn, frustum-culled, HOM-occluded.
-	u32 vis_considered = 0, vis_drawn = 0, vis_culled = 0, vis_occluded = 0;
+	// Static visuals: tested, drawn and culled by the walk (sector, frustum, HOM, LOD).
+	u32 vis_considered = 0, vis_drawn = 0, vis_culled = 0;
 	// Local lights as phase_accumulate admitted them.
 	u32 l_point = 0, l_spot = 0, l_shadowing = 0, l_behind = 0, l_offscreen = 0;
 	u32 l_smap_rendered = 0, l_smap_casters = 0, l_smap_draws = 0, l_vol_spot = 0, l_vol_point = 0;
@@ -422,9 +421,6 @@ public:
 
 // Per-object lighting state is CROS_impl (xrRender/LightTrack.h) on R5 too, the class R1/R2/R4 hand out (CRender::ros_create).
 // ros_create MUST produce only CROS_impl, because apply_object makes R4's unchecked downcast.
-// Lights and glows are stand-ins that hold only what the game sets, not traced state. CTorch dereferences light_create()'s
-// result on the next line, so they must be objects, not nulls. R4's shadow-map slot and dsgraph package do not exist on R5.
-// They still register in the spatial database because ~ISpatialOwner dereferences SpatialComponent unconditionally.
 //
 // One resolved static-caster draw command, the unit CLight_R5::m_static_caster_cache
 // records (see that field for the R4 settle-window port). It holds what
@@ -515,9 +511,8 @@ struct R5CascadeWork
 	//	Counters, reduced into render_scene_smap's frame totals.
 	struct Counters
 	{
-		u32 considered = 0, no_sector = 0, unreached = 0, frustum_culled = 0, ssa_rejected = 0;
-		u32 flora_considered = 0, flora_admitted = 0, flora_no_sector = 0, flora_unreached = 0;
-		u32 flora_frustum = 0, flora_ssa = 0, flora_no_element = 0;
+		u32 considered = 0, frustum_culled = 0, ssa_rejected = 0;
+		u32 flora_considered = 0, flora_admitted = 0, flora_ssa = 0, flora_no_element = 0;
 	} n;
 };
 
@@ -557,10 +552,15 @@ struct R5LightWalkJob
 //	CLight_R5::is_shadowing(), which every shadow-facing consumer calls first.
 extern bool g_r5_noshadows;
 
-//	R4's progressive shadow-LOD curve, the same r_ssaGLOD_start/end pair calcLOD()
-//	uses for geometry, declared here so CLight_R5::get_LOD() can read it.
-//	Computed once per frame in CRender::Calculate(), alongside r_ssaLOD_A/B.
+//	R4's progressive-LOD band, computed once per frame in CRender::Calculate(), alongside r_ssaLOD_A/B.
 extern float r_ssaGLOD_start, r_ssaGLOD_end;
+
+//	R4's screen-area-to-progressive-LOD curve over that band, shared by geometry and CLight_R5::get_LOD(). `R` is unused
+//	in R4's body too; the signature keeps it for call-site parity (`calcLOD(item.ssa, V->vis.sphere.R)`).
+static inline float calcLOD(float ssa, float R)
+{
+	return _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
+}
 
 //	Async per-light occlusion queries (r5_o.light_occq, cleared by -no_occq): a shadowed spot / point face whose stored
 //	verdict is not visible is skipped (shadow render and accumulation); see CRender::light_occq_visible.
@@ -574,6 +574,9 @@ constexpr u32 R5_OCCQ_STALE_FRAMES = 4;
 //	for a spot.
 constexpr u32 R5_OCCQ_FACE_SLOTS = 7;
 
+//	CTorch dereferences light_create()'s result on the next line, so a light must be an object, not a null. R4's
+//	shadow-map slot and dsgraph package do not exist on R5. The constructor creates a spatial component (the light is
+//	never registered in the spatial database) because ~ISpatialOwner dereferences SpatialComponent unconditionally.
 class CLight_R5 : public IRender_Light
 {
 	//	render_smap_static_cached reads and writes m_static_caster_frames/_gen/_cache
@@ -621,7 +624,7 @@ class CLight_R5 : public IRender_Light
 	//	Per-face occlusion state: R4's light::vis (light.h) with the pending bookkeeping moved out of the light; pending
 	//	queries live in CRender::m_occq_pending keyed by (light, face, generation). Defaults are fail-open: visible, test due
 	//	immediately.
-	//	  visible            the stored verdict; true until `hysteresis` consecutive hidden results arrive.
+	//	  visible            the stored verdict; true until R5_OCCQ_HYSTERESIS consecutive hidden results arrive.
 	//	  inv_streak         consecutive Hidden results, saturating at 255.
 	//	  frame2test         Device.dwFrame at/after which the face may be queried again (R4's vis.frame2test).
 	//	  last_result_frame  Device.dwFrame a result for this face last landed (harvest or inside-volume rule); drives the
@@ -665,8 +668,8 @@ private:
 
 	//	The shadow-caster gather's per-light sector seed, lazily resolved from stored_position, plus the dirty bit that
 	//	invalidates it. R4's chain is light::spatial_move() -> get_sectors() -> ISpatial::spatial_updatesector() ->
-	//	::Render->detectSector(sector_point), the entry point this renderer owns. The fields live on CLight_R5 rather than in a
-	//	side table because no ISpatialOwner/SpatialComponent exists to hang the cache off.
+	//	::Render->detectSector(sector_point), the entry point this renderer owns. The fields live on CLight_R5, not on its
+	//	spatial component: the component is never registered, so nothing updates its sector.
 	//	Dirty rule: set_position/set_rotation set a plain 'moved -> stale' bit, cleared by resolve_smap_sector() on the next real
 	//	read (a light that never renders never pays a detectSector probe). m_smap_sector_dirty must stay a conservative
 	//	superset of 'the seed might be stale'; mutable because const-shaped call sites resolve it. The sector-visibility
@@ -754,7 +757,7 @@ private:
 
 	//	IRender_Light::set_ortho/get_ortho. R4's light::export_ builds the spot shadow projection with
 	//	build_projection_ortho when set; build_spot_xform reads it directly (CRender is a friend) to do the same.
-	//	Nothing in xrGame calls set_ortho, so the default is false.
+	//	Lua scripts set it through the light's `ortho` property (xrGame/script_light_script.cpp); false by default.
 	bool m_ortho = false;
 
 	//	Reflected/GI photon-mapped bounce samples. Mirrors shared light.h's indirect vector and photon count minus the
@@ -871,7 +874,7 @@ public:
 	{
 		const float distSQ = Device.vCameraPosition.distance_to_sqr(sphere_P) + EPS;
 		const float ssa = ps_r2_slight_fade * sphere_R / distSQ;
-		return _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
+		return calcLOD(ssa, sphere_R);
 	}
 	//	R4's light::spatial_move POINT/SPOT arms: this light's own registration sphere. POINT is the position/range sphere,
 	//	SPOT the minimal enclosing cone sphere (obtuse, cone >= 90d, versus acute, as R4 branches it). Every consumer that meters
@@ -910,8 +913,8 @@ public:
 	//	consumer reads is_shadowing() first, and unlike get_active() it is not part of IRender_Light, so xrGame never calls it and
 	//	renderer-only admission logic here cannot corrupt gameplay-visible state.
 	//	g_r5_noshadows: R4's suppression, re-tested live.
-	//	get_LOD() > ps_r2_shadow_lod_min: R4's progressive-LOD admission gate. R4 drops a rejected light from the frame
-	//	entirely; R5's admission loop lives in the render-target layer, so a rejected light still accumulates unshadowed.
+	//	get_LOD() > ps_r2_shadow_lod_min: R4's progressive-LOD admission gate. A rejected light is dropped from the frame
+	//	entirely, as on R4: phase_accumulate's admission (r5_accum_admit_light) tests get_LOD() itself.
 	//	R4's other AND term, has_light_visible_from_sectors(*this), is CRender::light_visible_from_sectors (r5_sectors.cpp),
 	//	gated in phase_accumulate's admission loop.
 	bool is_shadowing() const
@@ -1539,10 +1542,8 @@ public:
 	//	By name rather than through RCache.hemi: that caches an R_constant* which the blender recorder only fills while a draw
 	//	applies its table, so on the push-descriptor path the pointer would still belong to the previous shader. A name lookup
 	//	resolves against the table now bound.
-	//	The four constant names apply_lmaterial resolves are interned once as members so a call does table lookups only. Members,
-	//	not function-local statics: the shared_str container is torn down before function-local statics at CRT atexit, so a
-	//	static shared_str would dereference a dead container at shutdown (xrstring.h's note on str_container). Filled lazily on
-	//	first use, released by CRender::destroy().
+	//	The four constant names apply_lmaterial resolves are interned once as members so a call does table lookups only. Filled
+	//	lazily on first use, released by CRender::destroy().
 	shared_str m_lmat_k_base;
 	shared_str m_lmat_k_pos;
 	shared_str m_lmat_k_neg;
@@ -1787,7 +1788,8 @@ public:
 		float distSQ = 0.f;
 	};
 	//	Forward-blended geometry held back from the G-buffer. Unlike water and distortion it draws after the composite, into
-	//	the LDR image the composite wrote (the swapchain; phase_forward_begin binds it), so the tonemap cannot touch it.
+	//	the LDR image the composite wrote (rt_scene while the bloom set is alive, the swapchain otherwise;
+	//	phase_forward_begin binds it), so the tonemap cannot touch it.
 	//	Dynamics carry their world transform; HUD entries also need the HUD projection re-applied at draw time, as in
 	//	render_scene_distort.
 	struct ForwardEntry
@@ -2074,7 +2076,6 @@ public:
 	//	Whether anything distortive drew this frame. The combine multiplies its offset by zero when nothing did, which is what
 	//	makes skipping the rt_Distort clear safe.
 	bool m_distort_active = false;
-	u32 m_distort_count = 0;
 	u32 m_forward_count = 0;
 	//	Latched once per frame in CRender::Render(), where ViewBase is built off Device.mFullTransform (the transform
 	//	CCameraManager::ApplyDevice rewrites on an SVP frame before Render() runs). CRenderDeviceRenderR5::End() reads it through
@@ -2087,21 +2088,20 @@ public:
 	//	vid_restart runs outside CRender::Render(), so the resolution and camera state the next Render() reads may not be settled.
 	bool m_bFirstFrameAfterReset = false;
 
-	//	Previous-frame state the SSFX temporal/screen-space stack reprojects against: the raw VIEW / PROJECT / full VIEW*PROJECT and
-	//	camera position of last frame. R4 stores an already-composed matrix instead: Matrix_previous = (previous full view*project)
-	//	composed with this frame's inverse view, with Matrix_current = this frame's PROJECT alone. That compose needs this frame's
-	//	invView, which exists only at the consumer's call time, so the consumer does it:
-	//	Matrix_previous = m_prev_project.mul(m_prev_view, <that consumer's current invView>). Consumers use the pair as R4's do:
-	//	transform this frame's view-space position by the previous matrix to find where it was last frame, by the current one for
-	//	this frame's clip position, and diff. This is the base/static-pass arm only: the G-buffer PS writes no per-pixel static
-	//	velocity target, rain's forward pass writes velocity/mask into its own motion-vector slot, and the dynamic/skinned arm is
+	//	Previous-frame state the SSFX temporal/screen-space stack reprojects against: the raw VIEW, full VIEW*PROJECT and
+	//	camera position of last frame. R4 composes its Matrix_previous from the previous full view*project and this frame's
+	//	inverse view, with Matrix_current = this frame's PROJECT alone. That compose needs this frame's invView, which each
+	//	consumer takes at its own call time: m_previous.mul(m_prev_full, Device.mInvView), m_current = Device.mProject. They use
+	//	the pair as R4's do: transform this frame's view-space position by the previous matrix to find where it was last frame,
+	//	by the current one for this frame's clip position, and diff. This is the base/static-pass arm only: the G-buffer PS
+	//	writes no per-pixel static velocity target, rain's forward pass writes velocity/mask into its own motion-vector slot, and the dynamic/skinned arm is
 	//	shader-side (see rt_MotionVectors).
 	//	Distinct from the engine's Device.mView_prev/mProject_prev/mFullTransform_prev and RCache.xforms.m_v_prev/m_p_prev, which
 	//	carry no SVP-frame guard that this capture needs.
 	//	Captured at the end of CRender::Render() (CaptureFrameHistory) from this frame's Device.mView/mProject/mFullTransform/
 	//	vCameraPosition. MUST be skipped on an SVP frame (m_svp_frame; R4 guards its capture with the same test) and whenever the
 	//	scene block did not run (menu_only, or !b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
-	Fmatrix m_prev_view = Fidentity, m_prev_project = Fidentity, m_prev_full = Fidentity;
+	Fmatrix m_prev_view = Fidentity, m_prev_full = Fidentity;
 	//	R4's Matrix_Prev_to_Cur: this frame's view * inverse(the last main-camera frame's view), the transform taking a
 	//	view-space point of the previous main frame into this frame's view space. Recomputed once per non-SVP frame, ahead of the
 	//	SSFX AO/SSS/SSS-ext passes that upload it; identity while m_history_valid is false, so an unvalidated m_prev_view is never
@@ -2134,16 +2134,10 @@ public:
 #endif
 	//	Sun shadow, three cascades near to far. The count and extents are R4's: its cascade init sets three cascades and takes
 	//	each size from ps_ssfx_shadow_cascades, default {20, 40, 160}. That cvar lives in shared console code R5 also compiles, so
-	//	it is read live and both renderers follow a change. Half-extents are cached here because the box is built as radius*2
-	//	while R4's `size` is the full extent.
+	//	it is read live and both renderers follow a change.
 	Fmatrix m_sun_xform[R5_SMAP_CASCADES];
-	//	The receiver-side remap R4 applies only to the compare/accumulate matrix, never to the one that rasterizes the shadow
-	//	map: the texel adjust Z row/translation plus tsm bias, re-derived in build_sun_xform. m_sun_xform[c] above must stay the
-	//	raw render/cull matrix (it rasterizes rt_smap; R4 never compares with the raw one). Derived from m_sun_map_xform, not
-	//	m_sun_xform: a cascade that skips its redraw is compared against the map it still holds.
-	Fmatrix m_sun_compare_xform[R5_SMAP_CASCADES];
 	//	R4's m_sun_savematrix: the raw xform cascade c's map was last rendered with. Under ssfx_cascades_delay a cascade keeps
-	//	its map for several frames, and every receiver (compare matrices, the accumulation shadow matrix, the volumetric sun) must
+	//	its map for several frames, and every receiver (the accumulation shadow matrix, the volumetric sun) must
 	//	sample it with this xform, never with m_sun_xform[c], which is this frame's fit and is read only by the hull, the cull and
 	//	the draw itself. Equal to m_sun_xform[c] on every frame the cascade redraws; written by render_scene_smap when it does.
 	Fmatrix m_sun_map_xform[R5_SMAP_CASCADES];
@@ -2154,9 +2148,6 @@ public:
 	//	sun_cull_begin and render_scene_smap. Every bit is set unless o.ssfx_core throttles.
 	u32 m_sun_redraw_mask = 0;
 	CFrustum m_sun_frustum[R5_SMAP_CASCADES];
-	float m_smap_radius[R5_SMAP_CASCADES] = {10.f, 20.f, 80.f};
-	//	Ortho far = dist + full extent, R4's own near/far rather than a shared pullback (see build_sun_xform's banner).
-	float m_smap_far[R5_SMAP_CASCADES] = {0.f, 0.f, 0.f};
 	//	R4's per-cascade `cascade.rays`: the view-frustum-corner rays the fixed convex volume chains from one cascade to the next.
 	//	Cascade 0 always reseeds fresh from the camera frustum (build_sun_xform's `reset_chain`); cascades 1/2 read what the
 	//	previous cascade wrote this same frame, which holds because the walk is strictly 0,1,2 as in R4. Kept on CRender as R4
@@ -2267,7 +2258,6 @@ public:
 	//	Rain shelter map: R4 borrows a sun-smap sub-rect and re-renders the sun afterwards; R5 gives rain its own small target so
 	//	the sun map is never clobbered mid-frame.
 	Fmatrix m_rain_xform;
-	BOOL m_rain_smap_active = FALSE;
 	void render_rain_smap();
 
 	//	Spot shadow maps are tiles of one atlas (Target->rt_spot_smap, o.smapsize square), packed as R4 packs its shared atlas:
@@ -2392,7 +2382,7 @@ public:
 		u32 opens;                 //	RenderScopeVK.Opens() at the first hull
 		u32 depth_clear_frame;     //	frame of the last scope open that cleared depth
 		u32 depth_clear_opens;     //	RenderScopeVK.Opens() at that open
-		LPCSTR depth_clear_who;    //	ClearArmedBy() at that open (may name a later colour-clear armer)
+		LPCSTR depth_clear_who;    //	who last armed a clear by that open (may name a later colour-clear armer)
 		bool open_cleared_depth;   //	the scope the hulls drew in opened with a CLEAR depth/stencil load op
 		bool scope_was_open;       //	a scope was already open when phase_occq entered (false = it had to reopen one)
 		bool scissor_enabled;
@@ -2475,8 +2465,8 @@ public:
 	//	bound the scene and a depth buffer.
 	void render_afterupscaling();
 	//	Hierarchical occlusion map. Self-contained: it reads level.hom into its own CDB tree and software-rasterizes the
-	//	occluders, with no dependency on the sector/portal data R5 does not load. Frustum rejection alone keeps everything the
-	//	camera points at, occluded or not; this is what rejects what is behind a wall.
+	//	occluders, with no dependency on the sector/portal data. Frustum rejection alone keeps everything the camera points at,
+	//	occluded or not; this is what rejects what is behind a wall.
 	CHOM HOM;
 
 	virtual BOOL occ_visible(vis_data& V) { return HOM.visible(V); }
@@ -2509,7 +2499,7 @@ public:
 	//	output count; G-buffer class draws now, forward class is stashed.
 	void r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, const ISpatialShared& ref);
 	// IDSGraphManager stubs for the immediate-mode draw path the dynamic walk uses instead of the dsgraph. add_Dynamic draws now
-	// rather than enqueuing; add_Static is a no-op because the flat walk handles statics.
+	// rather than enqueuing; add_Static is a no-op because render_scene_static walks statics itself.
 	virtual void add_Static(IRenderVisual*, CFrustum&, u32) {}
 	virtual void add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform);
 	virtual void set_Object(IRenderable* O = nullptr);
@@ -2562,8 +2552,8 @@ public:
 	// First frames of each level get a scene report; reset by level_Load, or the first level spends every print and later ones
 	// say nothing.
 	u32 m_scene_reports = 0;
-	// Per-draw CPU cost, split between applying the shader element and recording the draw. Averaged over 600 frames, so a
-	// load-adjacent frame cannot dominate the figure.
+	// Per-draw CPU cost, split between applying the shader element and recording the draw. Averaged over a 10 s wall-clock
+	// window, so a load-adjacent frame cannot dominate the figure.
 	float m_prof_element = 0.f, m_prof_render = 0.f, m_prof_walk = 0.f;
 	u32 m_prof_frames = 0, m_prof_draws = 0;
 	// Flat-walk pass-count mix, accumulated between scene-report ticks and reset when the report prints.
@@ -2607,7 +2597,7 @@ public:
 	//	Presentation is suppressed for the whole SVP frame before Begin() records it (CRenderDeviceRenderR5::Begin), so the scope
 	//	view is captured but never displayed and no restore blit is needed. Defined in r5_rendertarget.cpp.
 	virtual void RenderToTarget(RRT target);
-	//	Captures m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos and blits rt_scene into rt_prev_color (timing contract:
+	//	Captures m_prev_view/m_prev_full/m_prev_cam_pos and blits rt_scene into rt_prev_color (timing contract:
 	//	see m_prev_view). Called from CRender::Render(), only when the scene block rendered and this is not an SVP frame.
 	//	Defined in r5_rendertarget.cpp: the colour blit needs the same transfer-blit helper RenderToTarget does.
 	void CaptureFrameHistory();

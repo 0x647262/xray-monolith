@@ -90,8 +90,8 @@ void VK_ConstantRing::Destroy()
 	}
 	//	Per-run state that steers OnFrameBegin's spill/grow decision. Left over,
 	//	a recreated ring's first frame would read the old run's spill and grow a
-	//	fresh, correctly sized slice. The *_total, frame_peak_max and grows
-	//	counters stay: they are run-wide by design.
+	//	fresh, correctly sized slice. overflows_total stays: it is run-wide by
+	//	design.
 	cursor = 0;
 	slice_base = 0;
 	overflows = 0;
@@ -101,7 +101,6 @@ void VK_ConstantRing::Destroy()
 	spill_used = 0;
 	spill_demand = 0;
 	spill_fail_need = VK_WHOLE_SIZE;
-	frame_peak = 0;
 }
 
 void VK_ConstantRing::OnFrameBegin(u32 frame_index)
@@ -114,22 +113,13 @@ void VK_ConstantRing::OnFrameBegin(u32 frame_index)
 	spill_used = 0;
 	spill_fail_need = VK_WHOLE_SIZE;
 
-		// Capture the true high-water BEFORE cursor resets below: the heartbeat's u32(cursor / 1024)
-		// samples whatever cursor is at print time, not the frame's actual peak use.
-	frame_peak = cursor;
-	if (frame_peak > frame_peak_max)
-	{
-		frame_peak_max = frame_peak;
-		frame_peak_max_frame = Device.dwFrame;
-	}
-
 	// report before clearing: nothing else reads the counters, so zeroing
 	// them silently would hide every genuinely lost or recovered allocation
 	if (overflows)
 	{
 				//	The spill allocation itself failed (real out-of-memory), which growing the primary
 				//	slice would not directly fix either, but try anyway in case it was transient memory
-				//	pressure. The per-occurrence loud line already printed from inside Alloc().
+				//	pressure. Alloc() already logged the first loss of that frame.
 		RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK_ConstantRing: %u draws genuinely lost last frame (slice %llu KB; spill allocation failed)",
 		    overflows, slice_size / 1024);
@@ -209,7 +199,6 @@ void VK_ConstantRing::Grow()
 
 	HWVK.RegisterStaticBuffer(old_buffer, old_alloc);
 	HWVK.DestroyStaticBuffer(old_buffer);
-	++grows;
 #if XR_PROFILER_ENABLED
 	if (xrProfiler::IsConnected())
 	{
@@ -342,7 +331,6 @@ void* VK_ConstantRing::Alloc(VkDeviceSize bytes, u32& out_offset, VkBuffer& out_
 	spill_cursor += aligned;
 	spill_used += aligned;
 	++spills;
-	++spills_total;
 	return p;
 }
 

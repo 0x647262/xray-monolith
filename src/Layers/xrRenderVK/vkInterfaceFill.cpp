@@ -1514,11 +1514,6 @@ xr_string r5_iface_gate_describe(u32 gate)
     return text;
 }
 
-bool r5_iface_needs_fxc(const R5StageIface& producer, const R5StageIface& ps)
-{
-    return 0 != r5_iface_fxc_gate(producer, ps);
-}
-
 void r5_fxc_plan_link(const R5StageIface& producer, const R5StageIface& ps, const R5FxcSignature& producer_sig,
                       const R5FxcSignature& ps_sig, R5LinkPlan& plan)
 {

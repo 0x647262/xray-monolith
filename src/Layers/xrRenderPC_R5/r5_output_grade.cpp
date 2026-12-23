@@ -33,6 +33,7 @@
 #include "../xrRender/SH_Atomic.h" // SVS
 #include "../xrRender/Shader.h"  // STextureList
 #include "../xrRender/tss_def.h" // SimulatorStates
+#include "../xrRenderVK/vkBarrier.h"
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkConstantTable.h"
 #include "../xrRenderVK/vkRenderTarget.h" // RenderScopeVK/RenderTargetsVK, HWVK/FrameLoopVK via vkHW.h
@@ -43,7 +44,7 @@
 
 // Window mode (xrEngine xr_ioc_cmd.cpp): 0 windowed, 1 borderless, 2 fullscreen.
 extern u32 g_screenmode;
-// Windowed/borderless grading gate, defined in xrRender_console.cpp.
+// Windowed/borderless grading gate, defined in r5_console.cpp.
 extern int r__vk_grade_windowed;
 
 // R4's CGammaControl state (xr_effgamma.h), held as plain globals because R5 evaluates the transfer function
@@ -296,29 +297,27 @@ void r5_output_grade_apply()
 	FrameLoopVK.OpenPendingFrameScope();
 	RenderScopeVK.End(cmd);
 
-	// Swapchain as source, scratch as destination with UNDEFINED in and SHADER_READ_ONLY out: the scratch's prior
-	// content is irrelevant, this copy overwrites every texel that is graded.
+	// Swapchain as source, taken from its resting state and handed back (vkBarrier.h); scratch as destination with
+	// UNDEFINED in and SHADER_READ_ONLY out: the scratch's prior content is irrelevant, this copy overwrites every
+	// texel that is graded.
 	//
-	// The scratch barrier keeps the swapchain side's source stages (not NONE): the scratch was sampled by the
-	// previous frame's grade draw, so UNDEFINED -> TRANSFER_DST is a write-after-read against that fragment read
-	// and needs the execution dependency; the image's first-use transition is an asynchronous upload
-	// (VK_RenderTargets::InitialTransition), so no frame can claim "no prior access" either.
+	// The scratch barrier has real source stages (not NONE): the scratch was sampled by the previous frame's grade
+	// draw, so UNDEFINED -> TRANSFER_DST is a write-after-read against that fragment read and needs the execution
+	// dependency; the image's first-use transition is an asynchronous upload (VK_RenderTargets::InitialTransition),
+	// so no frame can claim "no prior access" either.
 	const r5_transfer_side swap_side{swap, w, h,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-		VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		// READ | WRITE, not WRITE alone: SetFrameTarget below reopens with LOAD and no vkCmdBeginRendering runs on
-		// this image in between, so the reopen's read of the still-ungraded backbuffer must be visible to this
-		// barrier.
-		VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+		vk_barrier::k_frame_color_layout, vk_barrier::k_frame_color_layout,
+		vk_barrier::k_frame_color_stage, vk_barrier::k_frame_color_stage,
+		vk_barrier::k_frame_color_write, vk_barrier::k_frame_color_resume};
+	constexpr VkPipelineStageFlags2 scratch_stages =
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 	// Same format and extent (the normal case: the scratch is B8G8R8A8_UNORM at the swapchain's extent, and the
 	// SDR swapchain pick is that format): a plain texel copy. Anything else keeps the converting blit.
 	const bool use_copy = RenderTargetsVK.FormatOf((VkImageView)g_rt_scratch->pRT) == HWVK.swapchain_format &&
 	                      HWVK.swapchain_extent.width == w && HWVK.swapchain_extent.height == h;
 	r5_pass_transfer(cmd, swap_side,
 		{scratch, w, h, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		 swap_side.stage_before, swap_side.stage_after, 0, VK_ACCESS_2_SHADER_READ_BIT},
+		 scratch_stages, scratch_stages, 0, VK_ACCESS_2_SHADER_READ_BIT},
 		use_copy);
 
 	// Reopen with no clear and, when provable, DONT_CARE: the fullscreen triangle overwrites every pixel (no

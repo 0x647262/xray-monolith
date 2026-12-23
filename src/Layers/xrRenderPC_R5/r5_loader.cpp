@@ -34,7 +34,6 @@
 #include "../xrRender/FVF.h" // FVF::F_LIT, the particle vertex layout
 #include "../xrRender/dxEnvironmentRender.h" // CBlender_skybox
 #include "../xrRenderVK/vkVertexDecl.h"
-#include "../xrRenderVK/vkStreamline.h"
 #include "../xrRenderVK/vkVertexLayout.h" // VK_VertexLayout::DeclContradictsVS / FirstUnfedInput - the warm's declaration guards
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait

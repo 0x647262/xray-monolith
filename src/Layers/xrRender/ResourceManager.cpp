@@ -573,8 +573,8 @@ void CResourceManager::SnapshotTextures(shared_str& cursor, u32 batch_size, xr_v
 	u32 scanned = 0;
 	for (; I != m_textures.end() && scanned < batch_size; ++I, ++scanned)
 	{
-		//	A zero count is a texture already in its destructor, waiting for creationGuard to unregister,
-		//	or one no owner has referenced yet. Referencing and releasing it would delete it.
+		//	A zero count is a texture already in its destructor, waiting for creationGuard to unregister:
+		//	it must not be referenced again.
 		if (I->second->try_add_ref())
 			out.push_back(ref_texture(I->second, false));
 	}

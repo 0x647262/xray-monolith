@@ -4,6 +4,7 @@
 #include "vkSamplerCache.h"
 #include "vkHW.h"
 #include "vkLog.h"
+#include "vkPipeline.h" // r5_compare_op
 #include "../xrRenderVK/vkDebugGate.h"
 #include "../xrRender/xrRender_console.h"   // ps_r__tf_Anisotropic
 
@@ -76,24 +77,6 @@ enum
     D3D_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR = 0x95,
     D3D_FILTER_COMPARISON_ANISOTROPIC = 0xd5,
 };
-
-// D3D_COMPARISON_* values come from vkCommonTypes.h (same D3D11 numbering the
-// blender recorder writes into sampler state code).
-static VkCompareOp r5_map_compare(u32 func)
-{
-    switch (func)
-    {
-    case D3D_COMPARISON_NEVER:         return VK_COMPARE_OP_NEVER;
-    case D3D_COMPARISON_LESS:          return VK_COMPARE_OP_LESS;
-    case D3D_COMPARISON_EQUAL:         return VK_COMPARE_OP_EQUAL;
-    case D3D_COMPARISON_LESS_EQUAL:    return VK_COMPARE_OP_LESS_OR_EQUAL;
-    case D3D_COMPARISON_GREATER:       return VK_COMPARE_OP_GREATER;
-    case D3D_COMPARISON_NOT_EQUAL:     return VK_COMPARE_OP_NOT_EQUAL;
-    case D3D_COMPARISON_GREATER_EQUAL: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-    case D3D_COMPARISON_ALWAYS:        return VK_COMPARE_OP_ALWAYS;
-    default:                           return VK_COMPARE_OP_LESS_OR_EQUAL;
-    }
-}
 
 // D3D11_TEXTURE_ADDRESS_MODE values
 enum
@@ -284,21 +267,8 @@ void VK_SamplerCache::ReapCanonLocked(BOOL force)
 {
     if (m_canon_retired.empty())
         return;
-    u64 completed = 0;
-    if (!force)
-        vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-    for (u32 i = 0; i < m_canon_retired.size();)
-    {
-        const RetiredSet& r = m_canon_retired[i];
-        if (force || r.epoch != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire) || r.timeline_value <= completed)
-        {
-            vkFreeDescriptorSets(HWVK.device, r.pool, 1, &r.set);
-            m_canon_retired[i] = m_canon_retired.back();
-            m_canon_retired.pop_back();
-        }
-        else
-            ++i;
-    }
+    vk_reap_retired(m_canon_retired, VK_RetireGate(force != FALSE),
+        [](RetiredSet& r) { vkFreeDescriptorSets(HWVK.device, r.pool, 1, &r.set); });
 }
 
 void VK_SamplerCache::RetireCurrentCanonLocked()
@@ -306,12 +276,11 @@ void VK_SamplerCache::RetireCurrentCanonLocked()
     if (VK_NULL_HANDLE == m_canon_set)
         return;
     //	An open frame may already have bound the set: it is freed once the
-    //	timeline passes that frame (same contract as RetireSuperseded).
+    //	timeline passes that frame (vkRetire.h).
     RetiredSet r;
     r.set = m_canon_set;
     r.pool = m_canon_set_pool;
-    r.timeline_value = FrameLoopVK.timeline_next + 1;
-    r.epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
+    r.stamp = VK_RetireStamp::Frame();
     m_canon_retired.push_back(r);
     m_canon_set = VK_NULL_HANDLE;
     m_canon_set_pool = VK_NULL_HANDLE;
@@ -507,7 +476,8 @@ VkSampler VK_SamplerCache::GetOrCreate(const VK_SamplerDesc& desc)
     sci.anisotropyEnable = (anisotropic && key.maxAnisotropy > 1) ? VK_TRUE : VK_FALSE;
     sci.maxAnisotropy = float(key.maxAnisotropy);
     sci.compareEnable = compare ? VK_TRUE : VK_FALSE;
-    sci.compareOp = compare ? r5_map_compare(key.comparisonFunc) : VK_COMPARE_OP_NEVER;
+    //	comparisonFunc carries D3D11_COMPARISON_FUNC, numbered like D3DCMPFUNC.
+    sci.compareOp = compare ? r5_compare_op(key.comparisonFunc) : VK_COMPARE_OP_NEVER;
     sci.minLod = key.minLod;
     sci.maxLod = key.maxLod;
     sci.borderColor = r5_map_border_color(key.borderColor);
@@ -590,10 +560,9 @@ void VK_SamplerCache::RetireSuperseded(const VkSampler* samplers, u32 count)
     if (!count)
         return;
     xrCriticalSectionGuard guard(m_guard);
-    // timeline_next + 1: the value the CURRENTLY open frame's submit signals.
-    // A state swept mid-frame may already have pushed the old handle into that
-    // frame's command buffer, so the last submitted value would free it early.
-    const u64 value = FrameLoopVK.timeline_next + 1;
+    // A state swept mid-frame may already have pushed the old handle into the
+    // open frame's command buffer.
+    const VK_RetireStamp stamp = VK_RetireStamp::Frame();
     for (u32 i = 0; i < count; ++i)
     {
         for (u32 j = 0; j < m_cache.size(); ++j)
@@ -602,8 +571,7 @@ void VK_SamplerCache::RetireSuperseded(const VkSampler* samplers, u32 count)
                 continue;
             Retired r;
             r.sampler = m_cache[j].sampler;
-            r.timeline_value = value;
-            r.epoch = FrameLoopVK.timeline_epoch.load(std::memory_order_acquire);
+            r.stamp = stamp;
             m_retired.push_back(r);
             m_cache[j] = m_cache.back();
             m_cache.pop_back();
@@ -625,20 +593,8 @@ void VK_SamplerCache::CollectGarbage(BOOL force)
     if (!force && !HasRetired())
         return;
     xrCriticalSectionGuard guard(m_guard);
-    u64 completed = 0;
-    if (!force)
-        vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-    for (u32 i = 0; i < m_retired.size();)
-    {
-        if (force || m_retired[i].epoch != FrameLoopVK.timeline_epoch.load(std::memory_order_acquire) || m_retired[i].timeline_value <= completed)
-        {
-            vkDestroySampler(HWVK.device, m_retired[i].sampler, nullptr);
-            m_retired[i] = m_retired.back();
-            m_retired.pop_back();
-        }
-        else
-            ++i;
-    }
+    vk_reap_retired(m_retired, VK_RetireGate(force != FALSE),
+        [](Retired& r) { vkDestroySampler(HWVK.device, r.sampler, nullptr); });
     m_retired_count.store(u32(m_retired.size()), std::memory_order_relaxed);
 }
 

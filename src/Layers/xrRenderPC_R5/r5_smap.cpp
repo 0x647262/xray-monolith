@@ -379,7 +379,6 @@ void CRender::build_sun_xform(u32 cascade)
 	const float full = (0 == cascade) ? ps_ssfx_shadow_cascades.x
 	                 : (1 == cascade) ? ps_ssfx_shadow_cascades.y
 	                                  : ps_ssfx_shadow_cascades.z;
-	m_smap_radius[cascade] = _max(full, 1.f) * 0.5f;
 
 	//	L_dir/L_pos as R_sun.cpp: built from the adapted sun light's own position (GetSunPosition), which tracks
 	//	camera position only, never facing.
@@ -401,9 +400,6 @@ void CRender::build_sun_xform(u32 cascade)
 	const float dist = light_top_plane.classify(Device.vCameraPosition);
 
 	mdir_Project.build_projection_ortho(full, full, 0.1f, dist + full);
-	//	Stash the real ortho far: the c_shadow_bias derivation in r5_rendertarget_accum.cpp assumes this exact
-	//	`dist + full` form.
-	m_smap_far[cascade] = dist + full;
 
 	//	R_sun.cpp: the viewport matrix the 4-pixel snap below projects into, and its inverse. Both are affine, so
 	//	the Fmatrix::invert(a) 4x3 fast path is exact.
@@ -505,50 +501,10 @@ void CRender::build_sun_xform(u32 cascade)
 	const bool redraw = !o.ssfx_core || !m_history_valid || Device.dwFrame > m_sun_frame[cascade];
 	if (redraw)
 		m_sun_redraw_mask |= 1u << cascade;
-	//	Receivers sample the map as it was drawn: this frame's fit when it redraws, the saved one when it does not
-	//	(R4: X.D.combine = m_sun_savematrix). What is saved is the raw post-snap cull_xform, the same matrix R4
-	//	saves; r5_sun_shadow_xform and the compare matrix below add the receiver-side remap on top of it, as R4's
-	//	m_shadow does. m_sun_xform keeps this frame's fit for the accumulation hull, as R4's cascade.xform does.
-	const Fmatrix& map_xform = redraw ? cull_xform : m_sun_map_xform[cascade];
-
-	//	R4's receiver-side depth remap and TSM bias, built onto a separate compare-only matrix, never onto
-	//	cull_xform/m_sun_xform. R4 renders the shadow map with the raw, unbiased combine (R_sun.cpp,
-	//	RCache.set_xform_project(fuckingsun->X.D.combine)) and applies this remap only on the receiving side
-	//	(accum_direct_cascade's m_shadow): the deliberate receiver-bias anti-acne asymmetry. R5 shares one matrix
-	//	for both roles (render_scene_smap's RCache.set_xform_project(m_sun_xform[c])), so baking the remap into
-	//	m_sun_xform[cascade] would also rescale/bias what is rasterized into rt_smap. m_TexelAdjust's X/Y UV bake
-	//	(0.5/-0.5 diag + 0.5 translate) is not reproduced: scene_shadow's own suv = sc.xy*float2(0.5,-0.5)+0.5
-	//	does it in the shader, so only the Z row (_33 = fRange) and Z translation (_43 = fBias) are ported.
-	{
-		const float depth_scale = (0 == cascade) ? ps_r2_sun_depth_near_scale : ps_r2_sun_depth_far_scale;
-		//	R4's cascade bias: R_sun.cpp sets cascade.bias = cascade.size * -0.0000025f and hands it to
-		//	accum_direct_cascade, the only sun accumulator R_sun.cpp calls. ps_r2_sun_depth_near_bias/far_bias belong
-		//	to the pre-cascade accum_direct paths, which the cascade sun never enters; using them would bias this
-		//	matrix's receivers differently from the sun accumulation, which already carries the cascade bias. `full` is
-		//	this cascade's extent, R4's cascade.size.
-		const float depth_bias = full * -0.0000025f;
-		Fmatrix depth_remap;
-		depth_remap.identity();
-		depth_remap._33 = depth_scale;
-		depth_remap._43 = depth_bias;
-		//	mul(A,B) applies B first, A second (this file's convention, as in cull_xform.mul(mdir_Project,
-		//	mdir_View)): cull_xform (world->raw NDC) runs first, depth_remap (the Z scale+bias) second, the order R4's
-		//	xf_project.mul(m_TexelAdjust, combine) applies.
-		m_sun_compare_xform[cascade].mul(depth_remap, map_xform);
-		//	Tsm-bias: R4's SE_SUN_FAR-only nudge, unconditional on o.HW_smap here since R5's o.HW_smap is TRUE
-		//	(r5_shader_options.cpp). R4 folds it in via m_shadow.mulB_44(bias_t); mulB_44 prepends its argument
-		//	(_matrix.h: this = B*this, so B runs on the input before the existing chain), pushing the compare point
-		//	along the light direction before the shadow projection. R4's L_dir there is view-space
-		//	(accum_direct_cascade's Device.mView.transform_dir); this cascade's L_dir is world-space, matching
-		//	m_sun_compare_xform's world-space input.
-		if (cascade == R5_SMAP_CASCADES - 1)
-		{
-			Fvector tsm_offset; tsm_offset.mul(L_dir, ps_r2_sun_tsm_bias);
-			Fmatrix bias_t;
-			bias_t.translate(tsm_offset);
-			m_sun_compare_xform[cascade].mulB_44(bias_t);
-		}
-	}
+	//	Receivers sample the map as it was drawn (m_sun_map_xform; R4: X.D.combine = m_sun_savematrix) and
+	//	r5_sun_shadow_xform adds R4's receiver-side depth remap and bias on top, as its m_shadow does. m_sun_xform
+	//	keeps this frame's fit for the accumulation hull, as R4's cascade.xform does. The remap must never be baked
+	//	into m_sun_xform: it also rasterizes rt_smap.
 
 	//	Diagnostic for the cascade-fit stability census (logged by the "VK smap cascade" line): the world point the
 	//	final (post-shift, post-snap) cull_xform's clip-space origin maps back to, via one more affine invert
@@ -675,8 +631,8 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		}
 	}
 
-	//	Admission resolve over the walk's output: the flat loop's post-frustum half (r_dsgraph_insert_static's SSA
-	//	gate, element select, pass bound), with the shadow element taken directly.
+	//	Admission resolve over the walk's output (r_dsgraph_insert_static's SSA gate, element select, pass bound), with
+	//	the shadow element taken directly.
 	for (u32 vi : W.cand)
 	{
 		dxRender_Visual* V = Visuals[vi];
@@ -686,33 +642,12 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 
-		//	R4 parity gate, r_dsgraph_insert_static: same exemption, hard cutoff then hash-weighted gradient fade as the
-		//	spot/point/rain walks (apply_ssa_discard in render_smap_static).
+		if (r5_ssa_discard_static(V, ssa))
 		{
-			const ShaderElement* sh_d = V->shader->E[4]._get();
-			const bool exempt =
-			    V->flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive);
-			if (!exempt)
-			{
-				bool reject = ssa < r_ssaDISCARD;
-				if (!reject)
-				{
-					const float fade_start = r_ssaDISCARD * ps_r__ssaDISCARD_fade_k;
-					if (ssa < fade_start)
-					{
-						const float survival = (ssa - r_ssaDISCARD) / (fade_start - r_ssaDISCARD);
-						const float val = GetFvectorHash(V->vis.sphere.P) * (1.f / 4294967296.f);
-						reject = val > _powf(survival, ps_r__ssaDISCARD_exp);
-					}
-				}
-				if (reject)
-				{
-					++W.n.ssa_rejected;
-					if (is_flora)
-						++W.n.flora_ssa;
-					continue;
-				}
-			}
+			++W.n.ssa_rejected;
+			if (is_flora)
+				++W.n.flora_ssa;
+			continue;
 		}
 
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
@@ -767,11 +702,10 @@ void CRender::render_scene_smap()
 	//	the culls overlap the camera walk) is charged to this pass.
 	sun_cull_join();
 
-	//	R2_sun 0 (or any other reason IsSun() reads false this frame) must record no cascade work. Clearing
-	//	m_smap_active_mask means nothing downstream reads a stale cascade: r5_set_scene_shadow_constants
-	//	zero-matrices every cascade and short-circuits c_shadow on an empty mask, and phase_volumetric_sun gates on
-	//	the same mask bit (r5_rendertarget_accum.cpp). The schedule restarts too: when the sun comes back every
-	//	cascade must redraw, because the maps held whatever they held before it went off.
+	//	R2_sun 0 (or any other reason IsSun() reads false this frame) must record no cascade work. The sun accumulation
+	//	and phase_volumetric_sun gate on m_bSUN themselves; m_smap_active_mask only feeds log lines and is cleared so they
+	//	do not name a stale cascade. The schedule restarts too: when the sun comes back every cascade must redraw,
+	//	because the maps held whatever they held before it went off.
 	if (!m_bSUN)
 	{
 		m_smap_active_mask = 0;
@@ -809,9 +743,7 @@ void CRender::render_scene_smap()
 	//	admitted MT_TREE_ST/MT_TREE_PM caster, incrementing the same RCache.stat.r.s_flora accumulator the rs_stats
 	//	FLORA line reads, once per sun cascade a tree is admitted into. Summed across all cascades this call runs,
 	//	not reset per cascade, so the printed totals are this frame's whole-sun-pass flora contribution.
-	u32 flora_smap_considered = 0, flora_smap_admitted = 0, flora_smap_rej_no_sector = 0,
-	    flora_smap_rej_unreached = 0, flora_smap_rej_frustum = 0, flora_smap_rej_ssa = 0,
-	flora_smap_rej_no_element = 0;
+	u32 flora_smap_considered = 0, flora_smap_admitted = 0, flora_smap_rej_ssa = 0, flora_smap_rej_no_element = 0;
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
@@ -884,8 +816,6 @@ void CRender::render_scene_smap()
 		//	across all three cascades; this cascade's slice is the counter's value here versus where the throttled report
 		//	line below reads it.
 		const u32 cascade_considered_before = smap_considered;
-		//	Per-cascade sector-rejection tallies, read by the -dxdebug report at the end of this cascade's visual loop.
-		u32 smap_no_sector = 0, smap_sector_unreached = 0;
 		const u32 cascade_culled_before = smap_frustum_culled;
 		const u32 cascade_ssa_rejected_before = smap_ssa_rejected;
 		const u32 cascade_draws_before = smap_draws;
@@ -907,15 +837,10 @@ void CRender::render_scene_smap()
 
 		//	Serial reduction of everything the cull counted.
 		smap_considered += W.n.considered;
-		smap_no_sector += W.n.no_sector;
-		smap_sector_unreached += W.n.unreached;
 		smap_frustum_culled += W.n.frustum_culled;
 		smap_ssa_rejected += W.n.ssa_rejected;
 		flora_smap_considered += W.n.flora_considered;
 		flora_smap_admitted += W.n.flora_admitted;
-		flora_smap_rej_no_sector += W.n.flora_no_sector;
-		flora_smap_rej_unreached += W.n.flora_unreached;
-		flora_smap_rej_frustum += W.n.flora_frustum;
 		flora_smap_rej_ssa += W.n.flora_ssa;
 		flora_smap_rej_no_element += W.n.flora_no_element;
 		if (RenderDebug::Enabled())
@@ -968,16 +893,6 @@ void CRender::render_scene_smap()
 		//	Submit the open group before anything else touches RCache (the dynamic walk below, the next cascade's
 		//	xforms/scope).
 		replay.finish();
-		if (RenderDebug::Enabled() && (smap_no_sector || smap_sector_unreached))
-		{
-			//	Keyed per cascade like s_sun_sector_last above, so the companion no-sector/sector-unreached line is
-			//	observable for all three cascades.
-			static u32 s_sun_admit_last[R5_SMAP_CASCADES] = {};
-			if (RenderDebug::Throttled(s_sun_admit_last[c], 10000))
-				RendererLog(ELogCategory::Gap, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK sun sectors: cascade %u - %u no-sector, %u sector-unreached "
-				    "(of %u considered this cascade)",
-				    c, smap_no_sector, smap_sector_unreached, smap_considered - cascade_considered_before);
-		}
 
 		//	Actor, NPCs, mutants, physics props. R4 collects them into the same cascade graph the statics go into
 		//	(r__dsgraph_render.cpp r_dsgraph_capture_dynamic, called by R_sun.cpp render_sun_cascade's
@@ -1127,15 +1042,13 @@ void CRender::render_scene_smap()
 		    smap_frustum_culled, smap_ssa_rejected, smap_draws, smap_dyn_considered, m_smap_dyn_draws,
 		    smap_detail_cascades, smap_tsh_draws, Target->SmapCascadeSize(0), Target->SmapCascadeSize(1),
 		    Target->SmapCascadeSize(2));
-		//	Sun-cascade flora census, distinct from render_scene_flat's 'VK flora:' line and render_smap_static's
+		//	Sun-cascade flora census, distinct from render_scene_static's 'VK flora:' line and render_smap_static's
 		//	spot/point/rain one: this is one of three admission paths that feed the same RCache.stat.r.s_flora
 		//	accumulator the rs_stats FLORA line reads (V->Render(LOD), shared FTreeVisual.cpp), so none is the flora
 		//	total alone. All cascades this frame are summed into one line.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK flora sun-smap: %u considered, %u admitted | rejected - %u "
-		    "no-sector, %u unreached, %u frustum, %u ssa-discard, %u "
-		    "no-element (summed over %u cascades)",
-		    flora_smap_considered, flora_smap_admitted, flora_smap_rej_no_sector,
-		    flora_smap_rej_unreached, flora_smap_rej_frustum, flora_smap_rej_ssa,
+		    "ssa-discard, %u no-element (summed over %u cascades)",
+		    flora_smap_considered, flora_smap_admitted, flora_smap_rej_ssa,
 		    flora_smap_rej_no_element, (u32)R5_SMAP_CASCADES);
 		//	Same static population census as render_scene_static's 'VK static census:' line (r5_ssa_bucket, same bucket
 		//	edges and lod quartiles), for the other of the two independently implemented static-admission paths that
@@ -1257,30 +1170,10 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 			continue;
 		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
-		if (apply_ssa_discard)
+		if (apply_ssa_discard && r5_ssa_discard_static(V, ssa))
 		{
-			const ShaderElement* sh_d = V->shader->E[4]._get();
-			const bool exempt =
-			    V->flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive);
-			if (!exempt)
-			{
-				bool reject = ssa < r_ssaDISCARD;
-				if (!reject)
-				{
-					const float fade_start = r_ssaDISCARD * ps_r__ssaDISCARD_fade_k;
-					if (ssa < fade_start)
-					{
-						const float survival = (ssa - r_ssaDISCARD) / (fade_start - r_ssaDISCARD);
-						const float val = GetFvectorHash(V->vis.sphere.P) * (1.f / 4294967296.f);
-						reject = val > _powf(survival, ps_r__ssaDISCARD_exp);
-					}
-				}
-				if (reject)
-				{
-					++ssa_rejected;
-					continue;
-				}
-			}
+			++ssa_rejected;
+			continue;
 		}
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
 		if (!E || E->flags.iPriority / 2 != 0)
@@ -1416,7 +1309,6 @@ void CRender::render_rain_smap()
 		run.flush_demand();
 		replay.finish();
 	}
-	m_rain_smap_active = draws > 0;
 
 	if (RenderDebug::Enabled())
 	{
@@ -1779,8 +1671,6 @@ void CRender::occq_apply_harvest()
 	const u32 n = HWVK.OccqHarvest(slot, res, R5_OCCQ_PER_SLOT);
 	const u32 frame = Device.dwFrame;
 	const u64 epoch = FrameLoopVK.timeline_epoch;
-	//	A face turns hidden only after this many consecutive hidden results; one visible result resets the streak.
-	constexpr u32 hysteresis = 4;
 	OccqPending* row = m_occq_pending[slot];
 	u32 applied_visible = 0, applied_hidden = 0;
 
@@ -1797,10 +1687,9 @@ void CRender::occq_apply_harvest()
 		switch (res[i])
 		{
 		case EOccqResult::Visible:
-			//	!= 0 samples, an intentional difference from R4's `> 4` (light_vis.cpp cullfragments): R4 counts D3D precise
-			//	samples and its threshold is an anti-flicker allowance; a non-precise Vulkan occlusion result is "any sample
-			//	passed" with no count to threshold, so any pass means visible: slightly more conservative than R4, never
-			//	culls more.
+			//	Any passed sample means visible, deliberately short of R4's `> 4` (light_vis.cpp cullfragments): that
+			//	threshold needs exact counts, which a device without precise occlusion queries does not return. Never culls
+			//	more than R4.
 			f.visible = true;
 			f.inv_streak = 0;
 			f.last_result_frame = frame;
@@ -1810,7 +1699,7 @@ void CRender::occq_apply_harvest()
 		case EOccqResult::Hidden:
 			if (f.inv_streak < 255)
 				++f.inv_streak;
-			if (f.inv_streak >= hysteresis)
+			if (f.inv_streak >= R5_OCCQ_HYSTERESIS)
 				f.visible = false;
 			f.last_result_frame = frame;
 			//	R4 re-tests a hidden light on the frame after it reads the result. phase_occq runs later in THIS frame.
@@ -2114,37 +2003,15 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 			continue;
 
 		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
+		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 
-		//	R4 parity gate, r_dsgraph_insert_static: opt-in per caller (see the declaration in r5.h for which callers pass
-		//	true). Same exemption and hard-cutoff-then-gradient-fade shape as render_scene_static's static walk
-		//	(r5_scene.cpp). A caster this rejects is one R4's r_dsgraph_capture_static never drew into its own
-		//	shadow/shelter map either.
-		if (apply_ssa_discard)
+		//	Opt-in per caller (see the declaration in r5.h for which callers pass true). A caster this rejects is one R4's
+		//	r_dsgraph_capture_static never drew into its own shadow/shelter map either.
+		if (apply_ssa_discard && r5_ssa_discard_static(V, ssa))
 		{
-			const ShaderElement* sh_d = V->shader->E[4]._get();
-			const bool exempt =
-			    V->flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive);
-			if (!exempt)
-			{
-				const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
-				bool reject = ssa < r_ssaDISCARD;
-				if (!reject)
-				{
-					const float fade_start = r_ssaDISCARD * ps_r__ssaDISCARD_fade_k;
-					if (ssa < fade_start)
-					{
-						const float survival = (ssa - r_ssaDISCARD) / (fade_start - r_ssaDISCARD);
-						const float val = GetFvectorHash(V->vis.sphere.P) * (1.f / 4294967296.f);
-						reject = val > _powf(survival, ps_r__ssaDISCARD_exp);
-					}
-				}
-				if (reject)
-				{
-					if (out_ssa_rejected)
-						++*out_ssa_rejected;
-					continue;
-				}
-			}
+			if (out_ssa_rejected)
+				++*out_ssa_rejected;
+			continue;
 		}
 
 		ShaderElement* E = rimp_select_sh_static(V, distSQ);
@@ -2191,7 +2058,6 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 				continue;
 			RCache.set_Element(E, iPass);
 			{
-				const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 				const float LOD = calcLOD(ssa, V->vis.sphere.R);
 				set_LOD(LOD);
 				//	Spot/point smap static gather draw: same reasoning as the sun-cascade static caster loop. Stamped right
@@ -2965,7 +2831,7 @@ static void r5_render_point_smap_detail(CLight_R5* L, u32 face)
 	Details->light_sector_visible = saved_sector_visible;
 }
 
-//	One face of the frame's single shadowed point light's caster walk; see r5.h's declaration for the two-tier cull
+//	One face of a shadowed point light's caster walk; see r5.h's declaration for the two-tier cull
 //	(camera-visibility precheck, then per-caster frustum cull) and r5_render_point_smap_detail for the per-face
 //	grass/detail arm. It combines the spot path's static, dynamic and grass/detail stages for one point face. R4
 //	queues the omnipart[f] children as separate entries, never one unit, so each face carries its own admission
@@ -2985,10 +2851,10 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	out_transluent = FALSE;
 	if (face >= 6 || !L)
 		return;
-	//	Reached only when m_point_smap_ok gated us in (phase_accumulate) and L->is_shadowing(). See render_spot_smap
-	//	for why m_point_smap_ok (the accumulate pipeline's reflection check) does not guarantee rt_point_smap[face]
-	//	still holds a target, and why a missing one is a Debug.do_exit rather than a silent early return that would
-	//	leave this face's `shadowed`/`rendered` signals implying a map that does not exist.
+	//	Reached only when m_point_smap_ok gated us in (phase_accumulate) and L->is_shadowing(). That flag is set from
+	//	face 0's target and the shader reflection alone, so faces 1 to 5 can still lack an image here. A missing one
+	//	is a Debug.do_exit: a silent early return would leave this face's `shadowed`/`rendered` signals implying a map
+	//	that does not exist.
 	if (!r5_rt_has_image(Target->rt_point_smap[face]))
 		Debug.do_exit(make_string("VK point shadow: light %p face %u is shadowing but "
 		                          "rt_point_smap[%u] has no target - required map unavailable, "

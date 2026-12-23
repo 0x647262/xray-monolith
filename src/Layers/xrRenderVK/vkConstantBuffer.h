@@ -20,19 +20,17 @@ struct R_constant_load;
 class VK_ConstantBufferShadow
 {
 public:
-        // Reflected block size, set when a shader binds. A write past it is a reflection bug and is dropped,
-        // never grown into.
+        // Reflected block size, set once when the owning table parses the block. A write past it is a reflection
+        // bug and is dropped, never grown into.
     void            Reserve(u32 bytes);
     u32             Size() const { return m_size; }
     const void*     Data() const { return m_data.data(); }
 
         // Set by a write that changed a byte or by a reallocation; a write of the value already held leaves it alone.
     bool            Changed() const { return m_changed; }
-    void            MarkClean() { m_changed = false; }
 
-        // What the bound shader's block needs, as opposed to the capacity (a high-water mark across every shader
-        // that used this stage slot). Uploading the capacity would make a small shader pay for the largest one.
-    u32             ActiveSize() const { return m_active; }
+        // Bytes uploaded and bound for this block: the reflected block size.
+    u32             ActiveSize() const { return m_size; }
 
         // Where this block last landed in the constant ring, and the engine frame of that upload. The ring restarts
         // every frame, so an offset from an earlier frame names storage handed to someone else and must not be reused.
@@ -50,8 +48,8 @@ public:
         m_ring_size = size;
         m_changed = false;
     }
-        // Bytes the cached offset covers. A later binding can ask for a larger block without growing capacity;
-        // reusing the offset would then advertise a range whose tail is other draws' constants.
+        // Bytes the cached offset covers. A draw uploads again when this is short of ActiveSize(), so a bound
+        // range never ends in other draws' constants.
     u32             RingSize() const { return m_ring_size; }
 
     void set(R_constant* C, R_constant_load& L, const Fmatrix& A);
@@ -88,15 +86,12 @@ private:
     bool            m_changed = false;
     // Bytes covered by the cached offset; see RingSize.
     u32             m_ring_size = 0;
-    bool            m_active_logged = false;
         // Ring reuse bookkeeping; see MarkUploaded/RingBuffer. u32(-1) is "never uploaded", which no engine frame
         // number matches. Only the VkBuffer handle is kept (the upload path never reads its data back), for the
         // next draw's descriptor bind.
     VkBuffer        m_ring_buffer = VK_NULL_HANDLE;
     u32             m_ring_offset = 0;
     u32             m_ring_frame = u32(-1);
-    // Current binding's requirement; see ActiveSize.
-    u32             m_active = 0;
     bool            m_overflow_logged = false;
 
     static const u32 lineSize = sizeof(Fvector4);

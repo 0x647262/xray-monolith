@@ -41,20 +41,18 @@ enum class EVkDemandPath : u32
 // vk_demand_flags. A null `pass` is a no-op. Must stay allocation-free, lock-free and lookup-free: no
 // desc_enshure()/DescOf, never touches vk_residency.
 //
-// `size_proxy` is either an ssa value (`sphere.R * sphere.R / distSQ`, as every collecting walk and stash
-// entry carries it), converted to a projected pixel diameter through g_fSCREEN so it lands in the pixel
-// units of r_ssaDISCARD/r_ssaGLOD_start/r_ssaGLOD_end, or, when `flags` carries vkDemandForced, a literal
-// pixel estimate from the caller.
+// `ssa` is `sphere.R * sphere.R / distSQ`, as every collecting walk and stash entry carries it, converted to
+// a projected pixel diameter through g_fSCREEN so it lands in the pixel units of
+// r_ssaDISCARD/r_ssaGLOD_start/r_ssaGLOD_end.
 //
 // This records a fact about an admitted draw; deciding whether it is large enough to demote is the
 // controller's job. `path` is census-only and never reaches CTexture.
-void r5_vk_demand_touch_pass(SPass* pass, float size_proxy, u32 flags, EVkDemandPath path);
+void r5_vk_demand_touch_pass(SPass* pass, float ssa, u32 flags, EVkDemandPath path);
 
 // For call sites that only bind E->passes[0] (RCache.set_Element(E) with no pass index: the
 // distort/water/emissive/forward/scope-lens single-pass drains). Equivalent to
 // r5_vk_demand_touch_pass(E->passes[0]._get(), ssa, flags, path) after the null/empty-passes check.
 //
-// Stash entries must carry their collecting walk's own ssa forward rather than guess: a stash entry's
-// forced Render(1.f) pins the progressive-mesh slide window at max (a geometry-detail choice) and is not
-// evidence that the draw fills the screen.
+// Stash entries must carry their collecting walk's own ssa forward rather than guess that the draw fills
+// the screen.
 void r5_vk_demand_touch_element0(ShaderElement* E, float ssa, u32 flags, EVkDemandPath path);

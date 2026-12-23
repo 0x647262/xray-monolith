@@ -243,8 +243,7 @@ static u32 r5_dest_to_cb_shift(u32 stageFlag)
 // ---------------------------------------------------------------------------
 // Parse cbuffer members and populate R_constant_table. DXC-stripped cbuffers are silent no-ops.
 // ---------------------------------------------------------------------------
-//	r5_vk_b_base spells the CB_Buffer*Shader nibbles as literals to keep the header free of r_constants.h;
-//	the assert fails the build if the enum moves.
+//	r5_vk_b_base spells the CB_Buffer*Shader nibbles as literals; the assert fails the build if the enum moves.
 static_assert(CB_BufferPixelShader == 0x10 && CB_BufferVertexShader == 0x20 &&
               CB_BufferGeometryShader == 0x30 && CB_BufferHullShader == 0x40 &&
               CB_BufferDomainShader == 0x50 && CB_BufferComputeShader == 0x60,
@@ -266,7 +265,7 @@ static R_constant* r5_find_constant(R_constant_table& table, const shared_str& n
 void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
     R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
 {
-    // Enumerate all descriptor bindings to find the uniform buffer ($Globals)
+    // Enumerate all descriptor bindings to find the uniform blocks
     u32 descCount = 0;
     SpvReflectResult sr = spvReflectEnumerateDescriptorBindings(&module, &descCount, nullptr);
     if (sr != SPV_REFLECT_RESULT_SUCCESS || descCount == 0)

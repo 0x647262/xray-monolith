@@ -277,20 +277,16 @@ void CDetailManager::hw_Load_Shaders()
 }
 
 //	Detail census. Device.Statistic->RenderDUMP_DT_Count (reset in hw_Render; see also
-//	hw_Render_dump's PHASE_SMAP early-return) is NOT a per-frame total on either backend: it is
-//	whatever the LAST hw_Render() episode of the frame left, almost always a per-light
-//	PHASE_SMAP shadow pass, not the scene pass (r4_R_render.cpp's render_lights(LP_pending) runs
-//	last; R5's phase_accumulate per-light loop runs after render_scene_smap). Under PHASE_SMAP
-//	the Still dump (var_id 0) early-returns before touching the counter on both backends
-//	(`if (phase == PHASE_SMAP && var_id == 0) return;`), so only the two wave variants
-//	contribute, and the backends differ in how much survives: dx10DetailManager_VS.cpp resets
-//	`= 0` INSIDE hw_Render_dump, once PER dump call, so only the second wave dump survives; this
-//	file resets once per hw_Render episode, before all three dumps, so both wave variants
-//	survive, summed. Same shadow pass, same admitted set, ~2x the displayed count, unrelated to
-//	how much grass is drawn. This census tracks the TRUE per-frame total (every episode, every
-//	variant, never reset mid-frame) alongside the phase/variant split the two resets differ on,
-//	so one log line shows whether a frame's gap is this artifact or a larger admitted list. Fed
-//	from hw_Render_dump's two `Device.Statistic->RenderDUMP_DT_Count +=` sites.
+//	hw_Render_dump's PHASE_SMAP early-return) is NOT a per-frame total: it is whatever the LAST
+//	hw_Render() episode of the frame left, almost always a per-light PHASE_SMAP shadow pass, not
+//	the scene pass (phase_accumulate's per-light loop runs after render_scene_smap). Under
+//	PHASE_SMAP the Still dump (var_id 0) early-returns before touching the counter
+//	(`if (phase == PHASE_SMAP && var_id == 0) return;`), so only the two wave variants contribute.
+//	This census tracks the TRUE per-frame total (every episode, every variant, never reset
+//	mid-frame) alongside the phase/variant split, so one log line shows whether a large count is
+//	that artifact or a larger admitted list. R4's D3D11 arm never writes the counter, so there is
+//	no D3D11 figure to compare with. Fed from hw_Render_dump's two
+//	`Device.Statistic->RenderDUMP_DT_Count +=` sites.
 struct SDetailCensusFrame
 {
 	u32 frame = 0xffffffff;
@@ -331,7 +327,7 @@ void CDetailManager::hw_Render(light* L)
 				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 				    "VK detail census: frame %u closed - %u episodes (%u smap) | TRUE total %u instances, "
 				    "%u batches | scene %u (still %u/wave0 %u/wave1 %u) | smap %u (still %u/wave0 %u/wave1 "
-				    "%u) | displayed DT_CNT %u (last episode+dump only - see this file's reset comment above)",
+				    "%u) | displayed DT_CNT %u (last episode only - see the census comment above)",
 				    s_detail_census_closed.frame, s_detail_census_closed.episodes,
 				    s_detail_census_closed.episodes_smap, scene_total + smap_total,
 				    s_detail_census_closed.batches[0] + s_detail_census_closed.batches[1],
@@ -369,11 +365,9 @@ void CDetailManager::hw_Render(light* L)
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_xform_world(Fidentity);
 
-		//	Zeroed once per hw_Render episode, not per dump. hw_Render_dump runs three times a frame
+		//	Zeroed once per hw_Render episode, not per dump. hw_Render_dump runs three times
 		//	(wave0, wave1, still), so a per-dump reset would discard what the previous two counted and
-		//	the DT_Vis/Cnt overlay would show only the still-LOD's instances (a third of the grass).
-		//	This is the number compared against D3D11, so it must mean "instances drawn this frame".
-		//	dx10DetailManager_VS.cpp resets per dump; that file owns its own counter.
+		//	the DT_Vis/Cnt overlay would show only the still-LOD's instances.
 	Device.Statistic->RenderDUMP_DT_Count = 0;
 
 	float scale = 1.f / float(quant);

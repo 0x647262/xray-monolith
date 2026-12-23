@@ -348,7 +348,6 @@ void VK_HW::InitDeviceFault()
 	if (!s_get_device_fault_info)
 	{
 		ext_device_fault = FALSE;
-		ext_device_fault_vendor_binary = FALSE;
 		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
 			"VK: VK_EXT_device_fault enabled but vkGetDeviceFaultInfoEXT did not resolve - fault report off");
 	}

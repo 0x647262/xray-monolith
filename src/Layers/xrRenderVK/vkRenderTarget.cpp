@@ -61,104 +61,6 @@ static void r5_debug_object_name(VkObjectType type, u64 handle, LPCSTR name)
 	HWVK.SetObjectName(type, handle, name);
 }
 // ---------------------------------------------------------------------------
-// Bytes/texel for the small fixed set of formats a render target carries (see r5_d3dfmt_to_vk in
-// vkSH_RT.cpp for the D3DFORMAT->VkFormat table this mirrors). Separate from vkTexture.cpp's
-// r5_texel_size/r5_block_size, which cover loaded-asset formats (BC*, RGBA8, HDR16/32) with no entry for
-// the depth/stencil or one/two-channel float formats a target carries.
-//
-// Depth/stencil size is an assumption, not a measurement: Vulkan does not require a combined
-// depth/stencil format's components to be tightly packed, and an implementation may pad either aspect or
-// store two planes. D24_UNORM_S8_UINT is assumed at 4 B/texel (24+8 bits, the packing observed on desktop
-// drivers); D32_SFLOAT_S8_UINT (HWVK.depth_stencil_format's default before the D24 fallback) at 8 B/texel
-// (4 B depth + 1 B stencil padded to an 8-byte-aligned texel), not the unpadded 5 B. Neither is provable
-// from the API; Record::alloc_bytes (VMA's allocation size, captured at Create()/Create3D()) is what the
-// driver actually did.
-static u32 r5_rt_texel_size(VkFormat f)
-{
-	switch (f)
-	{
-	case VK_FORMAT_R8_UNORM:
-		return 1;
-	case VK_FORMAT_R8G8_SNORM:
-	case VK_FORMAT_R16_SFLOAT:
-	case VK_FORMAT_D16_UNORM:
-		return 2;
-	case VK_FORMAT_B8G8R8A8_UNORM:
-	case VK_FORMAT_R8G8B8A8_UNORM:
-	case VK_FORMAT_R8G8B8A8_SNORM:
-	case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
-	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-	case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
-	case VK_FORMAT_R32_SFLOAT:
-	case VK_FORMAT_R16G16_UNORM:
-	case VK_FORMAT_R16G16_SFLOAT:
-	case VK_FORMAT_X8_D24_UNORM_PACK32:
-	case VK_FORMAT_D32_SFLOAT:
-	case VK_FORMAT_D24_UNORM_S8_UINT: // ASSUMPTION - see comment above
-		return 4;
-	case VK_FORMAT_R16G16B16A16_UNORM:
-	case VK_FORMAT_R16G16B16A16_SFLOAT:
-	case VK_FORMAT_D32_SFLOAT_S8_UINT: // ASSUMPTION - see comment above
-		return 8;
-	case VK_FORMAT_R32G32B32A32_SFLOAT:
-		return 16;
-	default:
-		return 0; // unmapped: reported as 0 B, never a guess
-	}
-}
-
-// Family classification for allocation policy, derived from the target's registry name (an r2_RT_*
-// constant or a "$user$..." literal, see the CRenderTarget constructor and r2_types.h), never a hardcoded
-// size table: a shadow bucket's size varies (spot/point buckets run 768/1024/1280/1536, sun cascades track
-// o.smapsize), so classifying by size would misfile them.
-//
-// Substring match in this order (spot/point/rain before the generic "smap_" substring, which all three
-// would also match), against the literal names CRenderTarget creates:
-//   - "spot_smap"  -> the spot shadow atlas ($user$spot_smap)
-//   - "point_smap" -> per-face point shadow bucket ($user$point_smap_%u_%u)
-//   - "rain_smap"  -> the rain shelter shadow map ($user$rain_smap), not "$user$rain_patch", an unrelated
-//     colour scratch buffer
-//   - "smap_depth" or "smap_minmax" -> sun cascades ($user$smap_depth and its "_1"/"_2" suffixes) plus
-//     their minmax reduction, which is its own "$user$smap_minmax" literal (not the
-//     r2_RT_smap_depth_minmax macro, which this file does not use)
-//   - an exact-name G-buffer set (CRenderTarget's base-pass MRT members: position/albedo/heat/depth/
-//     motion-vectors): exact match, because a substring match on "depth" would also catch every shadow
-//     depth target classified above
-//   - "bloom" substring -> the HDR/bloom chain (r2_RT_bloom1/2, every ssfx_bloom* stage, pp_bloom)
-//   - everything else -> "other"
-enum class ER5RTFamily
-{
-	SunCascade,
-	Rain,
-	SpotBucket,
-	PointBucket,
-	GBuffer,
-	HdrBloom,
-	Other,
-	Count
-};
-
-static ER5RTFamily r5_rt_family_of(LPCSTR name)
-{
-	if (!name || !name[0])
-		return ER5RTFamily::Other;
-	if (strstr(name, "spot_smap"))
-		return ER5RTFamily::SpotBucket;
-	if (strstr(name, "point_smap"))
-		return ER5RTFamily::PointBucket;
-	if (strstr(name, "rain_smap"))
-		return ER5RTFamily::Rain;
-	if (strstr(name, "smap_depth") || strstr(name, "smap_minmax"))
-		return ER5RTFamily::SunCascade;
-	if (0 == xr_strcmp(name, "$user$position") || 0 == xr_strcmp(name, "$user$albedo") ||
-	    0 == xr_strcmp(name, "$user$heat") || 0 == xr_strcmp(name, "$user$depth") ||
-	    0 == xr_strcmp(name, "$user$ssfx_motion_vectors"))
-		return ER5RTFamily::GBuffer;
-	if (strstr(name, "bloom"))
-		return ER5RTFamily::HdrBloom;
-	return ER5RTFamily::Other;
-}
-
 //	VK_EXT_memory_priority hint for a render-target allocation. VMA honours
 //	VmaAllocationCreateInfo::priority only on dedicated allocations and only when the allocator was created
 //	with VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT (vkDeviceInit.cpp); targets at or above
@@ -169,16 +71,14 @@ static ER5RTFamily r5_rt_family_of(LPCSTR name)
 //	tolerate a short stall better than the main frame chain, so they sit just under it.
 static float r5_rt_memory_priority(LPCSTR name)
 {
-	switch (r5_rt_family_of(name))
-	{
-	case ER5RTFamily::SunCascade:
-	case ER5RTFamily::Rain:
-	case ER5RTFamily::SpotBucket:
-	case ER5RTFamily::PointBucket:
-		return 0.9f;
-	default:
-		return 1.0f;
-	}
+	//	The shadow maps, by registry name: the spot atlas, the point-shadow buckets, the rain shelter map,
+	//	the sun cascades and their min/max reduction. By name, not size: bucket sizes vary.
+	static const LPCSTR shadow_names[] = {"spot_smap", "point_smap", "rain_smap", "smap_depth", "smap_minmax"};
+	if (name)
+		for (LPCSTR shadow : shadow_names)
+			if (strstr(name, shadow))
+				return 0.9f;
+	return 1.0f;
 }
 
 //	Dedicated allocation only where it pays. Forcing every target dedicated would give each of the dozens
@@ -189,23 +89,13 @@ static float r5_rt_memory_priority(LPCSTR name)
 //	above dedicated while smaller helper and low-res targets suballocate. An unmapped format (texel size 0)
 //	cannot be sized and stays dedicated; anything the driver itself prefers or requires dedicated is still
 //	promoted by VMA.
-static bool r5_rt_wants_dedicated(u64 texels, VkFormat format, u32 samples)
+static bool r5_rt_wants_dedicated(u64 texels, VkFormat format)
 {
 	constexpr u64 k_dedicated_min_bytes = 4ull << 20;
-	const u32 texel_size = r5_rt_texel_size(format);
+	const u32 texel_size = vk_format_texel_bytes(format);
 	if (0 == texel_size)
 		return true;
-	return texels * texel_size * (samples ? samples : 1) >= k_dedicated_min_bytes;
-}
-
-//	Supported depth resolve modes (Vulkan 1.2 core properties), queried per call: RT creation is cold-path
-//	and this is the only caller.
-static VkResolveModeFlags r5_depth_resolve_modes()
-{
-	VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
-	VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12};
-	vkGetPhysicalDeviceProperties2(HWVK.physical_device, &props2);
-	return p12.supportedDepthResolveModes;
+	return texels * texel_size >= k_dedicated_min_bytes;
 }
 
 //	Extent of one mip level: halved per level, never below one texel.
@@ -221,8 +111,7 @@ static constexpr VkImageUsageFlags k_3d_target_usage = VK_IMAGE_USAGE_COLOR_ATTA
 	VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
 VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, VkFormat format,
-                                     BOOL depth, BOOL uav, VkSampleCountFlagBits samples, BOOL shadow_map,
-                                     u32 mip_levels)
+                                     BOOL depth, BOOL uav, BOOL shadow_map, u32 mip_levels)
 {
 	if (0 == width || 0 == height || VK_FORMAT_UNDEFINED == format)
 	{
@@ -249,85 +138,10 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 		return VK_NULL_HANDLE;
 	}
 
-	//	MSAA: probe-and-degrade, like the STORAGE_IMAGE format probe in vkTexture.cpp's fallback-texture Init.
-	//	A caller passing the default 1x gets `use_samples` == `samples` and skips this block.
-	VkSampleCountFlagBits use_samples = samples;
-	if (use_samples > VK_SAMPLE_COUNT_1_BIT)
-	{
-		const VkSampleCountFlags supported = depth
-			? HWVK.physical_device_props.limits.framebufferDepthSampleCounts
-			: HWVK.physical_device_props.limits.framebufferColorSampleCounts;
-		if (!(supported & use_samples))
-		{
-			if (RenderDebug::Enabled())
-				RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-				    "VK RT: %ux MSAA unsupported for '%s' (supported mask 0x%X) - degrading to 1x",
-				    u32(use_samples), debug_name, supported);
-			use_samples = VK_SAMPLE_COUNT_1_BIT;
-		}
-		else if (depth && !(r5_depth_resolve_modes() & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT))
-		{
-			//	SAMPLE_ZERO is what the scope switcher asks for on a depth resolve (exact depth, not an average: the
-			//	later LESSEQUAL test needs a real sample's value). Without it there is no way to read this target
-			//	back, so it is not created multisampled.
-			if (RenderDebug::Enabled())
-				RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-				    "VK RT: no SAMPLE_ZERO depth resolve support for '%s' - degrading to 1x", debug_name);
-			use_samples = VK_SAMPLE_COUNT_1_BIT;
-		}
-	}
-
-	//	The resolve companion is created first: on failure this degrades `use_samples` to 1x and the rest runs
-	//	the plain single-image path, rather than leaving a multisample image with no resolve target and no way
-	//	to sample it.
-	VkImage resolve_image = VK_NULL_HANDLE;
-	VmaAllocation resolve_alloc = VK_NULL_HANDLE;
-	u64 resolve_alloc_bytes = 0;
-	if (use_samples > VK_SAMPLE_COUNT_1_BIT)
-	{
-		VkImageCreateInfo rici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-		rici.imageType = VK_IMAGE_TYPE_2D;
-		rici.format = format;
-		rici.extent = {width, height, 1};
-		rici.mipLevels = 1;
-		rici.arrayLayers = 1;
-		rici.samples = VK_SAMPLE_COUNT_1_BIT;
-		rici.tiling = VK_IMAGE_TILING_OPTIMAL;
-		rici.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
-			VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-			(depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-		if (uav)
-			rici.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-		rici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-		VmaAllocationCreateInfo raci{};
-		raci.usage = VMA_MEMORY_USAGE_AUTO;
-		raci.flags = r5_rt_wants_dedicated(u64(width) * height, format, 1) ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
-		raci.priority = r5_rt_memory_priority(debug_name);
-
-		if (VK_SUCCESS != vmaCreateImage(HWVK.vma_allocator, &rici, &raci, &resolve_image, &resolve_alloc, nullptr))
-		{
-			if (RenderDebug::Enabled())
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK RT: resolve image failed for '%s' - degrading to 1x", debug_name);
-			use_samples = VK_SAMPLE_COUNT_1_BIT;
-			resolve_image = VK_NULL_HANDLE;
-			resolve_alloc = VK_NULL_HANDLE;
-		}
-	}
-	if (resolve_alloc != VK_NULL_HANDLE)
-	{
-		VmaAllocationInfo resolve_info{};
-		vmaGetAllocationInfo(HWVK.vma_allocator, resolve_alloc, &resolve_info);
-		resolve_alloc_bytes = resolve_info.size;
-	}
-	const BOOL have_resolve = (VK_NULL_HANDLE != resolve_image);
-
-	//	Mip chain: single-sample colour targets only (a depth target and a multisample attachment/resolve pair
-	//	stay one level, as with the sample count above), clamped to the full chain for the extent:
-	//	1 + floor(log2(max(w, h))).
+	//	Mip chain: colour targets only (a depth target stays one level), clamped to the full chain for the
+	//	extent: 1 + floor(log2(max(w, h))).
 	u32 levels = 1;
-	if (mip_levels > 1 && !depth && !have_resolve && VK_SAMPLE_COUNT_1_BIT == use_samples)
+	if (mip_levels > 1 && !depth)
 	{
 		u32 full = 1;
 		for (u32 m = (width > height ? width : height); m > 1; m >>= 1)
@@ -341,7 +155,6 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	rec.height = height;
 	rec.depth = depth;
 	rec.shadow_map = depth ? shadow_map : FALSE;
-	rec.samples = use_samples;
 	rec.mips = levels;
 	rec.mips_dirty = (levels > 1) ? TRUE : FALSE;
 
@@ -351,19 +164,15 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	ici.extent = {width, height, 1};
 	ici.mipLevels = levels;
 	ici.arrayLayers = 1;
-	ici.samples = use_samples;
+	ici.samples = VK_SAMPLE_COUNT_1_BIT;
 	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
 	//	SAMPLED on every target, not just the ones that look like textures: X-Ray's deferred phases read the
 	//	whole G-buffer back, including depth. TRANSFER_SRC/DST on every target too: the exposure instrument
 	//	reads a target back with vkCmdCopyImageToBuffer and CRender::RenderToTarget blits the backbuffer into
-	//	one ($user$ui, the 3D PDA screen); a transfer op on an image without the bit is a usage violation. With
-	//	a resolve companion this image is the multisample attachment, never sampled or copied directly (nothing
-	//	in this shader layer declares sampler2DMS), so it drops SAMPLED and STORAGE and keeps only what
-	//	rendering into it needs.
-	ici.usage = (have_resolve ? 0 : VK_IMAGE_USAGE_SAMPLED_BIT) |
-		VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+	//	one ($user$ui, the 3D PDA screen); a transfer op on an image without the bit is a usage violation.
+	ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 		(depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-	if (uav && !have_resolve)
+	if (uav)
 		ici.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -371,7 +180,7 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	aci.usage = VMA_MEMORY_USAGE_AUTO;
 	//	Attachments are the classic case for a dedicated allocation, and VMA only chooses it for allocations
 	//	over its heuristic size, so the large ones ask explicitly (r5_rt_wants_dedicated).
-	aci.flags = r5_rt_wants_dedicated(u64(width) * height, format, u32(use_samples)) ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+	aci.flags = r5_rt_wants_dedicated(u64(width) * height, format) ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
 	aci.priority = r5_rt_memory_priority(debug_name);
 
 	if (VK_SUCCESS != vmaCreateImage(HWVK.vma_allocator, &ici, &aci, &rec.image, &rec.alloc, nullptr))
@@ -381,8 +190,6 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 		if (0 == ::InterlockedExchange(&s_reported_vma_image, 1))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: vmaCreateImage failed for '%s' (%ux%u fmt %u)", debug_name, width, height, format);
-		if (have_resolve)
-			vmaDestroyImage(HWVK.vma_allocator, resolve_image, resolve_alloc);
 		return VK_NULL_HANDLE;
 	}
 
@@ -403,8 +210,6 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: vkCreateImageView failed for '%s'", debug_name);
 		vmaDestroyImage(HWVK.vma_allocator, rec.image, rec.alloc);
-		if (have_resolve)
-			vmaDestroyImage(HWVK.vma_allocator, resolve_image, resolve_alloc);
 		return VK_NULL_HANDLE;
 	}
 
@@ -432,50 +237,7 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 			    "VK RT: format %u of '%s' cannot be blitted, GenerateMips will refuse its chain", format, debug_name);
 		rec.blit_linear = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? TRUE : FALSE;
 	}
-	if (have_resolve)
-	{
-		//	Full-aspect attachment view on the resolve image: what VkRenderingAttachmentInfo::resolveImageView
-		//	binds. Failure is a hard create failure rather than a further degrade: the multisample image already
-		//	dropped SAMPLED, so there is no cheap way back to a plain 1x target.
-		VkImageViewCreateInfo rvci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-		rvci.image = resolve_image;
-		rvci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		rvci.format = format;
-		rvci.subresourceRange = {vk_format_aspect(format), 0, 1, 0, 1};
-		if (VK_SUCCESS != vkCreateImageView(HWVK.device, &rvci, nullptr, &rec.resolve_view))
-		{
-			r5_note_hard_failure("VK RT: resolve vkCreateImageView");
-			static volatile LONG s_reported_resolve_view = 0;
-			if (0 == ::InterlockedExchange(&s_reported_resolve_view, 1))
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK RT: resolve view failed for '%s'", debug_name);
-			vkDestroyImageView(HWVK.device, rec.view, nullptr);
-			vmaDestroyImage(HWVK.vma_allocator, rec.image, rec.alloc);
-			vmaDestroyImage(HWVK.vma_allocator, resolve_image, resolve_alloc);
-			return VK_NULL_HANDLE;
-		}
-		rec.resolve_image = resolve_image;
-		rec.resolve_alloc = resolve_alloc;
-		rec.resolve_alloc_bytes = resolve_alloc_bytes;
-
-		//	The resolve image is the one whose contents get sampled, so it needs the same single-aspect view as the
-		//	plain depth path below.
-		rec.sampled_view = rec.resolve_view;
-		//	A depth-only format (D32_SFLOAT shadow/MSAA depth) already has a single-aspect resolve view, so no
-		//	second view is needed.
-		if (depth && (vk_format_aspect(format) & VK_IMAGE_ASPECT_STENCIL_BIT))
-		{
-			VkImageViewCreateInfo dci = rvci;
-			dci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-			VkImageView depth_only = VK_NULL_HANDLE;
-			if (VK_SUCCESS == vkCreateImageView(HWVK.device, &dci, nullptr, &depth_only))
-				rec.sampled_view = depth_only;
-			else if (RenderDebug::Enabled())
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK RT: resolve depth-only view failed for '%s', it will not be sampleable", debug_name);
-		}
-	}
-	else if (depth && (vk_format_aspect(format) & VK_IMAGE_ASPECT_STENCIL_BIT))
+	if (depth && (vk_format_aspect(format) & VK_IMAGE_ASPECT_STENCIL_BIT))
 	{
 		//	A combined depth/stencil target needs a second view to be sampleable: the attachment view carries
 		//	DEPTH|STENCIL, and a combined-image-sampler descriptor rejects a view with more than one aspect
@@ -496,12 +258,8 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	//	whole G-buffer to shaders that run before the pass filling it, and D3D11 samples an untouched target
 	//	happily. An image left at UNDEFINED that a descriptor names as SHADER_READ_ONLY_OPTIMAL is a draw-time
 	//	error in Vulkan, so it starts in the resting layout Transition(..., FALSE) returns it to (contents
-	//	undefined either way). The multisample image skips this: nothing samples it, so rec.layout stays
-	//	UNDEFINED and the first Transition(..., TRUE) moves it straight to attachment-optimal.
-	if (have_resolve)
-		InitialTransition(rec.resolve_image, rec.format, rec.resolve_layout);
-	else
-		InitialTransition(rec.image, rec.format, rec.layout, FALSE, levels);
+	//	undefined either way).
+	InitialTransition(rec.image, rec.format, rec.layout, FALSE, levels);
 
 	//	Every handle this record owns carries the target's own name, so a layer message prints '<name>' instead
 	//	of a handle. The image and its views share the name: the message already says which object type it
@@ -510,11 +268,6 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	r5_debug_object_name(VK_OBJECT_TYPE_IMAGE_VIEW, u64(uintptr_t(rec.view)), debug_name);
 	if (rec.sampled_view != rec.view)
 		r5_debug_object_name(VK_OBJECT_TYPE_IMAGE_VIEW, u64(uintptr_t(rec.sampled_view)), debug_name);
-	if (have_resolve)
-	{
-		r5_debug_object_name(VK_OBJECT_TYPE_IMAGE, u64(uintptr_t(rec.resolve_image)), debug_name);
-		r5_debug_object_name(VK_OBJECT_TYPE_IMAGE_VIEW, u64(uintptr_t(rec.resolve_view)), debug_name);
-	}
 
 	xrCriticalSectionGuard guard(m_guard);
 	m_records[rec.view] = rec;
@@ -525,8 +278,8 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	m_idle_pending = true;
 	if (RenderDebug::Enabled())
 		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK RT: '%s' %ux%u fmt %u%s%s%s", debug_name, width, height, format, depth ? " (depth)" : "",
-		    have_resolve ? " (MSAA+resolve)" : "", levels > 1 ? " (mip chain)" : "");
+		    "VK RT: '%s' %ux%u fmt %u%s%s", debug_name, width, height, format, depth ? " (depth)" : "",
+		    levels > 1 ? " (mip chain)" : "");
 	return rec.view;
 }
 
@@ -620,7 +373,7 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 
 	VmaAllocationCreateInfo aci{};
 	aci.usage = VMA_MEMORY_USAGE_AUTO;
-	aci.flags = r5_rt_wants_dedicated(u64(width) * height * depth, format, 1) ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+	aci.flags = r5_rt_wants_dedicated(u64(width) * height * depth, format) ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
 	aci.priority = r5_rt_memory_priority(debug_name);
 
 	if (VK_SUCCESS != vmaCreateImage(HWVK.vma_allocator, &ici, &aci, &rec.image, &rec.alloc, nullptr))
@@ -781,28 +534,14 @@ void VK_RenderTargets::Destroy(VkImageView view)
 	//	destroy racing the currently recording frame command buffer (not yet submitted, so there is nothing to
 	//	wait on). A target released mid-frame may already be bound into the still-open command buffer by an
 	//	earlier pass this frame; freeing it corrupts that buffer for every command recorded from here through
-	//	vkEndCommandBuffer (VUID-vkEndCommandBuffer-commandBuffer-00059).
-	//
-	//	Same shape as VK_TextureRegistry::Release()/CollectGarbage() (vkTexture.cpp). Keyed to
-	//	FrameLoopVK.timeline_next + 1, the value the currently open frame's own submit will signal when
-	//	VK_FrameLoop::EndFrame submits it. timeline_next by itself still holds the last frame's
-	//	already-submitted value until that submit, so CollectGarbage() would free this as soon as that older,
-	//	unrelated submission completes, still inside the frame this Destroy() protects.
+	//	vkEndCommandBuffer (VUID-vkEndCommandBuffer-commandBuffer-00059). The rule is in vkRetire.h.
 	Retired r;
 	r.image = rec.image;
 	r.sampled_view = rec.sampled_view;
 	r.view = rec.view;
 	r.alloc = rec.alloc;
 	r.alloc_bytes = rec.alloc_bytes;
-	r.resolve_image = rec.resolve_image;
-	r.resolve_view = rec.resolve_view;
-	r.resolve_alloc = rec.resolve_alloc;
-	r.resolve_alloc_bytes = rec.resolve_alloc_bytes;
-	r.timeline_value = FrameLoopVK.timeline_next + 1;
-	//	The target's initial transition is an asynchronous upload (no host
-	//	wait) submitted at or before this value; the free must also wait for
-	//	the upload timeline to reach it, as VK_TextureRegistry::Destroy does.
-	r.upload_value = HWVK.upload_timeline_next.load();
+	r.stamp = VK_RetireStamp::FrameAndUpload();
 	m_retired.push_back(r);
 
 	m_records.erase(it);
@@ -810,15 +549,10 @@ void VK_RenderTargets::Destroy(VkImageView view)
 
 void VK_RenderTargets::FreeRetired(Retired& r)
 {
-	if (r.sampled_view != r.view && r.sampled_view != r.resolve_view)
+	if (r.sampled_view != r.view)
 		vkDestroyImageView(HWVK.device, r.sampled_view, nullptr);
 	vkDestroyImageView(HWVK.device, r.view, nullptr);
 	vmaDestroyImage(HWVK.vma_allocator, r.image, r.alloc);
-	if (r.resolve_image != VK_NULL_HANDLE)
-	{
-		vkDestroyImageView(HWVK.device, r.resolve_view, nullptr);
-		vmaDestroyImage(HWVK.vma_allocator, r.resolve_image, r.resolve_alloc);
-	}
 }
 
 void VK_RenderTargets::CollectGarbage(BOOL force)
@@ -863,21 +597,7 @@ void VK_RenderTargets::CollectGarbage(BOOL force)
 
 	//	Regular per-frame path: no device-wide wait, ever - the timeline
 	//	semaphore already says exactly which retired entries are safe.
-	u64 completed = 0, upload_completed = 0;
-	vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-	vkGetSemaphoreCounterValue(HWVK.device, HWVK.upload_timeline, &upload_completed);
-
-	for (u32 i = 0; i < m_retired.size();)
-	{
-		if (m_retired[i].timeline_value <= completed && m_retired[i].upload_value <= upload_completed)
-		{
-			FreeRetired(m_retired[i]);
-			m_retired[i] = m_retired.back();
-			m_retired.pop_back();
-		}
-		else
-			++i;
-	}
+	vk_reap_retired(m_retired, VK_RetireGate(false), [](Retired& r) { FreeRetired(r); });
 }
 
 void VK_RenderTargets::Stats(u32& live, u64& live_bytes, u32& retired, u64& retired_bytes) const
@@ -886,15 +606,15 @@ void VK_RenderTargets::Stats(u32& live, u64& live_bytes, u32& retired, u64& reti
 	live = u32(m_records.size());
 	live_bytes = 0;
 	for (const auto& kv : m_records)
-		live_bytes += kv.second.alloc_bytes + kv.second.resolve_alloc_bytes;
+		live_bytes += kv.second.alloc_bytes;
 	retired = u32(m_retired.size());
 	retired_bytes = 0;
 	for (const Retired& r : m_retired)
-		retired_bytes += r.alloc_bytes + r.resolve_alloc_bytes;
+		retired_bytes += r.alloc_bytes;
 }
 
 // Retirement snapshot for the reset-memory record: retire_min/retire_max are the smallest/largest
-// Retired::timeline_value observed, not a byte size; see the declaration (vkRenderTarget.h) for the
+// Retired::stamp.frame observed, not a byte size; see the declaration (vkRenderTarget.h) for the
 // zero-vs-no-retiree contract. One m_guard scope covers both walks, the same population Stats() sums.
 VK_RenderTargets::MemorySnapshot VK_RenderTargets::SnapshotMemory() const
 {
@@ -902,17 +622,17 @@ VK_RenderTargets::MemorySnapshot VK_RenderTargets::SnapshotMemory() const
 	xrCriticalSectionGuard guard(m_guard);
 	snap.live_count = u32(m_records.size());
 	for (const auto& kv : m_records)
-		snap.live_bytes += kv.second.alloc_bytes + kv.second.resolve_alloc_bytes;
+		snap.live_bytes += kv.second.alloc_bytes;
 
 	snap.retired_count = u32(m_retired.size());
 	bool any_retired = false;
 	for (const Retired& r : m_retired)
 	{
-		snap.retired_bytes += r.alloc_bytes + r.resolve_alloc_bytes;
-		if (!any_retired || r.timeline_value < snap.retire_min)
-			snap.retire_min = r.timeline_value;
-		if (!any_retired || r.timeline_value > snap.retire_max)
-			snap.retire_max = r.timeline_value;
+		snap.retired_bytes += r.alloc_bytes;
+		if (!any_retired || r.stamp.frame < snap.retire_min)
+			snap.retire_min = r.stamp.frame;
+		if (!any_retired || r.stamp.frame > snap.retire_max)
+			snap.retire_max = r.stamp.frame;
 		any_retired = true;
 	}
 	return snap;
@@ -940,11 +660,6 @@ VkFormat VK_RenderTargets::FormatOf(VkImageView view) const
 			return it->second.format;
 	}
 	return r5_swapchain_format_of(view);
-}
-
-VkImageAspectFlags VK_RenderTargets::AspectOf(VkImageView view) const
-{
-	return vk_format_aspect(FormatOf(view));
 }
 
 VkExtent2D VK_RenderTargets::ExtentOf(VkImageView view) const
@@ -1055,8 +770,6 @@ BOOL VK_RenderTargets::EnableDepthReadRest(VkImageView view)
 			refused = "not a scene depth target";
 		else if (!vk_format_has_stencil(it->second.format))
 			refused = "no stencil plane";
-		else if (it->second.samples != VK_SAMPLE_COUNT_1_BIT || it->second.resolve_image != VK_NULL_HANDLE)
-			refused = "multisampled (a depth resolve cannot use the read-only layout)";
 		else if (it->second.layers != 1)
 			refused = "layered";
 		if (!refused)
@@ -1227,9 +940,8 @@ static VkImageLayout r5_vk_layout(vk_depth::Layout l)
 }
 
 //	The move of one image to the layout `want` (an attachment layout, DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
-//	for the opted-in depth target, or SHADER_READ_ONLY_OPTIMAL), factored out so the MSAA path can apply it to
-//	the resolve image (which behaves like any single-sample target) and a scope switch can collect every
-//	image's barrier into one vkCmdPipelineBarrier2. Fills `b`, advances `layout` and returns TRUE, or
+//	for the opted-in depth target, or SHADER_READ_ONLY_OPTIMAL), factored out so a scope switch can collect
+//	every image's barrier into one vkCmdPipelineBarrier2. Fills `b`, advances `layout` and returns TRUE, or
 //	returns FALSE and leaves `b` untouched when the image is already where it needs to be, so a caller
 //	owning N slots of storage needs exactly N.
 static bool r5_transition_barrier(VkImageMemoryBarrier2& b, VkImage image, VkFormat format, VkImageLayout want,
@@ -1256,8 +968,7 @@ static bool r5_transition_barrier(VkImageMemoryBarrier2& b, VkImage image, VkFor
 	}
 	else if (to_attachment)
 	{
-		//	From UNDEFINED (first use, including the never-sampled MSAA attachment image, whose only transition is
-		//	UNDEFINED->ATTACHMENT once) there is no prior access to wait on: NONE/0 is the precise source scope.
+		//	From UNDEFINED (first use) there is no prior access to wait on: NONE/0 is the precise source scope.
 		//	From a real prior layout the source scope is that layout's own (r5_src_scope): for SHADER_READ_ONLY the
 		//	record's read stages, since a reader outside them would be a write-after-read hazard against the
 		//	attachment write; that is why every non-fragment sampler registers itself (AddReadStages).
@@ -1298,7 +1009,7 @@ u32 VK_RenderTargets::AppendTransition(Record& rec, BOOL to_attachment, VkImageM
 	const VkImageLayout attach = rec.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
 	                                       : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	//	The layout this move lands in. Only the opted-in depth target has more than the attachment and
-	//	shader-read layouts (and never an MSAA one, EnableDepthReadRest refuses it).
+	//	shader-read layouts.
 	const VkImageLayout want = (rec.depth && rec.ro_rest)
 		? r5_vk_layout(vk_depth::LayoutFor(true,
 		      to_attachment ? vk_depth::Want::Attach
@@ -1308,35 +1019,17 @@ u32 VK_RenderTargets::AppendTransition(Record& rec, BOOL to_attachment, VkImageM
 
 	//	A record already resting in its attachment layout transitions nowhere below, so nothing orders the
 	//	store of the scope that ended before the load or depth test of the one about to open; the caller adds
-	//	that dependency. An MSAA pair keeps its multisample image attached for good, so it reports here on
-	//	every bind after the first; the resolve companion is checked too, for a resolve image left attached.
-	//	Exception: a depth run's target that nothing has opened on since the barrier that attached it
-	//	(Record::attach_unwritten) has no earlier store to order. For the opted-in depth target, "already in
-	//	its attachment layout" means the layout this open needs, read-only or writable.
+	//	that dependency. Exception: a depth run's target that nothing has opened on since the barrier that
+	//	attached it (Record::attach_unwritten) has no earlier store to order. For the opted-in depth target,
+	//	"already in its attachment layout" means the layout this open needs, read-only or writable.
 	if (to_attachment && kept)
 	{
-		if ((rec.layout == want || rec.resolve_layout == attach) && !rec.attach_unwritten)
+		if (rec.layout == want && !rec.attach_unwritten)
 			(rec.depth ? kept->depth : kept->colour) = true;
 	}
 	rec.attach_unwritten = FALSE;
 
 	u32 n = 0;
-	if (rec.resolve_image != VK_NULL_HANDLE)
-	{
-		//	MSAA: the multisample image (`rec.image`) only ever needs to be an attachment (nothing samples it, see
-		//	the SAMPLED-bit note in Create()), so it moves to attachment-optimal on the way in and stays there on
-		//	the way out. What phases read is the resolve companion, which gets the same attachment<->shader-read
-		//	barrier a plain single-sample target would.
-		if (to_attachment && r5_transition_barrier(out[n], rec.image, rec.format, attach, rec.layout,
-		                                           rec.read_stages))
-			++n;
-		//	A resolve pair never carries a chain (Create() keeps it at 1 level).
-		if (r5_transition_barrier(out[n], rec.resolve_image, rec.format, want, rec.resolve_layout,
-		                          rec.read_stages))
-			++n;
-		return n;
-	}
-
 	//	Entering attachment layout means mip 0 is about to be written, which
 	//	stales any chain below it. Set even if the transition below no-ops
 	//	(already attachment-optimal): the scope that bound it is still writing.
@@ -1397,7 +1090,7 @@ void VK_RenderTargets::Transition(VkCommandBuffer cmd, VkImageView view, BOOL to
 	if (VK_NULL_HANDLE == view)
 		return;
 
-	VkImageMemoryBarrier2 barriers[2];
+	VkImageMemoryBarrier2 barriers[1];
 	u32 n = 0;
 	Retained kept;
 	{
@@ -1421,8 +1114,7 @@ void VK_RenderTargets::Transition(VkCommandBuffer cmd, VkImageView view, BOOL to
 
 void VK_RenderTargets::TransitionToReadBatch(VkCommandBuffer cmd, const VkImageView to_read[k_scope_slots])
 {
-	//	Each view is at most one barrier (an MSAA target reading back moves its
-	//	resolve image only).
+	//	Each view is at most one barrier.
 	VkImageMemoryBarrier2 barriers[k_scope_slots];
 	u32 n = 0;
 	{
@@ -1442,8 +1134,7 @@ void VK_RenderTargets::TransitionToReadBatch(VkCommandBuffer cmd, const VkImageV
 void VK_RenderTargets::TransitionBatch(VkCommandBuffer cmd, const VkImageView to_read[k_scope_slots],
                                        VkImage compute_write)
 {
-	//	Each read-bound view is one barrier (an MSAA target reading back moves
-	//	its resolve image only), the compute-write target one more.
+	//	Each read-bound view is one barrier, the compute-write target one more.
 	VkImageMemoryBarrier2 barriers[k_scope_slots + 1];
 	u32 n = 0;
 	{
@@ -1466,11 +1157,8 @@ void VK_RenderTargets::TransitionScope(VkCommandBuffer cmd, const VkImageView to
                                        ScopeAttachment out_attach[k_scope_slots], const VkImageView* run_attach,
                                        u32 run_count, VK_DepthUse depth_use)
 {
-	//	Worst case: every outgoing slot one barrier, every incoming slot two
-	//	(an MSAA target entering attachment layout: multisample image plus its
-	//	resolve companion), every run target two. AppendTransition only writes a
-	//	slot it counts.
-	VkImageMemoryBarrier2 barriers[3 * k_scope_slots + 2 * k_run_max];
+	//	Worst case: one barrier per outgoing slot, incoming slot and run target.
+	VkImageMemoryBarrier2 barriers[2 * k_scope_slots + k_run_max];
 	u32 n = 0;
 	Retained kept;
 	//	Incoming views this registry does not own: the only other thing a scope
@@ -1515,8 +1203,6 @@ void VK_RenderTargets::TransitionScope(VkCommandBuffer cmd, const VkImageView to
 			Record& rec = it->second;
 			n += AppendTransition(rec, TRUE, barriers + n, &kept, 4 == i ? depth_use : VK_DepthUse::Write);
 			out_attach[i].format = rec.format;
-			out_attach[i].resolve_view = rec.resolve_view;
-			out_attach[i].samples = rec.samples;
 			out_attach[i].shadow_map = rec.shadow_map;
 			out_attach[i].layout = rec.layout;
 			out_attach[i].depth_read = rec.depth && VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL == rec.layout;
@@ -1561,11 +1247,9 @@ BOOL VK_RenderTargets::TransferColor(VkCommandBuffer cmd, VkImageView src_view, 
 			return FALSE;
 		Record& s = s_it->second;
 		Record& d = d_it->second;
-		//	Plain single-sample, single-layer colour only (`layers` excludes Create3D volumes, whose image carries
-		//	no transfer usage).
-		if (s.depth || d.depth || s.samples != VK_SAMPLE_COUNT_1_BIT || d.samples != VK_SAMPLE_COUNT_1_BIT ||
-		    s.resolve_image != VK_NULL_HANDLE || d.resolve_image != VK_NULL_HANDLE ||
-		    s.layers != 1 || d.layers != 1 || s.image == d.image || s.format != d.format ||
+		//	Single-layer colour only (`layers` excludes Create3D volumes, whose image carries no transfer
+		//	usage).
+		if (s.depth || d.depth || s.layers != 1 || d.layers != 1 || s.image == d.image || s.format != d.format ||
 		    (!scaled && (s.width != d.width || s.height != d.height)))
 			return FALSE;
 		//	A source with no defined contents has nothing to copy; hiding that by transitioning out of UNDEFINED is
@@ -1658,8 +1342,8 @@ VK_RenderTargets::BufferCopy VK_RenderTargets::CopyColorToBuffer(VkCommandBuffer
 		if (it == m_records.end())
 			return BufferCopy::Unavailable;
 		const Record& s = it->second;
-		if (s.depth || s.samples != VK_SAMPLE_COUNT_1_BIT || s.resolve_image != VK_NULL_HANDLE || s.layers != 1 ||
-		    !w || !h || x > s.width || w > s.width - x || y > s.height || h > s.height - y)
+		if (s.depth || s.layers != 1 || !w || !h || x > s.width || w > s.width - x || y > s.height ||
+		    h > s.height - y)
 			return BufferCopy::Refused;
 		if (VK_IMAGE_LAYOUT_UNDEFINED == s.layout)
 			return BufferCopy::Unavailable;
@@ -1743,9 +1427,7 @@ BOOL VK_RenderTargets::SnapshotGbuffer(VkCommandBuffer cmd, VkImageView pos_src,
 				return false;
 			Record& s = s_it->second;
 			Record& d = d_it->second;
-			if (!!s.depth != depth || !!d.depth != depth || s.samples != VK_SAMPLE_COUNT_1_BIT ||
-			    d.samples != VK_SAMPLE_COUNT_1_BIT || s.resolve_image != VK_NULL_HANDLE ||
-			    d.resolve_image != VK_NULL_HANDLE || s.layers != 1 || d.layers != 1 || s.image == d.image ||
+			if (!!s.depth != depth || !!d.depth != depth || s.layers != 1 || d.layers != 1 || s.image == d.image ||
 			    s.format != d.format || s.width != d.width || s.height != d.height)
 				return false;
 			//	No defined contents to copy.
@@ -1836,13 +1518,6 @@ u32 VK_RenderTargets::MipsOf(VkImageView view) const
 	xrCriticalSectionGuard guard(m_guard);
 	auto it = m_records.find(view);
 	return (it != m_records.end()) ? it->second.mips : 1;
-}
-
-BOOL VK_RenderTargets::MipsDirty(VkImageView view) const
-{
-	xrCriticalSectionGuard guard(m_guard);
-	auto it = m_records.find(view);
-	return (it != m_records.end()) ? it->second.mips_dirty : FALSE;
 }
 
 VK_MipChainJob VK_RenderTargets::TakeDirtyMipChain(VkImageView view)
@@ -1954,8 +1629,8 @@ BOOL VK_RenderTargets::ClearColor(VkCommandBuffer cmd, VkImageView view, const f
 		if (it == m_records.end())
 			return FALSE;
 		Record& rec = it->second;
-		//	Plain single-sample, single-layer colour only, the same set CopyColor takes.
-		if (rec.depth || rec.samples != VK_SAMPLE_COUNT_1_BIT || rec.resolve_image != VK_NULL_HANDLE || rec.layers != 1)
+		//	Single-layer colour only, the same set CopyColor takes.
+		if (rec.depth || rec.layers != 1)
 			return FALSE;
 		image = rec.image;
 		levels = rec.mips;
@@ -1995,12 +1670,9 @@ BOOL VK_RenderTargets::ClearColor(VkCommandBuffer cmd, VkImageView view, const f
 
 void VK_RenderTargets::TransitionForCompute(VkCommandBuffer cmd, VkImage image, BOOL writing)
 {
-	VkImageMemoryBarrier2 b[2];
-	const u32 n = AppendTransitionForCompute(image, writing, b);
-	if (0 == n)
-		return;
-
-	r5_record_barriers(cmd, b, n);
+	VkImageMemoryBarrier2 b;
+	if (AppendTransitionForCompute(image, writing, &b))
+		r5_record_barriers(cmd, &b, 1);
 }
 
 u32 VK_RenderTargets::AppendTransitionForCompute(VkImage image, BOOL writing, VkImageMemoryBarrier2* out)
@@ -2018,13 +1690,8 @@ u32 VK_RenderTargets::AppendComputeRead(Record& rec, VkImageMemoryBarrier2* out)
 	const bool widen = 0 == (rec.read_stages & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 	rec.read_stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
-	//	MSAA: a shader only reads the resolve companion (the multisample image has no SAMPLED usage), and
-	//	AppendTransition already owns that attachment->shader-read barrier, the same one a plain single-sample
-	//	target gets.
 	const u32 n = AppendTransition(rec, FALSE, out, nullptr, VK_DepthUse::Write, TRUE);
-	const VkImage sampled = rec.resolve_image != VK_NULL_HANDLE ? rec.resolve_image : rec.image;
-	const VkImageLayout resting = rec.resolve_image != VK_NULL_HANDLE ? rec.resolve_layout : rec.layout;
-	if (n || !widen || VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL != resting)
+	if (n || !widen || VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL != rec.layout)
 		return n;
 
 	constexpr VkPipelineStageFlags2 writers = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT |
@@ -2032,8 +1699,7 @@ u32 VK_RenderTargets::AppendComputeRead(Record& rec, VkImageMemoryBarrier2* out)
 	const VkAccessFlags2 writes =
 		(rec.depth ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT) |
 		VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-	const u32 levels = rec.resolve_image != VK_NULL_HANDLE ? 1 : rec.mips;
-	out[0] = vk_barrier::Image(sampled, vk_barrier::Range(vk_format_aspect(rec.format), 0, levels),
+	out[0] = vk_barrier::Image(rec.image, vk_barrier::Range(vk_format_aspect(rec.format), 0, rec.mips),
 	                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 	                           writers, writes, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 	                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -2108,15 +1774,10 @@ void VK_RenderTargets::DestroyAll()
 	for (auto& kv : m_records)
 	{
 		Record& rec = kv.second;
-		if (rec.sampled_view != rec.view && rec.sampled_view != rec.resolve_view)
+		if (rec.sampled_view != rec.view)
 			vkDestroyImageView(HWVK.device, rec.sampled_view, nullptr);
 		vkDestroyImageView(HWVK.device, rec.view, nullptr);
 		vmaDestroyImage(HWVK.vma_allocator, rec.image, rec.alloc);
-		if (rec.resolve_image != VK_NULL_HANDLE)
-		{
-			vkDestroyImageView(HWVK.device, rec.resolve_view, nullptr);
-			vmaDestroyImage(HWVK.vma_allocator, rec.resolve_image, rec.resolve_alloc);
-		}
 	}
 	m_records.clear();
 	m_by_image.clear();
@@ -2373,9 +2034,6 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 	m_depth_format = VK_FORMAT_UNDEFINED;
 	m_depth_shadow_map = FALSE;
 	m_color_count = 1;
-	//	Neither the swapchain nor the offscreen final-frame target is ever multisampled; set explicitly so a
-	//	switch away from an MSAA target resets this like every other scope-shaped field.
-	m_samples = VK_SAMPLE_COUNT_1_BIT;
 	//	Both are single-layer.
 	m_layers = 1;
 	m_extent = extent;
@@ -2484,8 +2142,8 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 
 	//	Outgoing targets become readable, incoming ones writable, with no scope open (which is exactly here),
 	//	in one registry pass and one vkCmdPipelineBarrier2: retained attachments (in both the outgoing and
-	//	incoming set) are excluded from the read-out half, and the same pass returns the format/resolve
-	//	view/sample count/shadow flag of every incoming attachment, so nothing below retakes the registry lock.
+	//	incoming set) are excluded from the read-out half, and the same pass returns the format and shadow
+	//	flag of every incoming attachment, so nothing below retakes the registry lock.
 	//	Slot 4 is the depth view in both arrays.
 	VkImageView outgoing[VK_RenderTargets::k_scope_slots] = {};
 	for (u32 i = 0; i < 4; ++i)
@@ -2553,36 +2211,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		           : (discard ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD);
 		a.clearValue.color = {{m_clear_value[0], m_clear_value[1], m_clear_value[2], m_clear_value[3]}};
 		a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		//	MSAA: a resolve companion (see VK_RenderTargets::Create) means this target has samples > 1, and wiring
-		//	resolveImageView is what makes vkCmdEndRendering perform the resolve. AVERAGE for normalized/float
-		//	colour; INTEGER formats must use SAMPLE_ZERO (VUID-VkRenderingAttachmentInfo-imageView-06130: AVERAGE is
-		//	illegal on UINT/SINT). No integer colour RT exists today, so that branch is idle; without it the first
-		//	multisampled integer target would be a runtime validation error with no compile signal.
-		//	VK_RESOLVE_MODE_NONE (the {} default above) when rt[i] has no companion.
-		const VkImageView resolve_view = info[i].resolve_view;
-		if (resolve_view)
-		{
-			const VkFormat rf = info[i].format;
-			//	Complete UINT/SINT coverage per component block (the VK enum lays each block's UINT/SINT adjacently).
-			//	vkSH_RT's D3DFMT table emits no integer colour format today, so every branch is defensive; kept
-			//	complete so a future table addition cannot silently pick AVERAGE.
-			const bool integer_fmt =
-				(rf >= VK_FORMAT_R8_UINT && rf <= VK_FORMAT_R8_SINT) ||
-				(rf >= VK_FORMAT_R8G8_UINT && rf <= VK_FORMAT_R8G8_SINT) ||
-				(rf >= VK_FORMAT_R8G8B8A8_UINT && rf <= VK_FORMAT_R8G8B8A8_SINT) ||
-				(rf >= VK_FORMAT_R16_UINT && rf <= VK_FORMAT_R16_SINT) ||
-				(rf >= VK_FORMAT_R16G16_UINT && rf <= VK_FORMAT_R16G16_SINT) ||
-				(rf >= VK_FORMAT_R16G16B16A16_UINT && rf <= VK_FORMAT_R16G16B16A16_SINT) ||
-				(rf >= VK_FORMAT_R32_UINT && rf <= VK_FORMAT_R32_SINT) ||
-				(rf >= VK_FORMAT_R32G32_UINT && rf <= VK_FORMAT_R32G32_SINT) ||
-				(rf >= VK_FORMAT_R32G32B32_UINT && rf <= VK_FORMAT_R32G32B32_SINT) ||
-				(rf >= VK_FORMAT_R32G32B32A32_UINT && rf <= VK_FORMAT_R32G32B32A32_SINT) ||
-				rf == VK_FORMAT_A2B10G10R10_UINT_PACK32 || rf == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
-				rf == VK_FORMAT_A2B10G10R10_SINT_PACK32 || rf == VK_FORMAT_A2R10G10B10_SINT_PACK32;
-			a.resolveMode = integer_fmt ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
-			a.resolveImageView = resolve_view;
-			a.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-		}
 		m_color_formats[i] = info[i].format;
 		m_color_count = i + 1; // highest occupied slot + 1; interior holes stay UNDEFINED/null
 	}
@@ -2606,25 +2234,9 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		//	A read-only depth attachment writes nothing, so it stores nothing (and the load is never a clear: a
 		//	scope that clears depth opens writable).
 		depth.storeOp = m_zb_read ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
-		//	Same resolve wiring as the colour loop, on the struct pStencilAttachment reuses; Create()'s probe
-		//	refused an MSAA depth target unless SAMPLE_ZERO resolve is supported, so the mode is always valid when
-		//	it fires.
-		const VkImageView depth_resolve_view = info[4].resolve_view;
-		if (depth_resolve_view)
-		{
-			depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-			depth.resolveImageView = depth_resolve_view;
-			depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-		}
 		m_depth_format = info[4].format;
 		m_depth_shadow_map = info[4].shadow_map;
 	}
-
-	//	The sample count every bound attachment shares (Vulkan requires it uniform within a scope, so whichever
-	//	is bound first speaks for all); see VK_RenderScope::Samples(). Slot 0 speaks when any colour is bound,
-	//	else the depth view; nothing bound answers 1x.
-	m_samples = m_color_count ? info[0].samples
-		: (zb ? info[4].samples : VK_SAMPLE_COUNT_1_BIT);
 
 	if (0 == m_color_count && VK_NULL_HANDLE == zb)
 	{
@@ -2668,8 +2280,8 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	ri.layerCount = m_layers;
 	ri.colorAttachmentCount = m_color_count;
 	ri.pColorAttachments = m_color_count ? color : nullptr;
-	//	The stencil attachment reuses the depth one (same view, layout and resolve wiring are required to
-	//	match) except for a shadow map: its stencil aspect (present only when the device refused a depth-only
+	//	The stencil attachment reuses the depth one (same view and layout are required to match) except for a
+	//	shadow map: its stencil aspect (present only when the device refused a depth-only
 	//	format, see r5_d3dfmt_to_vk) is never sampled (the sampled view is depth-only), never tested against a
 	//	prior value, and never read after the pass, so it is DONT_CARE both ways, which also drops the stencil
 	//	clear a depth clear would carry. A depth-only shadow map (D32_SFLOAT) has no stencil aspect and gets no
@@ -2699,7 +2311,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	{
 		m_last_depth_clear_frame = Device.dwFrame;
 		m_last_depth_clear_opens = m_opens;
-		m_last_depth_clear_view = zb;
 		m_last_depth_clear_who = m_clear_armed_by;
 	}
 	if (zb && !m_depth_shadow_map)

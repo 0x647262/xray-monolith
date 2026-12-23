@@ -282,6 +282,9 @@
     <ClInclude Include="..\xrRenderVK\vkUpscaler.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkWsi.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkStreamline.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -322,6 +325,12 @@
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkHash.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkReadback.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkRetire.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkEngineThread.h">
@@ -456,6 +465,12 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkUpscalerFsr.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkReadback.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkWsi.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkStreamline.cpp">

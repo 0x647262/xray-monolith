@@ -880,9 +880,9 @@ void r5_fluid_update(const R5FluidVolume& volume, u32 index)
 
 	// The caller runs inside the scene's own G-buffer scope, and the phases
 	// after it (render_scene_dynamic and friends) bind no targets of their own
-	// - they inherit whatever is staged. So this function is responsible for
-	// leaving the whole render scope exactly as it found it: targets, depth,
-	// scope layer count and viewport override. A leaked layer count or
+	// - they inherit whatever is staged. So this function restores the targets
+	// and depth it found, and returns the scope to one layer and no viewport
+	// override, which is what the caller runs with. A leaked layer count or
 	// viewport would put every later phase this frame into a 70x70 layered
 	// scope; leaked targets would redirect the rest of the scene into a
 	// simulation volume.
@@ -1235,7 +1235,7 @@ void r5_fluid_update(const R5FluidVolume& volume, u32 index)
 	}
 }
 
-BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color, Fmatrix& out_world_to_fluid)
+BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color)
 {
 	if (index >= s_sim.size())
 		return FALSE;
@@ -1243,6 +1243,5 @@ BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color, Fmatrix& out_world_to_
 	if (!sim.ready)
 		return FALSE;
 	out_color = sim.color.tex;
-	out_world_to_fluid = sim.world_to_fluid;
 	return TRUE;
 }

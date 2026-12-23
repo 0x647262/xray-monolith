@@ -9,8 +9,8 @@
 // no surface or the blender left the slot unbound, never a skipped write. An image bound as a target of the
 // open scope reads zero, as D3D11 unbinds its view (null descriptor, else the stand-in).
 //
-// A draw or dispatch with no rendering scope open is dropped: recording outside vkCmdBeginRendering is
-// invalid, and the render-target layer opens a scope for anything other than the swapchain image.
+// A draw with no rendering scope open is dropped: recording outside vkCmdBeginRendering is invalid, and
+// the render-target layer opens a scope for anything other than the swapchain image.
 // Dispatch runs the other way (vkCmdDispatch is illegal inside a scope), so vk_submit_dispatch closes any
 // open scope itself rather than asserting; the next set_RT/ApplyRTandZB reopens whatever it needs, as
 // set_RT_present does.
@@ -153,9 +153,10 @@ u32 r5_sampler_sweep_generation();
 // leaves those bindings in a state the draw cache cannot know. Render thread only.
 void vk_draw_state_invalidate();
 
-// Count of draws submitted this session (vk_submit_draw and vk_submit_draw_group;
-// a group advances it by its draw count). Occlusion-query producers compare it
-// before and after a draw to tell whether PrepareDrawVK actually submitted it.
+// Count of draws submitted this session (vk_submit_draw, vk_submit_draw_instanced
+// and vk_submit_draw_group; a group advances it by its draw count). Occlusion-query
+// producers compare it before and after a draw to tell whether PrepareDrawVK
+// actually submitted it.
 struct VK_DrawStats
 {
 	u32 draws = 0;

@@ -27,5 +27,5 @@ void r5_free_vid_mode_list();
 void r5_initconsole();
 
 void r5_setup_shader_options();
-// fills `defines` with the full R4 define set and `sh_name` with the variant id
-void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defines, string_path& sh_name);
+// fills `defines` with the full R4 define set
+void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defines);

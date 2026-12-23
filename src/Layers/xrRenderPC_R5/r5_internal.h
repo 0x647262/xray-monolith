@@ -29,14 +29,6 @@ extern float r5_vp_depth_min, r5_vp_depth_max;
 //	and render_scene_static's census read it.
 extern float r_dtex_range;
 
-//	R4's screen-area-to-progressive-LOD curve, verbatim. `R` is unused in R4's body too; the
-//	signature keeps it for call-site parity (`calcLOD(item.ssa, V->vis.sphere.R)`).
-//	parity.
-static inline float calcLOD(float ssa, float R)
-{
-	return _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
-}
-
 //	Population-census bucket for an admitted static draw's ssa (VK-vs-DX rs_stats STATIC verts/dip):
 //	no transcendental call (log2f et al), so it is safe in the per-draw hot loops - a fixed-iteration
 //	(<=7) loop of multiplies and compares. Bucket 0 sits at the discard edge; each higher bucket
@@ -74,6 +66,28 @@ static inline u32 r5_vk_demand_flags_for(dxRender_Visual* V, ShaderElement* E)
 	return f;
 }
 
+//	R4's screen-area discard for static geometry (r_dsgraph_insert_static). eIgnoreOptimization visuals and those whose
+//	E[4] element is emissive are exempt; below r_ssaDISCARD the visual is dropped; between it and fade_k times it, the
+//	visual survives on a coin hashed from its world position, weighted by how far above the threshold it sits, so
+//	geometry thins out with distance instead of dropping as a ring, and stays put from frame to frame. The camera walk
+//	and every static shadow walk use this one test, so their caster sets agree. `V->shader` must be set.
+static inline bool r5_ssa_discard_static(dxRender_Visual* V, float ssa)
+{
+	const ShaderElement* sh_d = V->shader->E[4]._get();
+	if (V->flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive))
+		return false;
+	if (ssa < r_ssaDISCARD)
+		return true;
+	const float fade_start = r_ssaDISCARD * ps_r__ssaDISCARD_fade_k;
+	if (ssa < fade_start)
+	{
+		const float survival = (ssa - r_ssaDISCARD) / (fade_start - r_ssaDISCARD);
+		const float val = GetFvectorHash(V->vis.sphere.P) * (1.f / 4294967296.f);
+		return val > _powf(survival, ps_r__ssaDISCARD_exp);
+	}
+	return false;
+}
+
 inline constexpr u32 R5_FULLY_MASK = u32(-1);
 
 //	R4's add_Static / add_Static_MultiFrustum / add_leaf_Static (r__dsgraph_build.cpp) over the
@@ -87,11 +101,10 @@ inline constexpr u32 R5_FULLY_MASK = u32(-1);
 //	A shadow walk reads the shared visuals strictly read-only: dedup lives in the per-walk
 //	R5_WalkScratch stamp table, never in V->vis.marker.
 //
-//	Eligibility is the flat loops' per-leaf rule: a camera-walk leaf is any non-null Visuals[] entry
-//	(the admission loop rejects a missing shader); a shadow-walk leaf is what m_sun_castable admits
-//	(a shader and no eNoShadow flag; MT_HIERRARHY/MT_LOD never a leaf). eNoShadow is tested on
-//	LEAVES only, where R4 also prunes whole nodes carrying it: the flat sun path never did, and the
-//	walk must neither gain nor lose a caster against it.
+//	Leaf eligibility: a camera-walk leaf is any non-null Visuals[] entry (the admission loop rejects a
+//	missing shader); a shadow-walk leaf is what m_sun_castable admits (a shader and no eNoShadow flag;
+//	MT_HIERRARHY/MT_LOD never a leaf). eNoShadow is tested on LEAVES only, where R4 also prunes whole
+//	nodes carrying it.
 //
 //	Single-frustum sectors go through the multi-frustum body with n == 1: R4's add_Static (planes
 //	narrowed in place) and add_Static_MultiFrustum (per-frustum masks) admit identically for n == 1,
@@ -106,17 +119,14 @@ struct R5StaticWalk
 	const bool is_smap;
 	CHOM* hom; // camera walk only
 	Fvector cam;
-	u32 hom_tests = 0, hom_rasters = 0, hom_culled = 0, nodes = 0;
+	u32 hom_tests = 0, hom_rasters = 0;
 
 	bool hom_visible(dxRender_Visual* V)
 	{
 		++hom_tests;
 		if (Device.dwFrame >= V->vis.hom_frame)
 			++hom_rasters;
-		if (hom->visible(V->vis))
-			return true;
-		++hom_culled;
-		return false;
+		return hom->visible(V->vis);
 	}
 
 	void leaf(u32 vi, dxRender_Visual* V)
@@ -185,7 +195,6 @@ struct R5StaticWalk
 
 	void tree(u32 vi, const CFrustum* frs, const u32* masks, u32 n)
 	{
-		++nodes;
 		dxRender_Visual* V = visuals[vi];
 		//	Stack buffer for the per-frustum child masks; the heap fallback is only for a sector entered
 		//	through more than 16 portals.

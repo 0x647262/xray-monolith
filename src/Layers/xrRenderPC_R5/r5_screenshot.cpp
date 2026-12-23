@@ -7,6 +7,7 @@
 #include "r5_engine_interface.h"
 #include "r5_engine_interface_internal.h"
 #include "../xrRenderVK/vkBarrier.h"
+#include "../xrRenderVK/vkReadback.h"
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/CameraManager.h"
 #include "../../xrEngine/FDemoRecord.h"
@@ -66,18 +67,19 @@
 //	request.
 //
 //	The mirror holds the LAST PRESENTED frame, the one on screen the instant Screenshot() runs. A capture
-//	parked to the current frame's End() would be wrong for the gamesave thumbnail: CMainMenu::OnFrame
-//	re-adds g_pGameLevel to seqRender for one settle frame, then on the NEXT OnFrame both calls
-//	Screenshot() AND removes the level again, all before that frame renders, so a parked capture would
-//	catch the level-less menu.
+//	parked to the current frame's End() would be wrong for a gamesave thumbnail taken from the menu:
+//	CMainMenu::Screenshot() re-adds g_pGameLevel to seqRender for a settle frame, and CMainMenu::OnFrame
+//	later calls Screenshot() AND removes the level again, all before that frame renders, so a parked
+//	capture would catch the level-less menu.
 //
 //	A synchronous entry point called while the mirror is NOT current (nothing could know a frame ahead,
 //	as with F12) queues the request: the next End() records the copy, and once that frame is submitted
 //	the request runs against it (r5_screenshot_service_pending). The captured frame is the one being
-//	presented when the key was handled or the next one, never an older one. The save-game thumbnail does
-//	not queue: its settle window is visible to the renderer through the main menu's flag, so the mirror
-//	is already current when CMainMenu::OnFrame calls Screenshot(). Neither does demo_record, see
-//	r5_demo_record_active().
+//	presented when the key was handled or the next one, never an older one. A save-game thumbnail taken
+//	with the menu open does not queue: its settle window is visible to the renderer through the main
+//	menu's flag, so the mirror is already current when CMainMenu::OnFrame calls Screenshot(). With the
+//	menu closed (quicksave, autosave, console `save`) it queues like any other request. demo_record does
+//	not queue, see r5_demo_record_active().
 //
 //	WRITERS. D3DX11SaveTextureToMemory has no Vulkan counterpart and the engine has no
 //	renderer-independent image writer. JPEG goes through CxImage (xrEngine already links it for xrGame's
@@ -176,8 +178,7 @@ struct R5_RetiredMirror
 {
 	VkImage image = VK_NULL_HANDLE;
 	VmaAllocation alloc = VK_NULL_HANDLE;
-	u64 timeline_value = 0;
-	u64 epoch = 0;
+	VK_RetireStamp stamp;
 };
 xr_vector<R5_RetiredMirror> s_retired_mirrors;
 
@@ -285,7 +286,7 @@ IC void r5_bc1_unpack565(u16 c, u8& r, u8& g, u8& b)
 
 //	Minimal "range fit" BC1 (DXT1) block encoder: per-channel min/max as the two endpoints,
 //	nearest-of-4 index per texel. Lower quality than cluster fit, but a spec-legal compressor, which
-//	the MP wire path needs: R4 hard-codes BC1 there with no fallback. Screenshot encoding is rare and
+//	TakeScreenshot's BC1 encoding needs. Screenshot encoding is rare and
 //	latency-insensitive. `bgra`/`stride`: the block's top-left texel and the source row pitch in
 //	bytes (4-byte BGRA texels).
 void r5_bc1_encode_block(const u8* bgra, u32 stride, u8 out[8])
@@ -449,13 +450,10 @@ void r5_screenshot_mirror_free_one(R5_ScreenshotMirror& m, bool retire = false)
 	{
 		if (retire)
 		{
-			//	timeline_next + 1 is the value the CURRENTLY-open frame's own submit signals;
-			//	timeline_next alone still names the previous frame.
 			R5_RetiredMirror r;
 			r.image = m.image;
 			r.alloc = m.alloc;
-			r.timeline_value = FrameLoopVK.timeline_next + 1;
-			r.epoch = FrameLoopVK.timeline_epoch;
+			r.stamp = VK_RetireStamp::Frame();
 			s_retired_mirrors.push_back(r);
 		}
 		else
@@ -477,27 +475,11 @@ void r5_screenshot_mirror_free_one(R5_ScreenshotMirror& m, bool retire = false)
 
 //	Frees retired mirror images whose retiring frame the timeline has passed.
 //	`force`: the caller has already idled the device (teardown, reset drain).
-//	An entry from an older timeline epoch is safe too: the timeline is only
-//	replaced inside the reset bracket, after its vkDeviceWaitIdle.
 void r5_screenshot_mirror_collect_retired(bool force)
 {
-	if (s_retired_mirrors.empty())
-		return;
-	u64 completed = 0;
-	if (!force && FrameLoopVK.timeline)
-		vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-	for (size_t i = 0; i < s_retired_mirrors.size();)
-	{
-		const R5_RetiredMirror& r = s_retired_mirrors[i];
-		if (force || r.epoch != FrameLoopVK.timeline_epoch || r.timeline_value <= completed)
-		{
-			vmaDestroyImage(HWVK.vma_allocator, r.image, r.alloc);
-			s_retired_mirrors[i] = s_retired_mirrors.back();
-			s_retired_mirrors.pop_back();
-		}
-		else
-			++i;
-	}
+	if (!s_retired_mirrors.empty())
+		vk_reap_retired(s_retired_mirrors, VK_RetireGate(force),
+		    [](R5_RetiredMirror& r) { vmaDestroyImage(HWVK.vma_allocator, r.image, r.alloc); });
 }
 
 //	Destroys both mirror images now. Callers have idled the device: the clean
@@ -569,8 +551,8 @@ bool r5_screenshot_mirror_ensure_one(R5_ScreenshotMirror& m, VkExtent2D ext, VkF
 
 //	Copies `src` (the swapchain image) into mirror `m` at the caller's point in the command stream.
 //	Same scope/barrier shape as CRender::RenderToTarget: close the scope (RenderScopeVK.End() is
-//	idempotent), move the swapchain image to TRANSFER_SRC, copy, then restore
-//	COLOR_ATTACHMENT_OPTIMAL, the layout the later stages of End() (grade, present barrier) expect.
+//	idempotent), make the image a copy source, copy, then hand it back to its resting state
+//	(vkBarrier.h), which the later stages of End() (grade, present barrier) expect.
 void r5_screenshot_mirror_update_one(R5_ScreenshotMirror& m, VkImage src)
 {
 	if (!r5_screenshot_mirror_ensure_one(m, HWVK.swapchain_extent, HWVK.swapchain_format))
@@ -589,9 +571,7 @@ void r5_screenshot_mirror_update_one(R5_ScreenshotMirror& m, VkImage src)
 	constexpr VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 	const VkImageSubresourceRange color = vk_barrier::ColorRange(0, 1);
 	VkImageMemoryBarrier2 b[2];
-	b[0] = vk_barrier::Image(src, color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-	                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-	                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, transfer, VK_ACCESS_2_TRANSFER_READ_BIT);
+	b[0] = vk_barrier::FrameColorToCopySrc(src);
 	//	The first write lands on a freshly created UNDEFINED image; later frames find it in
 	//	TRANSFER_SRC_OPTIMAL, left there by the barrier below the copy.
 	b[1] = vk_barrier::Image(m.image, color,
@@ -607,10 +587,7 @@ void r5_screenshot_mirror_update_one(R5_ScreenshotMirror& m, VkImage src)
 	vkCmdCopyImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 	               m.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-	// source is a read: an execution dependency is all a later write needs
-	b[0] = vk_barrier::Image(src, color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-	                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, transfer, 0,
-	                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	b[0] = vk_barrier::FrameColorFromCopySrc(src);
 	b[1] = vk_barrier::Image(m.image, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 	                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer,
 	                         VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -819,23 +796,12 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 
 	//	Wait out the submit that last wrote the mirror; a signalled semaphore gives the
 	//	device-to-host visibility this needs.
-	if (FrameLoopVK.timeline)
+	const VkResult wait_res = vk_wait_frame_timeline(m.sync_value);
+	if (VK_SUCCESS != wait_res)
 	{
-		VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-		wi.semaphoreCount = 1;
-		wi.pSemaphores = &FrameLoopVK.timeline;
-		wi.pValues = &m.sync_value;
-		VkResult wait_res;
-		do
-		{
-			wait_res = vkWaitSemaphores(HWVK.device, &wi, UINT64_MAX);
-		} while (VK_TIMEOUT == wait_res);
-		if (VK_SUCCESS != wait_res)
-		{
-			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				"VK screenshot: mirror wait failed (%d), readback skipped", int(wait_res));
-			return false;
-		}
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			"VK screenshot: mirror wait failed (%d), readback skipped", int(wait_res));
+		return false;
 	}
 
 	//	Every consumer (BGRA normalize, PNG/JPG/TGA/DDS encode, MP wire format) assumes 4
@@ -861,16 +827,8 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 	h = m.extent.height;
 	const VkDeviceSize bytes = VkDeviceSize(w) * h * 4;
 
-	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-	bci.size = bytes;
-	bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	VmaAllocationCreateInfo aci{};
-	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
-	aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-	VkBuffer staging = VK_NULL_HANDLE;
-	VmaAllocation staging_alloc = VK_NULL_HANDLE;
-	VmaAllocationInfo ai{};
-	if (VK_SUCCESS != vmaCreateBuffer(HWVK.vma_allocator, &bci, &aci, &staging, &staging_alloc, &ai))
+	VK_ReadbackBuffer staging;
+	if (!staging.Create(bytes, "screenshot readback"))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK screenshot: %u B readback staging refused", u32(bytes));
@@ -892,13 +850,11 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 		region.imageExtent = {w, h, 1};
 		//	m.image sits in TRANSFER_SRC_OPTIMAL between frames (r5_screenshot_mirror_update_one),
 		//	so no barrier is needed to read it.
-		vkCmdCopyImageToBuffer(cmd, m.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging, 1, &region);
+		vkCmdCopyImageToBuffer(cmd, m.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &region);
 
 		//	The host waits on the upload timeline below, which does not make the device's transfer write
 		//	visible to the host by itself; this barrier does.
-		vk_barrier::Record(cmd, vk_barrier::WholeBuffer(staging, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-		                                                VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
-		                                                VK_ACCESS_2_HOST_READ_BIT));
+		staging.HostBarrier(cmd);
 
 		ok = batch.SubmitSync(wait_value);
 	}
@@ -912,14 +868,14 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK screenshot: readback submit failed");
-		vmaDestroyBuffer(HWVK.vma_allocator, staging, staging_alloc);
+		staging.Destroy();
 		return false;
 	}
 
-	vmaInvalidateAllocation(HWVK.vma_allocator, staging_alloc, 0, VK_WHOLE_SIZE);
+	staging.Invalidate();
 	out.resize(size_t(bytes));
-	memcpy(out.data(), ai.pMappedData, size_t(bytes));
-	vmaDestroyBuffer(HWVK.vma_allocator, staging, staging_alloc);
+	memcpy(out.data(), staging.mapped, size_t(bytes));
+	staging.Destroy();
 
 	//	HDR10: the packed 10-bit pixels go out as read; the A2B10G10R10 layout is what the HDR10
 	//	encoders consume.

@@ -12,7 +12,7 @@
 #include "vkHW.h"
 #include "vkTexture.h"
 #include "vkLog.h"
-#include "vkStreamline.h"
+#include "vkWsi.h" // WsiVK.DeviceWaitIdle
 #include "../xrRenderVK/vkDebugGate.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
 #include <atomic>
@@ -64,8 +64,8 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 	{
 		//	Device heap exhausted. D3D11 survives oversubscription because WDDM pages device memory
 		//	behind the driver; Vulkan reports the budget and fails. Reproduce the D3D behaviour
-		//	explicitly by placing the buffer in system memory. Every Vulkan memory type supports buffers,
-		//	so this fails only when the machine is out of RAM too. The GPU reads it over the bus: slower,
+		//	explicitly by placing the buffer in system memory. A host-visible type is expected to accept a
+		//	buffer; if this fails too, the probe below says why. The GPU reads it over the bus: slower,
 		//	never wrong.
 		VmaAllocationCreateInfo host{};
 		host.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
@@ -161,8 +161,7 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 	wrapper->handle = buffer;
 	wrapper->size = size;
 
-	//	A null source is legal (the level loader creates then fills some buffers) and leaves the
-	//	contents undefined, as in D3D.
+	//	A null source is legal and leaves the contents undefined, as in D3D.
 	if (!data)
 	{
 		*out = wrapper;

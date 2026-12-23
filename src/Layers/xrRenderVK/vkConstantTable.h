@@ -42,7 +42,7 @@ inline u32 r5_vk_b_base(u32 cb_type)
     }
 }
 
-// Per-stage resource-index bases, mirroring CTexture::ResourceShaderType. R_Backend::get_ActiveTexture, the DX
+// Per-stage resource-index bases, mirroring CTexture::ResourceShaderType. CBackend::get_ActiveTexture, the DX
 // texture-apply path and the blender recorders route by these ranges, so a resource index that drops its stage
 // base binds to the wrong stage.
 enum
@@ -131,8 +131,8 @@ inline bool r5_vk_resource_index_decompose(u32 index, R5_VK_StageOrdinal& outSta
 //
 // R_constant (shared with the D3D renderers) records a resource as an engine index plus a class that can only
 // say "sampled image" or "storage image". StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T> are
-// descriptors of other types, so the reflected descriptor type is carried in vk_dim (otherwise a small
-// image-dimension enum, R_constant::VK_DIM_* = 0..2): the high bit marks a buffer, bits 0..7 are the
+// descriptors of other types, so the reflected descriptor type is carried in vk_dim (otherwise an image
+// dimension, R_constant::VK_DIM_* or R5_VK_DIM_2D_ARRAY of vkTexture.h): the high bit marks a buffer, bits 0..7 are the
 // SpvReflectDescriptorType (equal to the VkDescriptorType), bits 8..9 are the texel element class of a
 // Buffer<T> / RWBuffer<T> (R5_VK_TexelElem; 0 for other buffers). vk_dim is part of R_constant::equal() and of
 // the layout-cache table fingerprint, so tables differing only here stay distinct.
@@ -183,7 +183,7 @@ struct VK_ResourceBinding
     u32         spirv_id = 0;       // OpVariable result id, for debug only
     u16         index = u16(-1);    // engine resource index: class + stage + local slot
     u16         type = u16(-1);     // RC_dx10texture, RC_sampler, RC_dx11UAV
-    u16         dim = 0;            // R_constant::VK_DIM_*, for the unbound view type; r5_vk_dim_buffer() for a buffer
+    u16         dim = 0;            // R_constant::VK_DIM_* or R5_VK_DIM_2D_ARRAY, for the view type; r5_vk_dim_buffer() for a buffer
     //	SpvReflectDescriptorType, numerically the VkDescriptorType: SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE,
     //	UNIFORM_TEXEL_BUFFER, STORAGE_TEXEL_BUFFER or STORAGE_BUFFER.
     u32         desc_type = 0;
@@ -225,7 +225,7 @@ struct VK_ConstantBlock
 };
 
 // ---------------------------------------------------------------------------
-// Per-stage reflection result: members in $Globals and resource bindings.
+// Per-stage reflection result: constant-block members, blocks and resource bindings.
 // ---------------------------------------------------------------------------
 struct VK_StageReflection
 {
@@ -318,7 +318,8 @@ private:
         //	Both take stageFlag's resolved ordinal: Parse refuses a destination that names no stage before either runs.
     static void ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
         R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
-        //	FALSE refuses the whole module: see the definition's note on unformatted storage images.
+        //	FALSE refuses the whole module: an unformatted storage image the device cannot access, or a resource array
+        //	that does not fit its slots. See the definition.
     static BOOL ParseResources(SpvReflectShaderModule& module,
         R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
     static void ParseInputs(SpvReflectShaderModule& module, VK_StageReflection& stage);

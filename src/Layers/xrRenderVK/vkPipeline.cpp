@@ -99,7 +99,7 @@ static const ULONGLONG k_pso_oom_backoff_ms = 500;
 // engine's class-and-stage-encoded resource index back into the SPIR-V binding. The round trip is exact because every
 // (register class, stage) pair has its own 128-slot binding window, and the index carries the class.
 // ---------------------------------------------------------------------------
-bool r5_resource_binding(u16 index, u16 cls, u32& out_binding, VkDescriptorType& out_type)
+static bool r5_resource_binding(u16 index, u16 cls, u32& out_binding, VkDescriptorType& out_type)
 {
     R5_VK_StageOrdinal stage;
     u32 local;
@@ -212,12 +212,6 @@ static u64 r5_ctable_generation(const R_constant_table* t)
 // ---------------------------------------------------------------------------
 // Descriptor set layout
 // ---------------------------------------------------------------------------
-VkPipelineLayout VK_PipelineManager::GetLayout(const R_constant_table* ctable, VkShaderStageFlags stages)
-{
-	const LayoutEntry* e = GetLayoutEntry(ctable, stages);
-	return e ? e->sig->pipeline_layout : VK_NULL_HANDLE;
-}
-
 const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const R_constant_table* ctable,
                                                                           VkShaderStageFlags stages)
 {

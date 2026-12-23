@@ -1,4 +1,4 @@
-// r5_corpus_shader.h : the one compile path for a DEPLOYED corpus shader.
+// r5_corpus_shader.h : SPIR-V acquisition for every mounted shader, and the direct load of a DEPLOYED corpus shader.
 //
 // A corpus shader lives in the install as r3\<name>.<ext> under $game_shaders$ (the
 // mod-authoring surface), as opposed to the LPCSTR literals R5's own passes embed. The
@@ -13,6 +13,8 @@
 // r5_corpus_shader.cpp.
 
 #pragma once
+
+#include <functional>
 
 #include "../xrRenderVK/vkHW.h" // VkShaderModule
 
@@ -35,24 +37,55 @@ bool r5_corpus_shader_load(LPCSTR name, LPCSTR ext, LPCSTR target, u32 stage,
                            VkShaderModule& out_module, R_constant_table& table,
                            VK_StageReflection& out_stage);
 
-// SPIR-V for a corpus source the caller already opened off the VFS. Tries the
-// include-closure manifest first (no DXC preprocess on a warm start), then
-// Prepare -> cache -> compile, and records the answer for the next start.
-// `defines` feeds the compile AND both cache keys. The shader name is part of the key
-// because the shim has name-gated rules.
+// Builds the caller's object from one SPIR-V blob, which the acquisition owns and frees.
+// A failure must leave nothing behind: a cached blob that fails is recompiled from source
+// and handed over again.
+using R5_SpvConsumer = std::function<HRESULT(const void* spv, u32 spv_size)>;
+
+// One shader request. All six fields feed the cache keys; `name` is one of them because
+// the shim has name-gated rules.
+struct R5_SpvRequest
+{
+	LPCSTR name;
+	LPCSTR source;
+	u32 source_len;
+	LPCSTR entry;
+	LPCSTR target;
+	const xr_vector<std::pair<shared_str, shared_str>>& defines;
+};
+
+// What r5_acquire_spv did. Filled as it runs, so the consumer may read it.
+struct R5_SpvOutcome
+{
+	xr_string key;         // .spv cache key of the blob
+	xr_string prepare_log; // preprocessor text: errors if it failed, else warnings
+	xr_string compile_log; // the same for code generation
+	bool have_spv = false;       // the last blob handed over is the answer (cached or compiled)
+	bool from_manifest = false;  // it came off the include-closure manifest, with no preprocess
+	bool compiled = false;       // code generation ran
+	bool cache_rejected = false; // the consumer failed on a cached blob, which was recompiled
+	bool recorded = false;       // written to the manifest in memory; the caller flushes
+};
+
+// The one cache and compile sequence: the include-closure manifest first (no DXC
+// preprocess on a warm start), then Prepare -> .spv cache -> compile and store. Returns
+// the consumer's result, or the preprocessor's or compiler's failure when out.have_spv is
+// false.
+HRESULT r5_acquire_spv(const R5_SpvRequest& request, const R5_SpvConsumer& consume, R5_SpvOutcome& out);
+
+// r5_acquire_spv for a corpus source the caller already opened off the VFS, entry "main".
+// The file is not closed here. Returns false when nothing was built: `out_error` carries
+// the compiler's text, or is empty when `consume` failed on the blob; the caller logs it
+// under its own prefix.
 //
-// On success `out_spv`/`out_size` hold a buffer the caller releases with xr_free. On
-// failure `out_spv` is null and `out_error` carries the compiler's text (or "compile
-// failed"); the caller logs it under its own prefix. The file is not closed here.
-//
-// A success also records the request (name, target, defines, source spelling
+// A request that produced SPIR-V is also recorded (name, target, defines, source spelling
 // r3\<name><ext>) in the shader recipe store that r5_shader_recipes_start_background
 // replays. `ext` is that source's extension; null derives it from `target` (vs_ -> ".vs",
 // ps_ -> ".ps", ...), right for every caller that opens r3\<name><ext> with the extension
 // its stage implies.
 bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
                            const xr_vector<std::pair<shared_str, shared_str>>& defines,
-                           void*& out_spv, u32& out_size, xr_string& out_error,
+                           const R5_SpvConsumer& consume, xr_string& out_error,
                            LPCSTR ext = nullptr);
 
 // Starts the background pass over the recorded shader requests (VK_ShaderCache recipes):

@@ -65,35 +65,19 @@ public:
 	// another vmaCreateBuffer, so a frame out of memory does not retry per draw; the next frame tries afresh.
 	VkDeviceSize spill_fail_need = VK_WHOLE_SIZE;
 
-		// Never-reset run totals for the overflow/spill counters above (which reset every frame in
-		// OnFrameBegin), so a once-a-second heartbeat cannot miss an event that happened and
-		// cleared between two samples.
+		// Never-reset run total of `overflows` (which resets every frame in OnFrameBegin): a caller
+		// compares it before and after a pass to tell whether that pass lost a draw.
 	u32 overflows_total = 0;
-	u32 spills_total = 0;
-
-		// True high-water, not a heartbeat point sample of `cursor`. frame_peak is last frame's
-		// cursor, captured in OnFrameBegin BEFORE the reset (the only moment the slice's fill level
-		// is visible). frame_peak_max is the same value, never reset, with the Device.dwFrame it
-		// happened on, so a report can say "worst frame was N frames ago", not just "worst since
-		// boot".
-	VkDeviceSize frame_peak = 0;
-	VkDeviceSize frame_peak_max = 0;
-	u32 frame_peak_max_frame = 0;
-
-		// Never-reset count of successful Grow() calls: distinguishes "grew once at boot and
-		// settled" from "still growing every few frames", which frame_peak_max alone cannot.
-	u32 grows = 0;
 
 	// Set when a grow attempt's allocation fails, so later spill frames do
 	// not retry a multi-hundred-MB host-visible allocation every frame.
 	// Cleared by Destroy(), so a recreated device gets a fresh attempt.
 	bool grow_failed = false;
 
-	//	One authority for the growth cap, shared by Grow and the frame-begin
-	//	report so "at ceiling" and "stop growing" can never disagree. The ring
-	//	starts at 16 MB and only doubles after an actual spill, so normal scenes
-	//	pay zero extra memory. 128 MB per frame (times R5_FRAMES_IN_FLIGHT)
-	//	bounds host-visible memory while covering extreme detail density.
+	//	The growth cap Grow() stops at. The ring starts at 16 MB and only doubles
+	//	after an actual spill, so normal scenes pay zero extra memory. 128 MB per
+	//	frame (times R5_FRAMES_IN_FLIGHT) bounds host-visible memory while covering
+	//	extreme detail density.
 	static constexpr VkDeviceSize grow_ceiling() { return 128ull * 1024 * 1024; }
 
 	BOOL Create(VkDeviceSize per_frame_bytes);

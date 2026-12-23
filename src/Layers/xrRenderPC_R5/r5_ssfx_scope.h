@@ -29,8 +29,8 @@ void r5_ssfx_scope_destroy();
 // samples them in UNDEFINED layout. Cheap when already primed or gated off.
 void r5_ssfx_scope_prime();
 
-// Only while a 3DSS reticle is queued, before the reticle draw (between steps 2 and 3 of
-// phase_3DSSReticle): refreshes scene_final (copy of rt_scene), upscaled_pos and
+// Only while a 3DSS reticle is queued, before the reticle draw of the SSS24 path
+// (phase_3DSSReticle_sss): refreshes scene_final (copy of post_scene()), upscaled_pos and
 // upscaled_heat (copies of rt_Position / rt_Heat, or the temporal blend of them with last
 // frame's when the install ships ssfx_upscale_pos and its pack shader; skipped when
 // r5_ssfx_upscale_frame already refreshed them this frame). Closes the open

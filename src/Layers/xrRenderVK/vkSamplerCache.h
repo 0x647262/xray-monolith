@@ -6,6 +6,7 @@
 #include <atomic>
 #include <vulkan/vulkan.h>
 #include "vkSpvSetRemap.h"
+#include "vkRetire.h"
 
 // Simple sampler description struct (mirrors D3D11_SAMPLER_DESC semantics)
 struct VK_SamplerDesc
@@ -56,6 +57,11 @@ public:
 
     // Thread-safe: states are created from loader threads while the render
     // thread sweeps them after a console change.
+    // The handle is not for keeping: after a console change the sweep
+    // (vkState.cpp) destroys every sampler it replaced that no registered
+    // vkState still holds, even if something else does. Hold one only in a
+    // registered vkState slot, or resolve it again when Generation() moves, as
+    // the canonical set does.
     VkSampler GetOrCreate(const VK_SamplerDesc& desc);
     // Reverse lookup: the desc a live sampler was created from, for the
     // env-cube state dump (CRenderTarget). False when the handle is
@@ -80,8 +86,7 @@ public:
 
     // Samplers that no live state references any more, after a sweep. Removed from the lookup
     // immediately and destroyed once the GPU timeline passes the frame that may still have recorded them
-    // (timeline_next + 1, the contract of VK_TextureRegistry::Release). Handles not owned by this cache
-    // are ignored.
+    // (vkRetire.h). Handles not owned by this cache are ignored.
     void RetireSuperseded(const VkSampler* samplers, u32 count);
 
     // True while retired samplers await GPU completion.
@@ -143,11 +148,7 @@ private:
     struct Retired
     {
         VkSampler sampler = VK_NULL_HANDLE;
-        u64 timeline_value = 0;
-        // FrameLoopVK.timeline_epoch the value belongs to. A swapchain reset replaces the timeline
-        // semaphore, so a value from an older epoch is not comparable with the new timeline: such an
-        // entry is destroyed (the reset idles the device first), never waited on forever.
-        u64 epoch = 0;
+        VK_RetireStamp stamp;
     };
     // Guards every member below plus the two settings above.
     mutable xrCriticalSection m_guard;
@@ -162,8 +163,7 @@ private:
     {
         VkDescriptorSet set = VK_NULL_HANDLE;
         VkDescriptorPool pool = VK_NULL_HANDLE;
-        u64 timeline_value = 0;
-        u64 epoch = 0; // see Retired::epoch
+        VK_RetireStamp stamp;
     };
     mutable xrCriticalSection m_canon_guard;
     VkDescriptorSetLayout m_canon_layout = VK_NULL_HANDLE;

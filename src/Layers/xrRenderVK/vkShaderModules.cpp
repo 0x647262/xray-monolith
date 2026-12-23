@@ -7,27 +7,13 @@
 #include "vkHW.h"
 #include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
 #include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
-#include "vkBarrier.h"
-#include "vkGpuPhaseTimer.h"
-#include "vkGpuProfiler.h"
 #include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
 #include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
-#include "vkRenderTarget.h"
-#include "vkConstantRing.h"
-#include "vkIndirectRing.h"
-#include "vkTexture.h"
 #include "vkLog.h"
-#include "vkStreamline.h"
-#include "vkDraw.h"
-#include "vkFeatureBits.h"
 #include "vkHash.h"
 #include "../xrRenderVK/vkDebugGate.h"
-#include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
-#include <algorithm>
-#include <condition_variable>
 #include <map>
 #include <mutex>
-#include <thread>
 #include <unordered_map>
 
 // ---------------------------------------------------------------------------

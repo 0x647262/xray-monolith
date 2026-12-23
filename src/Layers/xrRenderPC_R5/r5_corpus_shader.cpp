@@ -1,5 +1,5 @@
-// r5_corpus_shader.cpp - standard binder attach/verify for reflected tables and
-// the direct corpus shader load. Contract in r5_corpus_shader.h.
+// r5_corpus_shader.cpp - standard binder attach/verify for reflected tables, SPIR-V
+// acquisition and the direct corpus shader load. Contract in r5_corpus_shader.h.
 
 #include "stdafx.h"
 #include "../xrRenderVK/vkShaderCompiler.h"
@@ -23,7 +23,6 @@
 // TRUE when the per-renderer setup list carries `name`. The list is registered by
 // CRender::create, which runs after device Create(), so a table reflected before then
 // legitimately has no binder for anything on it yet.
-// no binder for anything on it yet.
 static bool r5_binder_registered(LPCSTR name)
 {
 	if (!DEV)
@@ -85,90 +84,121 @@ void r5_attach_standard_binders(R_constant_table& table)
 }
 
 //////////////////////////////////////////////////////////////////////////
-// SPIR-V for one already-opened corpus source. Declared in r5_corpus_shader.h.
-//
-// The include-closure manifest names the cached .spv for this (source, name, defines,
-// entry, profile) without the DXC preprocess, so a first use after a restart does not
-// stall on it. A miss, a stale include or an unreadable .spv falls through to Prepare.
-//
-// `entry` and the trailing options exist for the background recipe pass, which must produce
-// what a main-thread request would: `flush_manifest` false leaves the manifest write to the
-// pass (one write per batch), `out_compiled` reports whether DXC ran, and `out_environmental`
-// the failure code when it was the compiler's or an I/O step's rather than the source's
-// (R5_IsEnvironmentalFailure), S_OK otherwise.
-// that merely fails to compile reports S_OK.
-static bool r5_acquire_spv(LPCSTR name, LPCSTR target, LPCSTR entry, IReader* file,
-                           const xr_vector<std::pair<shared_str, shared_str>>& defines,
-                           void*& out_spv, u32& out_size, xr_string& out_error,
-                           bool flush_manifest, bool* out_compiled, HRESULT* out_environmental)
+// SPIR-V acquisition. Declared in r5_corpus_shader.h.
+
+HRESULT r5_acquire_spv(const R5_SpvRequest& request, const R5_SpvConsumer& consume, R5_SpvOutcome& out)
 {
-	if (out_compiled)
-		*out_compiled = false;
-	if (out_environmental)
-		*out_environmental = S_OK;
-	out_spv = nullptr;
-	out_size = 0;
-	out_error.clear();
-
-	xr_string cacheKey;
+	//	The include-closure manifest names the .spv for this exact (raw source, name, defines, entry, profile, compiler,
+	//	options) without running the preprocessor. A hit needs every recorded include to still have the hash it had;
+	//	anything else (a miss, an edited header, a missing or unusable .spv, a blob the consumer fails on) falls through
+	//	to Prepare, which records the fresh answer. `fastKey` is 0 only when the cache is off.
 	u64 fastKey = 0;
-	if (VK_ShaderCache::LookupPrepared(name, (LPCSTR)file->pointer(), file->length(), entry, target,
-	                                   defines, fastKey, cacheKey))
-		out_spv = VK_ShaderCache::Load(cacheKey.c_str(), out_size);
-	if (out_spv)
-		return true;
-
-	xr_string prepared, prepErrors;
-	VK_IncludeClosure closure;
-	const HRESULT hr_prep = ShaderCompilerVK.Prepare(name, (LPCSTR)file->pointer(), file->length(),
-	                                                 entry, target, defines, prepared, &prepErrors, &closure);
-	if (FAILED(hr_prep))
+	xr_string rejectedKey;
+	if (VK_ShaderCache::LookupPrepared(request.name, request.source, request.source_len, request.entry, request.target,
+	                                   request.defines, fastKey, out.key))
 	{
-		out_error = prepErrors.empty() ? "compile failed" : prepErrors;
-		if (out_environmental)
-			*out_environmental = R5_IsEnvironmentalFailure(hr_prep) ? hr_prep : S_OK;
-		return false;
-	}
-
-	cacheKey.clear();
-	VK_ShaderCache::ComputeKey(prepared.c_str(), (UINT)prepared.size(), entry, target, defines, cacheKey);
-	out_spv = VK_ShaderCache::Load(cacheKey.c_str(), out_size);
-	if (!out_spv)
-	{
-		xr_string errors;
-		const HRESULT hr = ShaderCompilerVK.CompilePrepared(name, prepared.c_str(), (UINT)prepared.size(),
-		                                                    entry, target, &out_spv, &out_size, &errors);
-		if (FAILED(hr) || !out_spv)
+		u32 size = 0;
+		if (void* spv = VK_ShaderCache::Load(out.key.c_str(), size))
 		{
-			out_spv = nullptr;
-			out_size = 0;
-			out_error = errors.empty() ? "compile failed" : errors;
-			if (out_environmental)
-				*out_environmental = R5_IsEnvironmentalFailure(hr) ? hr : S_OK;
-			return false;
+			out.have_spv = out.from_manifest = true;
+			const HRESULT hr = consume(spv, size);
+			xr_free(spv);
+			if (SUCCEEDED(hr))
+				return hr;
+			out.have_spv = out.from_manifest = false;
+			rejectedKey = out.key;
 		}
-		VK_ShaderCache::Store(cacheKey.c_str(), out_spv, out_size);
-		if (out_compiled)
-			*out_compiled = true;
 	}
 
-	//	The .spv for cacheKey is on disk now, so the next start can skip Prepare. Written
-	//	here because nothing else flushes a record made outside shader_compile.
-	VK_ShaderCache::RecordPrepared(fastKey, cacheKey, closure);
-	if (flush_manifest)
-		VK_ShaderCache::FlushManifest();
-	return true;
+	//	Preprocess once: applies the shim and the include chain and folds in the defines, so the cache key and the code
+	//	generation see the same retained bytes.
+	xr_string prepared;
+	VK_IncludeClosure closure;
+	const HRESULT hr_prep = ShaderCompilerVK.Prepare(request.name, request.source, request.source_len, request.entry,
+	                                                 request.target, request.defines, prepared, &out.prepare_log,
+	                                                 &closure);
+	if (FAILED(hr_prep))
+		return hr_prep;
+
+	out.key.clear();
+	VK_ShaderCache::ComputeKey(prepared.c_str(), (UINT)prepared.size(), request.entry, request.target, request.defines,
+	                           out.key);
+
+	//	Called for a cached .spv once the consumer took it, and for a fresh one right after Store, before the consumer
+	//	has seen it. Store does not report a failed write; the record then names a file that is not there, which the
+	//	next Load treats as a miss.
+	const auto record = [&]()
+	{
+		if (!fastKey)
+			return;
+		VK_ShaderCache::RecordPrepared(fastKey, out.key, closure);
+		out.recorded = true;
+	};
+
+	u32 size = 0;
+	void* spv = nullptr;
+	//	The blob the manifest named was refused already; do not offer it to the consumer again.
+	out.cache_rejected = !rejectedKey.empty() && rejectedKey == out.key;
+	if (!out.cache_rejected)
+		spv = VK_ShaderCache::Load(out.key.c_str(), size);
+	if (spv)
+	{
+		out.have_spv = true;
+		const HRESULT hr = consume(spv, size);
+		xr_free(spv);
+		if (SUCCEEDED(hr))
+		{
+			record();
+			return hr;
+		}
+		out.cache_rejected = true;
+		out.have_spv = false;
+	}
+	//	R4's cache-hit retry (r4.cpp): a blob this driver cannot use is compiled afresh from the same prepared bytes;
+	//	the Store below overwrites the key.
+	if (out.cache_rejected)
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
+		    "VK: cache load_error %s (%s), recompiling", request.name, out.key.c_str());
+
+	out.compiled = true;
+	size = 0;
+	const HRESULT hr = ShaderCompilerVK.CompilePrepared(request.name, prepared.c_str(), (UINT)prepared.size(),
+	                                                    request.entry, request.target, &spv, &size, &out.compile_log);
+	if (FAILED(hr))
+		return hr;
+	if (!spv || !size)
+	{
+		xr_free(spv);
+		return E_FAIL;
+	}
+	VK_ShaderCache::Store(out.key.c_str(), spv, size);
+	record();
+	out.have_spv = true;
+	const HRESULT hr_consume = consume(spv, size);
+	xr_free(spv);
+	return hr_consume;
 }
 
 bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
                            const xr_vector<std::pair<shared_str, shared_str>>& defines,
-                           void*& out_spv, u32& out_size, xr_string& out_error, LPCSTR ext)
+                           const R5_SpvConsumer& consume, xr_string& out_error, LPCSTR ext)
 {
-	if (!r5_acquire_spv(name, target, "main", file, defines, out_spv, out_size, out_error, true, nullptr, nullptr))
+	out_error.clear();
+	R5_SpvOutcome out;
+	const HRESULT hr = r5_acquire_spv({name, (LPCSTR)file->pointer(), u32(file->length()), "main", target, defines},
+	                                  consume, out);
+	//	Flushed here: only CRender::shader_compile's records have a later flush of their own.
+	if (out.recorded)
+		VK_ShaderCache::FlushManifest();
+	if (!out.have_spv)
+	{
+		const xr_string& log = out.compiled ? out.compile_log : out.prepare_log;
+		out_error = log.empty() ? "compile failed" : log;
 		return false;
+	}
 	//	Only a request that produced SPIR-V is worth asking for again.
 	VK_ShaderCache::RecordRecipe(name, name, ext, target, "main", defines);
-	return true;
+	return SUCCEEDED(hr);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -176,11 +206,10 @@ bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
 // low-priority thread and calls r5_recipe_compile per recipe. Contract in
 // r5_corpus_shader.h.
 //
-// It runs the main thread's own acquisition (r5_acquire_spv, as r5_corpus_acquire_spv does
-// and CRender::shader_compile does through the same VK_ShaderCache and ShaderCompilerVK
-// calls) on the same source bytes (opened off $game_shaders$ so MO2/overlay order picks the
-// body), name, entry, target and define pairs, so the SPIR-V and cache entries it leaves are
-// the ones the main thread would have written.
+// It runs the main thread's own acquisition (r5_acquire_spv) on the same source bytes
+// (opened off $game_shaders$ so MO2/overlay order picks the body), name, entry, target and
+// define pairs, so the SPIR-V and cache entries it leaves are the ones the main thread
+// would have written. The manifest is left for the pass to write (one write per batch).
 //
 // Thread safety: runs on the recipe thread, concurrently with the main thread and the
 // prewarm/PPL workers. ShaderCompilerVK.Prepare/CompilePrepared are callable from any thread
@@ -243,30 +272,31 @@ static VK_RecipeResult r5_recipe_compile(const VK_ShaderRecipe& recipe)
 		}
 	}
 
-	void* spv = nullptr;
-	u32 spvSize = 0;
-	xr_string error;
-	bool compiled = false;
-	HRESULT environmental = S_OK;
-	bool ok;
+	R5_SpvOutcome out;
+	HRESULT hr;
 	{
 		PROF_EVENT_DYNAMIC(recipe.name.c_str());
-		ok = r5_acquire_spv(recipe.name.c_str(), recipe.target.c_str(), recipe.entry.c_str(), file, defines, spv,
-		                    spvSize, error, false, &compiled, &environmental);
+		hr = r5_acquire_spv({recipe.name.c_str(), (LPCSTR)file->pointer(), u32(file->length()), recipe.entry.c_str(),
+		                     recipe.target.c_str(), defines},
+		                    [](const void*, u32) { return S_OK; }, out);
 	}
 	FS.r_close(file);
 	//	Load() parks the module it just reflected in a per-thread slot for the
 	//	Parse that normally follows; nothing follows here.
 	VK_ConstantTable::StashModule(nullptr);
-	xr_free(spv);
 
-	if (ok)
-		return compiled ? VK_RecipeResult::Compiled : VK_RecipeResult::Cached;
+	if (out.have_spv)
+		return out.compiled ? VK_RecipeResult::Compiled : VK_RecipeResult::Cached;
 	//	A compiler torn down under us is not this shader's fault.
 	if (!ShaderCompilerVK.IsLoaded())
 		return VK_RecipeResult::Aborted;
 
+	//	The failure code, when it was the compiler's or an I/O step's rather than the source's.
+	const HRESULT environmental = R5_IsEnvironmentalFailure(hr) ? hr : S_OK;
 	//	One line, first line of the diagnostic only: DXC text can run to pages.
+	xr_string error = out.compiled ? out.compile_log : out.prepare_log;
+	if (error.empty())
+		error = "compile failed";
 	const size_t eol = error.find('\n');
 	if (eol != xr_string::npos)
 		error.resize(eol);
@@ -301,7 +331,7 @@ void r5_shader_recipes_start_background()
 }
 
 //////////////////////////////////////////////////////////////////////////
-// The one compile path for a DEPLOYED corpus shader: r3\<name><ext> off $game_shaders$
+// The direct load of a DEPLOYED corpus shader: r3\<name><ext> off $game_shaders$
 // (whatever body the VFS/overlay order resolves to), handing back the module plus its
 // reflection merged into `table`. Declared in r5_corpus_shader.h.
 //
@@ -337,25 +367,20 @@ bool r5_corpus_shader_load(LPCSTR name, LPCSTR ext, LPCSTR target, u32 stage,
 		return false;
 	}
 
-	void* spv = nullptr;
-	u32 spvSize = 0;
 	xr_string acquireError;
-	const bool have_spv = r5_corpus_acquire_spv(name, target, file, defines, spv, spvSize, acquireError, ext);
-	FS.r_close(file);
-	if (!have_spv)
+	const bool ok = r5_corpus_acquire_spv(name, target, file, defines, [&](const void* spv, u32 spvSize) -> HRESULT
 	{
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "  - FAIL %s%s: %s", name, ext, acquireError.c_str());
-		return false;
-	}
-
-	out_module = HWVK.CreateShaderModule(spv, spvSize, name);
-	const bool ok = (VK_NULL_HANDLE != out_module) && !!table.parse_vk(spv, spvSize, stage, &out_stage);
-	if (!ok && VK_NULL_HANDLE != out_module)
-	{
+		out_module = HWVK.CreateShaderModule(spv, spvSize, name);
+		if (VK_NULL_HANDLE == out_module)
+			return E_FAIL;
+		if (table.parse_vk(spv, spvSize, stage, &out_stage))
+			return S_OK;
 		HWVK.DestroyShaderModule(out_module);
 		out_module = VK_NULL_HANDLE;
-	}
+		return E_FAIL;
+	}, acquireError, ext);
+	FS.r_close(file);
+
 	if (ok)
 	{
 		//	Attach the standard handlers (as R4 does before publishing a constant table) to
@@ -366,9 +391,7 @@ bool r5_corpus_shader_load(LPCSTR name, LPCSTR ext, LPCSTR target, u32 stage,
 	else
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "  - FAIL %s%s: module or reflection", name, ext);
+		    "  - FAIL %s%s: %s", name, ext, acquireError.empty() ? "module or reflection" : acquireError.c_str());
 	}
-
-	xr_free(spv);
 	return ok;
 }

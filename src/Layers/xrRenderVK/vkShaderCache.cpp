@@ -360,8 +360,9 @@ void VK_ShaderCache::StorePath(LPCSTR cachePath, LPCSTR cacheKey, const void* da
 // Include-closure manifest (see vkShaderCache.h)
 //
 // Locking: s_fileHashGuard and s_manifestGuard are leaf locks - neither is held
-// across FS access, hashing a file, DXC, or while taking the other - so
-// shader workers contend only for the instants they spend in a map.
+// across hashing a file, DXC, or while taking the other, and the only file
+// access under them is the manifest load (r5_manifest_load_locked) - so shader
+// workers contend only for the instants they spend in a map.
 // ===========================================================================
 
 static const u32 R5_MANIFEST_MAGIC = 0x4D533552; // "R5SM"

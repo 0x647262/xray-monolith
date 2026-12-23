@@ -7,7 +7,7 @@
 // increase a new texture's skip, so without the controller a late-loaded texture stays blurred for the
 // rest of the run.
 //
-// Grammar (registered in xrRender_console.cpp, USE_VK-gated):
+// Grammar (registered in r5_console.cpp):
 //   vk_residency <texture_name> <skip>   - request exact resident top-mip skip
 //   vk_residency status <texture_name>   - report requested/wanted/resident/pending/state
 //   vk_residency auto                    - report raw budget, physical target, actions and last no-action reason
@@ -25,15 +25,15 @@
 //      (VK_TextureRegistry::DemoteMips for a skip increase, a GPU-to-GPU mip copy; a fresh DDS reopen at
 //      an explicit skip for a decrease, r5_load_dds_explicit_skip in vkSH_Texture.h) and pushes a
 //      completion record. It never touches CTexture::pSurface or CTexture::vk_residency.
-//   3. Every successful normal load (CTexture::Load's DDS branch, vkSH_Texture.cpp) calls
-//      r5_vk_residency_note_normal_load to record the load's content-requested skip (texture_lod +
+//   3. Every successful DDS create (CTexture::Load, or the first-bind materialisation of a parked payload;
+//      vkSH_Texture.cpp) calls r5_vk_residency_note_normal_load to record the content-requested skip (texture_lod +
 //      reduce_lod_texture_list, never HeapPressureSkip) separately from the skip actually resident
-//      (content + HeapPressureSkip). A texture whose load-time skip was inflated by heap pressure thus
+//      (content + HeapPressureSkip + what admission added). A texture whose load-time skip was inflated that way
 //      starts eligible for the controller's recovery pass instead of carrying a permanent,
 //      load-order-dependent skip. Always runs, auto on or off; O(1) field bookkeeping under this file's
 //      lock, never a scan.
 //   4. r5_vk_residency_tick, once per frame from the render thread before any texture descriptor
-//      assembly (CRenderDeviceRenderR5::Begin), drains completions: a stale generation (a newer
+//      assembly (CRenderDeviceRenderR5::EstablishFrame), drains completions: a stale generation (a newer
 //      request, or an Unload, ran since admission) releases the candidate untouched; a fresh one
 //      publishes through CTexture::surface_set (which AddRefs the candidate and retires the old surface
 //      through the timeline-based Release/CollectGarbage path) and releases the worker's creation
@@ -44,9 +44,9 @@
 //      sites in the CRender level-load/unload and CRenderDeviceRenderR5 device paths). stop_and_wait
 //      closes admission, drains every admitted worker, then drains and discards the completions that
 //      produced, so nothing publishes into a texture the caller is about to unload/destroy. The
-//      controller rides the same bracket and needs no separate reset: dwell lives on SVkResidency
-//      (reset with that struct by Unload and the stop_and_wait drain) and the scan cursor is a plain
-//      resume-anywhere batch position.
+//      controller rides the same bracket: dwell lives on SVkResidency (reset with that struct by Unload
+//      and the stop_and_wait drain), and stop_and_wait drops the partial sweep so the next level starts a
+//      new one.
 #pragma once
 
 #include "../xrRender/SH_Texture.h"
@@ -62,8 +62,6 @@ enum EVkDemandFlags : u32
 	vkDemandHUD       = 1u << 1, // drawn under the HUD/weapon/3DSS projection (m_in_hud, or a scope-lens/reticle entry)
 	vkDemandSkeleton  = 1u << 2, // dxRender_Visual::Type is a skeleton child mesh (MT_SKELETON_GEOMDEF_PM/_ST)
 	vkDemandEmissive  = 1u << 3, // drawn through the self-illumination (E[4]) element
-	// Call site has no ssa/distSQ to convert: `size_proxy` is a literal pixel estimate, not an ssa value.
-	vkDemandForced    = 1u << 4,
 };
 
 BOOL r5_vk_residency_request(LPCSTR texture_name, u32 skip);
@@ -100,13 +98,12 @@ struct VK_ResidencySnapshot
 // "no record", never "no skip": a tracked zero-skip Idle texture has a known mip count and reports TRUE.
 BOOL r5_vk_residency_snapshot(LPCSTR texture_name, VK_ResidencySnapshot& out);
 
-// Automatic-controller prerequisite (item 3 above). Called only from CTexture::Load's DDS success path
+// Automatic-controller prerequisite (item 3 above). Called only after a successful DDS create
 // (vkSH_Texture.cpp), never on failure: a failed load keeps whatever residency state it had (retry/
 // backoff state is R5_TextureRetry in vkSH_Texture.cpp). `content_skip`/`resident_skip`/
-// `original_mips` are r5_load_dds's three out-params: content-only skip, content + HeapPressureSkip,
-// and the original top-level mip count read from the DDS blob r5_load_dds already parsed
-// (VK_TextureRegistry::PeekDDSMips), so this is O(1) bookkeeping and never a second file open under
-// this file's lock.
+// `original_mips` are the content-only skip, the skip actually resident (content + pressure + admission)
+// and the file's top-level mip count, all taken from the already-parsed DDS blob, so this is O(1)
+// bookkeeping and never a second file open under this file's lock.
 void r5_vk_residency_note_normal_load(CTexture* t, u32 content_skip, u32 resident_skip, u32 original_mips);
 
 // Render-thread completion tick: drains finished transitions and drives the automatic controller's
@@ -133,60 +130,21 @@ void r5_vk_residency_auto_status(LPSTR out, size_t out_size);
 void r5_vk_residency_unload_begin(CTexture* t);
 void r5_vk_residency_unload_end(CTexture* t);
 
-// Slow-tick telemetry. All fields are POD snapshots: queue/worker/candidate fields are instantaneous,
-// action fields are monotonic totals for a consumer to window by baseline subtraction. Completion/worker
-// bytes are candidate-pool subsets, not additive memory totals. Skip sums cover only textures with
-// admitted workers; this file has no global texture census and must not scan one.
+// Instantaneous snapshot for the reset-memory record and the profiler plots. Completion and worker bytes
+// are candidate-pool subsets, not additive memory totals. The controller's session counters are reported
+// by its log lines and by r5_vk_residency_auto_status, not here.
 struct VK_ResidencyTelemetry
 {
 	u32 completion_count = 0;
 	u64 completion_bytes = 0;
 	u32 worker_count = 0;
 	u64 worker_bytes = 0;
-	// s_residency_pending's key count: distinct textures with an in-flight (admitted, not finished)
-	// residency worker, manual and auto combined. Not a tracked/resident-texture census (this file has
-	// none and must not scan one).
+	// Distinct textures with an in-flight (admitted, not finished) residency worker, manual and auto
+	// combined.
 	u32 pending_worker_textures = 0;
-	u64 requested_skip_sum = 0, wanted_skip_sum = 0, resident_skip_sum = 0, pending_skip_sum = 0;
-	u32 promotion_requests = 0, demotion_requests = 0;
-	u32 promotion_publishes = 0, demotion_publishes = 0;
-	u32 promotion_failures = 0, demotion_failures = 0;
-	u32 stale_discards = 0;
-
-	// --- Automatic controller scan/rank telemetry ---
-	// Monotonic totals accumulated across every auto-tick scan pass, windowed by baseline subtraction
-	// like the action fields above; zero until the controller first scans.
-	u32 auto_scanned = 0;             // batch entries examined, every pass
-	u32 auto_eligible = 0;            // passed every per-texture filter below plus dwell
-	u32 auto_demote_candidates = 0;   // eligible entries that scored as a demote candidate this pass
-	u32 auto_promote_candidates = 0;  // eligible entries that scored as a promote candidate this pass
-	u32 auto_reject_ineligible = 0;   // $user$/video-seq-gif/not-loaded/no-surface/not-plain-2D/no-mip-chain
-	u32 auto_reject_pending = 0;      // vk_residency.state was Building/Unloading, or a normal load task (r5_texture_task_pending) was still in flight
-	u32 auto_reject_dwell = 0;        // k_auto_dwell_frames not yet satisfied since the last AUTO transition
-	u32 auto_reject_no_fit = 0; // ranked candidate exceeded raw VMA fit hint, raw/target headroom, credit, or pool cap
-	u32 auto_emergency_evictions = 0; // cold Unload()s issued only under raw-driver-critical pressure (see r5_vk_residency_auto_scan)
-	// A raw-critical tick where the emergency candidate qualified but the eviction gate's fourth
-	// condition (no residency worker/completion in flight) held it back; see the emergency block in
-	// r5_vk_residency_auto_scan. Monotonic.
-	u32 auto_emergency_deferred_in_flight = 0;
-
-	// --- Bounded per-scan admission loop telemetry (see "Bounded per-scan admission loop" in
-	// r5_vk_residency_auto_scan, vkResidency.cpp). attempted is a monotonic total, windowed like the
-	// fields above; byte_cap_exhausted counts scans that stopped because k_auto_scan_byte_budget_bytes was
-	// reached, as distinct from a lane running out of ranked candidates or hitting no-fit/no-credit.
-	u32 auto_actions_attempted = 0;      // every candidate the loop evaluated for admission, success or not
-	u32 auto_byte_cap_exhausted = 0;     // scans that stopped because the per-scan byte budget was reached
-	// Latest scan's own reading (not a monotonic total): a bounded-batch sample, never a whole-corpus
-	// census (see each field's comment in vkResidency.cpp). convergence_estimate_frames is 0 when there
-	// is no backlog or this scan admitted no promotions to measure a rate from. The two *_backlog fields
-	// are this scan's unresolved candidate/deficit count when the admission loop stopped; the two
-	// *_backlog_trend fields are their signed scan-over-scan deltas (negative = draining, positive =
-	// growing).
-	u32 auto_last_convergence_estimate_frames = 0;
+	// The latest scan's unadmitted demote candidates and unresolved promote deficit (mips).
 	u32 auto_last_demote_backlog = 0;
-	s32 auto_demote_backlog_trend = 0;
 	u32 auto_last_promote_backlog = 0;
-	s32 auto_promote_backlog_trend = 0;
 };
 void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out);
 

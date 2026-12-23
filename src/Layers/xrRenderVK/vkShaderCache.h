@@ -64,12 +64,6 @@ public:
     // miss and the shader recompiles.
     static void Store(LPCSTR cacheKey, const void* data, u32 size);
 
-    // Load/Store against an explicit file path; `cacheKey` is only the log label. Load/Store resolve
-    // $app_data_root$\shaders_cache\vk\<key>.spv and call these, so the header and integrity rules live in
-    // one place. Exposed so the -vkselftest checks can use a temp file instead of the real cache directory.
-    static void* LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize);
-    static void StorePath(LPCSTR cachePath, LPCSTR cacheKey, const void* data, u32 size);
-
     // Atomic file write shared with the VkPipelineCache save: head+body go to a
     // per-process, per-thread temp file beside `path`, then replace `path` with one
     // MoveFileEx. Creates the directory. FALSE leaves `path` untouched.
@@ -227,4 +221,10 @@ public:
     // and recipes, then drop them and the session hash tables so nothing
     // outlives the module.
     static void Shutdown();
+
+private:
+    // Load/Store against an explicit file path; `cacheKey` is only the log label. Load/Store resolve
+    // $app_data_root$\shaders_cache\vk\<key>.spv and call these.
+    static void* LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize);
+    static void StorePath(LPCSTR cachePath, LPCSTR cacheKey, const void* data, u32 size);
 };

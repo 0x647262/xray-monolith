@@ -316,9 +316,9 @@ ICF void CBackend::ApplyRTandZB()
 		extent_src = (VkImageView)pZB; // depth-only pass binds no colour
 
 	VkExtent2D e = RenderTargetsVK.ExtentOf(extent_src);
-	//	renderArea must fit EVERY attachment, not just the first colour (VUID-VkRenderingInfo-pNext-06079
-	//	family). The live mismatch is the no-bloom fallback under borderless render-scale: swapchain colour
-	//	at monitor size, rt_Depth at the vid_mode. Clamping to the smaller keeps the draw legal.
+	//	renderArea must fit every attachment, not just the first colour (VUID-VkRenderingInfo-pNext-06079
+	//	family), so it is clamped to the depth target too. The live mismatch is the no-bloom fallback under
+	//	borderless render-scale: swapchain colour at monitor size, rt_Depth at the vid_mode.
 	if (pZB && extent_src != (VkImageView)pZB)
 	{
 		const VkExtent2D ze = RenderTargetsVK.ExtentOf((VkImageView)pZB);
@@ -387,7 +387,6 @@ IC void CBackend::set_ColorWriteEnable(u32 _mask)
 	//	builder applies the override to every attachment only while this flag is set.
 	colorwrite_override = 1;
 }
-ICF void CBackend::set_FillMode(u32 _mode) { fill_mode = _mode; }
 ICF void CBackend::set_CullMode(u32 _mode) { cull_mode = _mode; }
 
 //	Everything set_Constants needs from a table, resolved once: which shadow goes in which (stage, index)
@@ -589,9 +588,9 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, 
 	ApplyRTandZB();
 
 	// Nothing to push here. On D3D11 this is where each dirty ID3D11Buffer is mapped and re-uploaded; R5 has
-	// no per-slot GPU buffer: the dirty shadows are copied into a VK_ConstantRing slice inside
-	// CBackend::Render, which also pushes the descriptor naming that slice. Splitting the upload from the
-	// push would let a draw bind a slice written by the next draw's constants.
+	// no per-slot GPU buffer: PrepareDrawVK (vkDraw.cpp), inside vk_submit_draw, copies the dirty shadows
+	// into a VK_ConstantRing slice and pushes the descriptor naming that slice. Splitting the upload from
+	// the push would let a draw bind a slice written by the next draw's constants.
 	vk_submit_draw(iIndexCount, startI, baseV, TRUE);
 }
 

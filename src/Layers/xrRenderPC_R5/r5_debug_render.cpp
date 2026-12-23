@@ -5,7 +5,7 @@
 #include "stdafx.h"
 #include "r5_debug_render.h"
 
-#include "../xrRenderVK/vkHW.h" // HWVK.has_fill_mode_non_solid
+#include "../xrRenderVK/vkHW.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderDX10/dx10BufferUtils.h" // CreateVertexBuffer/CreateIndexBuffer - the five static Ident meshes
 #include "../../xrEngine/GameFont.h" // CGameFont: DrawAxis/DrawObjectAxis/dbgDrawPlacement/OutText captions
@@ -268,13 +268,6 @@ void R5DebugRender::SetColor(u32 color)
 {
 	RCache.set_c("tfactor", float(color_get_R(color)) / 255.f, float(color_get_G(color)) / 255.f,
 	            float(color_get_B(color)) / 255.f, float(color_get_A(color)) / 255.f);
-}
-
-void R5DebugRender::SetFillMode(bool wireframe)
-{
-	//	VK_POLYGON_MODE_LINE needs the optional fillModeNonSolid feature; a
-	//	device without it draws the solid fill rather than an invalid pipeline.
-	RCache.set_FillMode((wireframe && HWVK.has_fill_mode_non_solid) ? D3DFILL_WIREFRAME : D3DFILL_SOLID);
 }
 
 // Bind order matters: SetColor is RCache.set_c("tfactor", ...), which resolves the name against the

@@ -32,14 +32,9 @@ class vkState;
 class R_constant_table;
 struct SDeclaration;
 
-// Recovers the Vulkan binding and descriptor type from the engine resource index an R_constant carries (resource class + stage +
-// class-local slot, see vkConstantTable.h). Exact inverse of what reflection computed; used by both the set-layout builder and
-// the per-draw descriptor push, which must agree. Defined in vkPipeline.cpp.
-bool r5_resource_binding(u16 index, u16 cls, u32& out_binding, VkDescriptorType& out_type);
-
 //	Storage for one draw's / dispatch's Set-0 writes. 64 slots for at most maxPushDescriptors (32 on the desktop vendors)
 //	actual writes on the push path. It is also the hard ceiling of the allocated-set fallback: the draw path assembles into
-//	arrays this size, so a wider Set-0 layout could never be fully written and GetLayout refuses to build it.
+//	arrays this size, so a wider Set-0 layout could never be fully written and GetSigLayout refuses to build it.
 enum { R5_MaxDescriptorWrites = 64 };
 
 // ---------------------------------------------------------------------------
@@ -54,7 +49,7 @@ struct VK_SamplerBind
 	u32 binding = 0;    // shifted SPIR-V binding, as reflection numbered it
 	VkDescriptorType type = VK_DESCRIPTOR_TYPE_SAMPLER;
 	u16 index = u16(-1); // engine resource index, as the blender bound it
-	u16 dim = 0;        // R_constant::VK_DIM_*, for the unbound-slot view type
+	u16 dim = 0;        // R_constant::VK_DIM_* or R5_VK_DIM_2D_ARRAY, for the view type
 	u8 stage = 0;       // R5_SamplerStage (vkState.h)
 	//	Class-local: (stage, slot) is unique only together with `type`, which picks the backend array. A SAMPLED_IMAGE and a
 	//	STORAGE_IMAGE in one stage may share a slot number and must not share state.
@@ -288,8 +283,6 @@ IC u32 r5_blend_sig_pack(bool a2c, bool blend_enable, VkColorComponentFlags writ
 
 IC bool r5_blend_sig_a2c(u32 sig) { return 0 != (sig & 1u); }
 
-IC VkColorComponentFlags r5_blend_sig_write_mask(u32 sig) { return VkColorComponentFlags((sig >> 2) & 0xFu); }
-
 IC VkPipelineColorBlendAttachmentState r5_blend_sig_attachment(u32 sig)
 {
 	VkPipelineColorBlendAttachmentState a{};
@@ -404,8 +397,8 @@ public:
 	struct Entry
 	{
 		VkPipeline pipeline = VK_NULL_HANDLE;
-		VkPipelineLayout layout = VK_NULL_HANDLE;   // weak: owned by m_layouts
-		//	The constant table's resolved resource slots, weak like the layout and with the same lifetime: both live in m_layouts,
+		VkPipelineLayout layout = VK_NULL_HANDLE;   // weak: owned by m_sig_layouts
+		//	The constant table's resolved resource slots, weak like the layout and with the same lifetime. They live in m_layouts,
 		//	whose element addresses are stable (node-based map) until Invalidate clears it, which only happens with the device idle.
 		const xr_vector<VK_SamplerBind>* samplers = nullptr;
 		//	The table's buffer resources, same lifetime as `samplers`. Never null for a built entry (graphics or compute); empty when
@@ -453,26 +446,17 @@ public:
 	// point. VK_HW::FlushRetiredShaderModules is the only caller.
 	std::unique_lock<std::shared_mutex> LockBuildGate(bool wait);
 
-	// Descriptor set layout for one constant table, wrapped in a pipeline layout. The per-draw set (vkSpvSetRemap.h, R5_SET_*)
-	// is VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR (unless the table declares more than HWVK.max_push_descriptors
-	// bindings: then a normal layout, see Entry::set0), with bindings taken from reflection by name (register-shift numbering in
-	// vkConstantTable.h), minus the canonical samplers of a graphics layout. Every graphics layout carries
-	// SamplerCacheVK.CanonLayout() as set 0 and the per-draw set at R5_SET_GRAPHICS_DRAW (set 1); a compute layout is the
-	// per-draw set alone, at 0.
-	// Layouts are shared by binding signature (GetSigLayout).
-	VkPipelineLayout GetLayout(const R_constant_table* ctable, VkShaderStageFlags stages);
-
 	void Destroy();
 
-	// Drop every pipeline but keep the VkPipelineCache. For device reset, where attachment formats and the state objects the keys
-	// name both change.
+	// Drop every pipeline and layout but keep the VkPipelineCache. For level unload and device reset: attachment formats and the
+	// declarations the keys name can change.
 	void Invalidate();
 
 	// VkPipelineCache disk round-trip: the Vulkan warm start. The file name carries vendor / device / pipelineCacheUUID and the
 	// blob header is checked against them before vkCreatePipelineCache, so a stale or foreign blob is a cold start. The file read
 	// runs outside m_guard.
 	void LoadDiskCache();
-	// Writes pipeline.cache through a temp file and an atomic rename, so a kill mid-write keeps the previous file. A no-op when
+	// Writes the cache file through a temp file and an atomic rename, so a kill mid-write keeps the previous file. A no-op when
 	// nothing was built since the last save. Called from Destroy(), Invalidate() (level unload and device reset) and by
 	// CRender::PrewarmPipelines' caller once the warm-up is done.
 	void SaveDiskCache();
@@ -583,7 +567,12 @@ private:
 		xr_vector<VK_SamplerBind> canon_samplers;
 	};
 
-	//	Everything derived once per constant table; GetLayout is its public face, and the draw path reaches the sampler list
+	//	Everything derived once per constant table, the descriptor set layout wrapped in a pipeline layout included. The per-draw
+	//	set (vkSpvSetRemap.h, R5_SET_*) is VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR (unless the table declares more
+	//	than HWVK.max_push_descriptors bindings: then a normal layout, see Entry::set0), with bindings taken from reflection by name
+	//	(register-shift numbering in vkConstantTable.h), minus the canonical samplers of a graphics layout. Every graphics layout
+	//	carries SamplerCacheVK.CanonLayout() as set 0 and the per-draw set at R5_SET_GRAPHICS_DRAW (set 1); a compute layout is the
+	//	per-draw set alone, at 0. Layouts are shared by binding signature (GetSigLayout). The draw path reaches the sampler list
 	//	through the Entry GetGraphics returns. nullptr if the layout could not be built. Takes m_guard.
 	const LayoutEntry* GetLayoutEntry(const R_constant_table* ctable, VkShaderStageFlags stages);
 
@@ -684,9 +673,10 @@ private:
 	//	heap object, and a freed one's address is reused by the next table, which would then get the previous table's descriptor
 	//	set layout and sampler list. `generation` is a 64-bit content fingerprint of exactly what GetLayoutEntry reads from the
 	//	table (r5_ctable_generation, vkPipeline.cpp): two parses of the same address that differ in any binding differ in it.
-	//	`stages` is part of the layout (every binding's stageFlags), so the same table under two stage masks is two layouts. Push
-	//	vs normal Set 0 needs no field of its own: it is a pure function of the descriptor count (table + stages) against the fixed
-	//	device limit (LayoutEntry::set0_allocated).
+	//	`stages` separates entries per stage mask. The set layout itself depends only on whether the mask is compute (every binding
+	//	carries the full stage class), so two graphics masks of one table get two entries that share one SigLayout. Push vs normal
+	//	Set 0 needs no field of its own: it is a pure function of the descriptor count against the fixed device limit
+	//	(SigLayout::set0_allocated).
 	struct LayoutKey
 	{
 		const R_constant_table* table;
@@ -735,12 +725,14 @@ private:
 
 	//	See PurgeEpoch(). Written under m_guard, read lock-free on the draw path.
 	std::atomic<u64> m_purge_epoch{0};
-	//	See LockBuildGate(). Shared-held by BuildScope for one create.
+	//	See LockBuildGate(). Shared-held by BuildScope for one create (GetGraphics also holds it while it waits for another
+	//	thread's create of the same key).
 	//	Lock order (outermost first):
 	//	  m_build_gate -> { VK_HW::m_module_records_guard,
 	//	                    m_guard (-> VK_SamplerCache::m_canon_guard),
 	//	                    VK_HW::m_retired_modules_guard }
-	//	The gate is shared for every build and unique only for the forced flush of retired shader modules. The braced locks are
+	//	The gate is shared for every build. It is held exclusively by Invalidate() (level unload, device reset, Destroy) and by
+	//	the flush of retired shader modules (LockBuildGate: it waits when forced, else try-locks). The braced locks are
 	//	siblings: none is held while another is taken. m_cache_rw, where used, precedes m_guard.
 	std::shared_mutex m_build_gate;
 	//	Bumped (under m_guard) only by Invalidate/Destroy: unlike m_purge_epoch it says "m_layouts was cleared", which makes a build
@@ -751,8 +743,8 @@ private:
 	//	(see the lock order at m_build_gate). Written and read under m_guard only.
 	enum { k_recent_purges = 64 };
 	u64 m_recent_purges[k_recent_purges] = {};
-	//	Shared hold on m_build_gate for one create: from the module-identity read through the driver call. The exclusive side only
-	//	waits on a create at device teardown, so this never waits for long.
+	//	Shared hold on m_build_gate for one create: from the module-identity read through the driver call. Only Invalidate() and a
+	//	forced module flush wait for it.
 	struct BuildScope
 	{
 		std::shared_lock<std::shared_mutex> hold;

@@ -167,22 +167,11 @@ public:
 	} vk_residency;
 	u32 vk_residency_generation = 0;
 
-	// Automatic controller prerequisite (r5_vk_demand writes;
-	// r5_vk_residency_auto_scan reads and
-	// rolls): render-thread-owned draw-demand signal, PLAIN fields - not
-	// SVkResidency above, and no lock. SVkResidency's lock exists because
-	// the residency worker thread genuinely writes it off the render
-	// thread (a Building candidate's completion callback); these three
-	// fields have no such writer - r5_vk_demand_touch_pass, called only
-	// from the R5 draw paths, is the per-frame writer, and the
-	// automatic controller's own throttled scan (called from
-	// r5_vk_residency_tick in CRenderDeviceRenderR5::Begin(), BEFORE this
-	// frame's draws) is both the reader AND the one that rolls these back to zero
-	// once consumed, so the next controller window starts clean instead of
-	// a stale running max/flag set answering forever. Same thread as the
-	// writer, strictly ordered (roll happens before this frame's draws can
-	// write again), so no lock is correct here, unlike the residency
-	// struct above.
+	// Draw-demand signal. r5_vk_demand_touch_pass (the R5 draw paths)
+	// overwrites these on a texture's first touch in a frame; the throttled
+	// residency scan (r5_vk_residency_tick, from
+	// CRenderDeviceRenderR5::EstablishFrame) only reads them. Both run on the
+	// render thread, so unlike SVkResidency above they need no lock.
 	//
 	// vk_demand_flags' bit meanings (EVkDemandFlags) live in
 	// xrRenderVK/vkResidency.h, not here: this shared xrRender header stays
@@ -273,24 +262,6 @@ public:
 		std::atomic_thread_fence(std::memory_order_acquire);
 		if (m_vk_view_seq.load(std::memory_order_relaxed) != s0 || surf != surface || 0 == v)
 			return false;
-		view = v;
-		type = t;
-		return true;
-	}
-	// Diagnostic snapshot (stale-audit dump): whatever the entry holds, if it
-	// could be read consistently. No surface/loading condition.
-	bool vk_view_peek(ID3DBaseTexture*& surface, u64& view, u32& type) const
-	{
-		const u32 s0 = m_vk_view_seq.load(std::memory_order_acquire);
-		if (s0 & 1)
-			return false;
-		ID3DBaseTexture* const surf = m_vk_view_surface.load(std::memory_order_relaxed);
-		const u64 v = m_vk_view.load(std::memory_order_relaxed);
-		const u32 t = m_vk_view_type.load(std::memory_order_relaxed);
-		std::atomic_thread_fence(std::memory_order_acquire);
-		if (m_vk_view_seq.load(std::memory_order_relaxed) != s0)
-			return false;
-		surface = surf;
 		view = v;
 		type = t;
 		return true;

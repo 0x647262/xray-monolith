@@ -267,9 +267,6 @@ u32 r5_iface_fxc_gate(const R5StageIface& producer, const R5StageIface& ps);
 // "slot", "builtin-order", "interpolation" joined by '+', for logs.
 xr_string r5_iface_gate_describe(u32 gate);
 
-// r5_iface_fxc_gate() != 0
-bool r5_iface_needs_fxc(const R5StageIface& producer, const R5StageIface& ps);
-
 // Register-keyed retarget. `producer_sig` / `ps_sig` are FXC's signatures of
 // the producing stage and the pixel stage compiled from the same sources. A
 // pixel Input variable is moved only when every consumed component FXC links to

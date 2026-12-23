@@ -15,11 +15,36 @@
 #include "stdafx.h"
 #include "vkUpscaler.h"
 #include "vkLog.h"
-#include "vkStreamline.h" // vk_exe_directory
 
 #include "api/include/ffx_api.h"
 #include "api/include/vk/ffx_api_vk.h"
 #include "upscalers/include/ffx_upscale.h"
+
+//	Wide characters throughout: an install path with non-ASCII characters has no faithful ANSI form.
+std::wstring vk_exe_directory()
+{
+	std::wstring path(MAX_PATH, L'\0');
+	for (;;)
+	{
+		const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+		if (0 == n)
+			return std::wstring();
+		if (n < path.size())
+		{
+			path.resize(n);
+			break;
+		}
+		//	Truncated: the call fills the buffer and reports its size. Long paths run to 32767 characters.
+		if (path.size() >= 32768)
+			return std::wstring();
+		path.resize(path.size() * 2);
+	}
+	const size_t slash = path.find_last_of(L"\\/");
+	if (slash == std::wstring::npos)
+		return std::wstring();
+	path.resize(slash + 1);
+	return path;
+}
 
 namespace
 {
@@ -419,7 +444,7 @@ bool frame_usable(const VK_UpscaleFrame& f)
 //	FidelityFX reads depth as floating point; a D24 image maps to an integer surface format it cannot use.
 bool depth_format_is_float(VkFormat format)
 {
-	return VK_FORMAT_D32_SFLOAT_S8_UINT == format || VK_FORMAT_D32_SFLOAT == format || VK_FORMAT_D16_UNORM == format;
+	return VK_FORMAT_D32_SFLOAT_S8_UINT == format || VK_FORMAT_D32_SFLOAT == format;
 }
 
 //	Refusals are logged once each, then counted like any other failed frame.
@@ -447,7 +472,7 @@ bool accept_frame(const VK_UpscaleFrame& f)
 		{
 			g.bad_depth_logged = true;
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			    "FSR: dispatch refused, depth format %d is not floating point (need D32_SFLOAT[_S8_UINT] or D16_UNORM)",
+			    "FSR: dispatch refused, depth format %d is not floating point (need D32_SFLOAT[_S8_UINT])",
 			    int(f.depth.format));
 		}
 		return false;

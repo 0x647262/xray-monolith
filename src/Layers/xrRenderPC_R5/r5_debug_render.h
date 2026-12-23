@@ -66,12 +66,6 @@ public:
 	// (R5DUInterface, and DUImplR5 in r5_engine_interface.cpp).
 	// -------------------------------------------------------------------
 
-	// set_FillMode equivalent: toggles the CBackend polygon-mode override (VK_PipelineKey::fill_mode,
-	// vkPipeline.h) for every triangle-topology draw after this call, until changed again. No effect on the
-	// LINE-topology draws the other methods issue: polygonMode never affects VK_PRIMITIVE_TOPOLOGY_LINE_*
-	// rasterization.
-	void SetFillMode(bool wireframe);
-
 	// Immediate (non-accumulated) primitive submission: world-space positions, one uniform colour for the
 	// whole draw (editor.vs reads the colour from its "tfactor" uniform, never from its COLOR0 input).
 	// add_lines' flush and dbg_DrawTRI fold into this pair; R5DUInterface's primitives use it for everything

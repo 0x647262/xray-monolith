@@ -11,34 +11,18 @@
 #include "stdafx.h"
 #include "vkHW.h"
 #include "vkHW_internal.h"
-#include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
-#include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
-#include "vkBarrier.h"
-#include "vkGpuPhaseTimer.h"
+#include "vkGpuPhaseTimer.h" // GpuPhaseTimerVK.Destroy
 #include "vkGpuProfiler.h"
-#include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
-#include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
-#include "vkRenderTarget.h"
-#include "vkConstantRing.h"
-#include "vkIndirectRing.h"
-#include "vkTexture.h"
 #include "vkLog.h"
 #include "vkStreamline.h"
-#include "vkDraw.h"
+#include "vkWsi.h"
 #include "vkFeatureBits.h"
-#include "vkHash.h"
 #include "../xrRenderVK/vkDebugGate.h"
-#include "../xrRender/xrRender_console.h" // ps_r4_hdr10_on
 #include "../../xrEngine/renderdoc_integration.h" // renderdoc_initialize / renderdoc_api_live
 //	DXGI_FEATURE_PRESENT_ALLOW_TEARING's type declarations only: the factory is created through a
 //	dynamically loaded dxgi.dll, so this include adds no dxgi.lib link dependency.
 #include <dxgi1_5.h>
 #include <algorithm>
-#include <condition_variable>
-#include <map>
-#include <mutex>
-#include <thread>
-#include <unordered_map>
 
 static const char* r5_device_extensions[] =
 {
@@ -208,8 +192,6 @@ void r5_note_hard_failure(LPCSTR what)
 #else
 	HWVK.hard_failures.fetch_add(1, std::memory_order_relaxed);
 #endif
-	LPCSTR expected = nullptr; // first failure wins; losers of the race keep the winner's text
-	HWVK.hard_failure_first.compare_exchange_strong(expected, what, std::memory_order_release, std::memory_order_relaxed);
 }
 
 //	vulkan-1.dll is delay-loaded by the executable (xrEngine.vcxproj), so a machine without a Vulkan
@@ -275,8 +257,7 @@ static xr_string r5_append_wanted_extensions(xr_vector<const char*>& extensions,
 
 BOOL VK_HW::CreateInstance(BOOL enable_validation)
 {
-	//	Earliest point in the renderer's life, ahead of every consumer: nothing logs a census before a
-	//	Vulkan instance exists.
+	//	vulkan-1.dll is delay-loaded: refuse here, before the first vk* call (see r5_vulkan_loader_available).
 	if (!r5_vulkan_loader_available())
 		return FALSE;
 
@@ -1020,6 +1001,8 @@ struct VK_HW::DeviceCreateState
 	//	Device-fault and maintenance5 enable structs: same lifetime rule; chained onto f2 and read by
 	//	vkCreateDevice.
 	VkPhysicalDeviceFaultFeaturesEXT fault_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+	//	deviceFaultVendorBinary as the device reports it; not enabled, the feature report prints it.
+	BOOL fault_vendor_binary = FALSE;
 	VkPhysicalDeviceMaintenance5FeaturesKHR m5_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
 	VkPhysicalDeviceRobustness2FeaturesKHR rb2_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR};
 	BOOL upscaler_coop_matrix = FALSE;
@@ -1142,7 +1125,7 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 	//	compute kernel. R16_SFLOAT storage-image support is not in Vulkan's core-mandatory set (only
 	//	R8G8B8A8_*, R32_*, R32G32_* and R32G32B32A32_*), so it needs this feature. The feature bit is the
 	//	spec-level guarantee; the format query below answers for this one format and mirrors the
-	//	depth-stencil format probe later in this function.
+	//	probe in CreateDeviceDepthStencilFormat.
 	has_storage_ext_formats = s.supported.shaderStorageImageExtendedFormats ? TRUE : FALSE;
 	s.f2.features.shaderStorageImageExtendedFormats = has_storage_ext_formats;
 	if (has_storage_ext_formats)
@@ -1268,15 +1251,13 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 		"VK: shaderClipDistance %s - accum_volumetric.vs writes SV_ClipDistance0/1 unconditionally",
 		s.supported.shaderClipDistance ? "reported, enabled" : "NOT reported (clip-distance writes invalid)");
 
-	//	maintenance4: enabled whenever the adapter reports it, for the same reason as shaderClipDistance:
-	//	the interface it legalises is authored in mounted text this backend does not edit. The winning
-	//	sky2 pair declares TEXCOORD0 as float4 leaving the vertex stage (xyz cube direction plus a tonemap
-	//	scale in w) and float3 entering the pixel stage, which reads only xyz. Without maintenance4 an
-	//	output wider than its matching input is invalid; with it the extra component is discarded, which
-	//	is what the pixel stage already does. Not a selection requirement: the interface simply stays
-	//	reported. f13 above is the request struct; dynamicRendering and its neighbours are unconditional
-	//	because r5_device_suitable required them, but maintenance4 is not required and needs its own
-	//	support read. supported_12 rides the same probe for samplerMirrorClampToEdge.
+	//	maintenance4: the interface it legalises is authored in mounted text this backend does not edit.
+	//	The winning sky2 pair declares TEXCOORD0 as float4 leaving the vertex stage (xyz cube direction
+	//	plus a tonemap scale in w) and float3 entering the pixel stage, which reads only xyz. Without
+	//	maintenance4 an output wider than its matching input is invalid; with it the extra component is
+	//	discarded, which is what the pixel stage already does. Vulkan 1.3 makes the feature mandatory and
+	//	r5_device_suitable requires 1.3. The 1.3 probe below also answers robustImageAccess, supported_12
+	//	rides it for samplerMirrorClampToEdge and supported_11 for the FidelityFX set.
 	s.supported_12.pNext = &s.supported_13;
 	//	supported_11 rides the same probe for the FidelityFX feature set (below).
 	s.supported_13.pNext = &s.supported_11;
@@ -1285,11 +1266,10 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 	vkGetPhysicalDeviceFeatures2(physical_device, &probe_13);
 	s.f13.maintenance4 = s.supported_13.maintenance4;   // sky2 v2p TEXCOORD0 float4 -> float3
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-		"VK: maintenance4 %s - sky2 v2p TEXCOORD0 is float4 out, float3 in",
-		s.supported_13.maintenance4 ? "reported, enabled" : "NOT reported (wider-output interface stays invalid)");
+		"VK: maintenance4 reported, enabled - sky2 v2p TEXCOORD0 is float4 out, float3 in");
 
 	//	fillModeNonSolid degrades like tessellationShader above. Live callers of a non-solid fill mode
-	//	exist (R5DebugRender::SetFillMode, the uber_deffer wireframe passes -> VK_PipelineKey::fill_mode ->
+	//	exist (the uber_deffer wireframe passes -> VK_PipelineKey::fill_mode ->
 	//	r5_polygon_mode in vkPipeline.cpp), so a device without the feature must see them clamped to FILL
 	//	by the pipeline layer (has_fill_mode_non_solid, vkHW.h): VUID-VkPipelineRasterizationStateCreateInfo-
 	//	polygonMode-01507.
@@ -1396,11 +1376,8 @@ void VK_HW::CreateDeviceOptionalFeatureBits(DeviceCreateState& s)
 			"VK: Streamline asked for %u Vulkan 1.2/1.3 feature bit(s) the GPU does not support",
 			sl_unsupported_features);
 
-	const BOOL want_robust_buffer = RenderDebug::RobustRequested() ? TRUE : FALSE;
-	s.f2.features.robustBufferAccess = (want_robust_buffer && s.supported.robustBufferAccess) ? VK_TRUE : VK_FALSE;
-	if (want_robust_buffer && !s.supported.robustBufferAccess)
-		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			"VK: -vkrobust requested but robustBufferAccess is not supported by this device");
+	//	Every Vulkan implementation supports robustBufferAccess (mandatory since 1.0).
+	s.f2.features.robustBufferAccess = RenderDebug::RobustRequested() ? VK_TRUE : VK_FALSE;
 
 	//	One aggregate line: geometryShader/samplerAnisotropy firing here would mean r5_device_suitable and
 	//	this query have drifted apart, and fillModeNonSolid/imageCubeArray firing is routine on hardware
@@ -1439,10 +1416,8 @@ void VK_HW::CreateDeviceBaseExtensions(DeviceCreateState& s)
 	max_custom_border_color_samplers = 0;
 	has_vertex_attribute_robustness = FALSE;
 	ext_device_fault = FALSE;
-	ext_device_fault_vendor_binary = FALSE;
 	has_maintenance5 = FALSE;
 	has_null_descriptor = false;
-	has_robust_image_access2 = false;
 
 	u32 count = 0;
 	vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &count, nullptr);
@@ -1616,7 +1591,7 @@ void VK_HW::CreateDeviceOptionalExtensions(DeviceCreateState& s)
 			s.f2.pNext = &s.fault_feat;
 			s.extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
 			ext_device_fault = TRUE;
-			ext_device_fault_vendor_binary = fault_q.deviceFaultVendorBinary ? TRUE : FALSE;
+			s.fault_vendor_binary = fault_q.deviceFaultVendorBinary ? TRUE : FALSE;
 		}
 		if (adv_m5 && m5_q.maintenance5)
 		{
@@ -1655,7 +1630,6 @@ void VK_HW::CreateDeviceOptionalExtensions(DeviceCreateState& s)
 				s.rb2_feat.pNext = s.f2.pNext;
 				s.f2.pNext = &s.rb2_feat;
 				s.extensions.push_back(rb2_name);
-				has_robust_image_access2 = image2;
 				has_null_descriptor = null_desc;
 			}
 		}
@@ -1864,7 +1838,6 @@ void VK_HW::CreateDeviceReportFeatures(DeviceCreateState& s)
 		int(s.upscaler_derivatives));
 
 	ext_memory_priority = s.want_memory_priority;
-	ext_pageable_device_local_memory = s.want_pageable;
 
 	if (has_custom_border_color)
 	{
@@ -1883,23 +1856,22 @@ void VK_HW::CreateDeviceReportFeatures(DeviceCreateState& s)
 		VK_VERSION_MAJOR(device_api_version), VK_VERSION_MINOR(device_api_version),
 		int(has_host_query_reset), int(has_custom_border_color),
 		int(has_custom_border_color_without_format), max_custom_border_color_samplers,
-		int(ext_device_fault), int(ext_device_fault_vendor_binary), int(has_maintenance5));
+		int(ext_device_fault), int(s.fault_vendor_binary), int(has_maintenance5));
 
 	//	vkSetDeviceMemoryPriorityEXT is deliberately not loaded: nothing sets a per-allocation priority at
 	//	runtime. The extension/feature stay enabled so the driver may page device-local memory.
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		"VK: memoryPriority=%d pageableDeviceLocal=%d", ext_memory_priority, ext_pageable_device_local_memory);
+		"VK: memoryPriority=%d pageableDeviceLocal=%d", ext_memory_priority, s.want_pageable);
 }
 
 BOOL VK_HW::CreateDevicePushDescriptors()
 {
 	// Push descriptors. The loader exports core entry points statically but not extension ones, so this
-	// comes through vkGetDeviceProcAddr even though the extension is in g_DeviceExtensions. VK_KHR_push_
-	// descriptor is core in Vulkan 1.4: on a device that negotiated 1.4 (device_api_version) the core
-	// entry point is resolved first (same signature and semantics, and it keeps working once the extension
-	// is no longer enabled); the KHR name is the fallback for 1.3 devices and for a 1.4 driver that does
-	// not export the core name. The extension stays in g_DeviceExtensions either way, so the core call is
-	// always legal.
+	// comes through vkGetDeviceProcAddr: VK_KHR_push_descriptor is in r5_device_extensions. It is core in
+	// Vulkan 1.4, so on a device that negotiated 1.4 (device_api_version) the core entry point is resolved
+	// first (same signature and semantics); the KHR name is the fallback for 1.3 devices and for a 1.4
+	// driver that does not export the core name. The core call is legal because the extension stays
+	// enabled; without it, it would need VkPhysicalDeviceVulkan14Features::pushDescriptor.
 	vkCmdPushDescriptorSet = nullptr;
 	const char* push_entry = "vkCmdPushDescriptorSetKHR";
 	if (device_api_version >= VK_API_VERSION_1_4)
@@ -1987,21 +1959,19 @@ BOOL VK_HW::CreateDeviceDepthStencilFormat()
 		u32(chosen), (chosen_features & k_attach) ? 1 : 0, (chosen_features & k_sampled) ? 1 : 0,
 		(chosen_features & k_linear) ? 1 : 0, u32(cand_features[0]));
 
-	// D32_SFLOAT depth-only capability, logged for diagnostics (see vkHW.h). The spec guarantees only
-	// "X8_D24_UNORM_PACK32 or D32_SFLOAT, at least one", so it is queried. The shadow-map format choice
-	// (r5_shadow_depth_format in vkSH_RT.cpp) re-queries the device for the stricter
-	// attach+sample+linear-filter set; neither member is read for it, and depth_stencil_format is not
-	// changed here.
+	// D32_SFLOAT depth-only attachment / sampled capability, logged for diagnostics only: the spec
+	// guarantees just one of X8_D24_UNORM_PACK32 or D32_SFLOAT as a depth-stencil attachment, so it is
+	// queried. The shadow-map format choice (r5_shadow_depth_format in vkSH_RT.cpp) queries the device
+	// itself, because it also needs SAMPLED_IMAGE_FILTER_LINEAR.
 	VkFormatProperties d32_only_props{};
 	vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_D32_SFLOAT, &d32_only_props);
-	depth_only_d32_attachment_capable =
+	const bool d32_attachment =
 		0 != (d32_only_props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-	depth_only_d32_sampled_capable =
-		0 != (d32_only_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+	const bool d32_sampled = 0 != (d32_only_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
 
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 		"VK: depth-stencil format %u | D32_SFLOAT depth-only: attachment=%d sampled=%d (diagnostic; shadow format re-checked in vkSH_RT.cpp)",
-		depth_stencil_format, depth_only_d32_attachment_capable, depth_only_d32_sampled_capable);
+		depth_stencil_format, int(d32_attachment), int(d32_sampled));
 	return TRUE;
 }
 
@@ -2065,11 +2035,10 @@ BOOL VK_HW::CreateDevicePoolsAndDefaults()
 		m_upload_dead = false;
 	}
 
-	//	Occlusion query pool. Non-precise occlusion queries (control flags 0 at vkCmdBeginQuery) need no
-	//	device feature (occlusionQueryPrecise is only for VK_QUERY_CONTROL_PRECISE_BIT, set only when the
-	//	feature was enabled above) and every graphics-capable queue family supports them, so there is no
-	//	capability gate, unlike the timestamp pool above. A non-precise query may report any non-zero
-	//	count for "visible" (a driver boolean), so no sample-count threshold may be applied to its result.
+	//	Occlusion query pool. Occlusion queries need no device feature (occlusionQueryPrecise only adds
+	//	VK_QUERY_CONTROL_PRECISE_BIT, which OccqBegin sets when the feature was enabled above) and every
+	//	graphics-capable queue family supports them, so there is no capability gate. The harvest reads a
+	//	result only as zero or non-zero: without the bit a non-zero count is a driver boolean.
 	//	Creation failure leaves the pool null: every Occq* primitive then no-ops and reports
 	//	"unavailable", and callers fail open.
 	{
@@ -2211,12 +2180,9 @@ void VK_HW::DestroyDevice()
 	// Residency accelerator capability state, and the function pointer it gates, are valid only for the
 	// device that just went away.
 	ext_memory_priority = FALSE;
-	ext_pageable_device_local_memory = FALSE;
 	ext_device_fault = FALSE;
-	ext_device_fault_vendor_binary = FALSE;
 	has_maintenance5 = FALSE;
 	has_null_descriptor = false;
-	has_robust_image_access2 = false;
 	ext_calibrated_timestamps = false;
 	ext_calibrated_timestamps_khr = false;
 	pfnGetPhysicalDeviceCalibrateableTimeDomains = nullptr;
@@ -2288,9 +2254,10 @@ BOOL VK_HW::test_hw()
 		RendererLog(ELogCategory::Device, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK: probe found no Vulkan physical devices - R5 unavailable");
 
-	//	Same verdict the real selection applies, minus the window-surface check (there is no window yet): a
-	//	software renderer counts only when -vkdevice names a device, so this cannot green-light a machine
-	//	the device selection would then reject.
+	//	The verdict the real selection applies, with two differences. There is no window yet, so no surface check.
+	//	And with -vkdevice present any software renderer counts, while the selection takes one only if the override
+	//	names it: a machine whose sole usable device is a software one the override does not name passes here and
+	//	fails there.
 	const bool allow_cpu = r5_parse_vkdevice_override().active;
 	BOOL suitable = FALSE;
 	for (u32 i = 0; i < count; ++i)

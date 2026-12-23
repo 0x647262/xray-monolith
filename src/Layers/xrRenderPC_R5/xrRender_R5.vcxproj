@@ -143,6 +143,7 @@
     <ClInclude Include="..\xrRenderVK\vkGpuProfiler.h" />
     <ClInclude Include="..\xrRenderVK\vkUpscaler.h" />
     <ClInclude Include="..\xrRenderVK\vkStreamline.h" />
+    <ClInclude Include="..\xrRenderVK\vkWsi.h" />
     <ClInclude Include="..\xrRenderVK\vkIndirectRing.h" />
     <ClInclude Include="..\xrRenderVK\vkR_Backend_Runtime.h" />
     <ClInclude Include="..\xrRenderVK\vkShaderCompiler.h" />
@@ -157,6 +158,8 @@
     <ClInclude Include="..\xrRenderVK\vkFormatTraits.h" />
     <ClInclude Include="..\xrRenderVK\vkHash.h" />
     <ClInclude Include="..\xrRenderVK\vkEngineThread.h" />
+    <ClInclude Include="..\xrRenderVK\vkRetire.h" />
+    <ClInclude Include="..\xrRenderVK\vkReadback.h" />
     <ClInclude Include="..\xrRenderVK\vkDepthLayoutPlan.h" />
     <ClInclude Include="..\xrRenderVK\vkSpvSetRemap.h" />
     <ClInclude Include="..\xrRenderVK\vkCommonTypes.h" />
@@ -210,6 +213,8 @@
     <ClCompile Include="..\xrRenderVK\vkGpuProfiler.cpp" />
     <ClCompile Include="..\xrRenderVK\vkUpscalerFsr.cpp" />
     <ClCompile Include="..\xrRenderVK\vkStreamline.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkWsi.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkReadback.cpp" />
     <ClCompile Include="..\xrRenderVK\vkIndirectRing.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderCompiler.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderShim.cpp" />

@@ -78,8 +78,8 @@ namespace
 	}
 }
 // The RAM-first path parks every loaded texture's decoded DDS in CTexture::m_ram_payload until its first
-// bind. The byte cap is a quarter of physical RAM, never below r__vk_ram_payload_mb (xrRender_console.cpp,
-// default 1536; 0 = no byte cap): a fixed 1.5 GB cap would evict most of a GAMMA level's ~8 GB parked
+// bind. The byte cap is a quarter of physical RAM, never below r__vk_ram_payload_mb
+// (0 = no byte cap): a fixed 1.5 GB cap would evict most of a GAMMA level's ~8 GB parked
 // during load before first bind, each eviction costing a disk re-read on the render thread. A
 // GlobalMemoryStatusEx headroom guard bounds it further when physical RAM is short, so the cap is an
 // upper bound, not a reservation. Over either limit the OLDEST published payloads are evicted (publish
@@ -89,7 +89,7 @@ namespace
 // evictable only while it is IN s_ram_order, i.e. while it sits unclaimed in m_ram_payload: every path
 // that takes it (bind-time materialisation, surface_set, Unload) removes it from the order under the same
 // guard first, so a texture being uploaded or bound is never touched.
-extern int r__vk_ram_payload_mb; // xrRender_console.cpp
+int r__vk_ram_payload_mb = 1536;
 
 namespace
 {
@@ -110,8 +110,6 @@ namespace
 	// so under sustained pressure an unfloored halving every 250 ms decays to 0 B and concurrent loader
 	// workers then evict each other's freshly decoded payloads before their first bind.
 	constexpr u64 s_ram_pressure_floor_bytes = u64(64) << 20;
-	u32 s_ram_evicted_total = 0;
-	u64 s_ram_evicted_bytes_total = 0;
 
 	// Creation-time snapshot of the renderer's "keep textures in RAM" option; unlike the live console mask
 	// it stays stable for the texture lifecycle. Set by vk_texture_set_ram_first before any texture is
@@ -254,8 +252,6 @@ static void r5_ram_payload_make_room_locked(u64 incoming, xr_vector<VK_TexturePa
 		// must not be able to miss a texture that still has a payload or a reload pending.
 		t->m_ram_state.store(2, std::memory_order_release);
 		victims.push_back(p);
-		++s_ram_evicted_total;
-		s_ram_evicted_bytes_total += p->bytes.size();
 	}
 }
 
@@ -415,10 +411,11 @@ ID3DBaseTexture* CTexture::surface_get_for_bind(bool refresh_desc)
 // holds it: surface already present (payload freed here), materialisation failure (re-parked), success.
 //
 // `refresh_desc` false publishes the image and leaves desc/desc_cache alone, for callers that are not the
-// render thread: those fields are only written by the thread that reads them (desc_enshure ->
-// desc_update), and a parked or evicted texture has desc_cache == nullptr (CTexture::Load clears it when
-// it parks; nothing sets it while pSurface is null), so the new image makes pSurface != desc_cache and the
-// render thread's next get_Width/get_Height refreshes the description itself.
+// render thread: outside Load(), whose writes the bLoaded release store orders, those fields are written
+// only by the thread that reads them (desc_enshure -> desc_update), and a parked or evicted texture has
+// desc_cache == nullptr (CTexture::Load clears it when it parks; nothing sets it while pSurface is null),
+// so the new image makes pSurface != desc_cache and the render thread's next get_Width/get_Height refreshes
+// the description itself.
 ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload, bool refresh_desc)
 {
 	bool reload_evicted = false;
@@ -1157,8 +1154,9 @@ static BOOL r5_resolve_dds_path(LPCSTR name, string_path& out_fname, string_path
 	return resolved;
 }
 
-//	`out_content_skip`/`out_total_skip`, when non-null, receive the two terms combined on a SUCCESSFUL
-//	create only: content-only (r5_texture_content_skip) and content + HeapPressureSkip. The residency
+//	`out_content_skip`/`out_total_skip`, when non-null, are written on a SUCCESSFUL create only: the
+//	content skip (r5_texture_content_skip), and the whole skip the image has, which adds HeapPressureSkip
+//	and any mips admission dropped. The residency
 //	normal-load recorder (CTexture::Load's DDS branch) uses them to populate
 //	SVkResidency.requested_skip/resident_skip without re-deriving either term. Null for the .seq
 //	frame-list loop (a .seq is never residency-eligible). `out_original_mips`, when non-null, receives
@@ -1416,7 +1414,7 @@ void CTexture::Load()
 	xr_strcpy(fname, *cName);
 	fix_texture_name(fname);
 
-	// The animated-texture family is probed ahead of the plain DDS path, in dx10SH_Texture.cpp's order.
+	// The animated-texture family is probed ahead of the plain DDS path.
 	string_path fn;
 
 	// .seq: an optional "cycled" marker, an fps line, then one texture name per line (R4's parse). Every
@@ -1508,7 +1506,7 @@ void CTexture::Load()
 		else
 		{
 			//	Intro and outro clips stop on the last frame; everything else (menu backgrounds, panels)
-			//	loops. Same test dx10 uses.
+			//	loops. Same test as the R1/R2 loader (xrRender/SH_Texture.cpp); dx10SH_Texture.cpp always loops.
 			const BOOL stop_at_end = (0 != strstr(cName.c_str(), "intro\\")) ||
 				(0 != strstr(cName.c_str(), "outro\\"));
 			pTheora->Play(!stop_at_end, Device.dwTimeContinual);
@@ -1690,9 +1688,9 @@ void CTexture::Unload()
 
 	// Wait out an in-flight load before touching anything Load() reads, as DX's Unload does; otherwise a
 	// worker mid-Load()/PostLoad() could see pTheora/pAVI/gifPlayer xr_delete'd and seqDATA cleared. This
-	// cannot deadlock: VK's Load() reaches no resource-manager entry point (no _CreateTexture /
-	// Device.Resources / DEV-> call in this file), so the worker never needs creationGuard to finish and
-	// clear bLoading, and the only lock order in play is creationGuard -> texture-registry m_guard, which
+	// cannot deadlock: VK's Load() calls no resource-manager entry point (_CreateTexture, Device.Resources,
+	// DEV->), so the worker never needs creationGuard to finish and clear bLoading, and the only lock order
+	// in play is creationGuard -> texture-registry m_guard, which
 	// has no inverse; DX spins under the identical guard in the identical place.
 	// r5_texture_task_pending extends the wait to a task ADMITTED but not yet dequeued (flags.bLoading is
 	// set by Load() itself, not by admission), which routinely happens with no global stop/resume bracket

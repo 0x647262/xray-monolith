@@ -4,18 +4,19 @@
 #include "r5_console.h"
 #include "r5_upscaler.h"
 #include "r5_latency.h"
+#include "../xrRenderVK/vkHW.h" // r__vk_streaming_budget
 #include "../xrRenderVK/vkResidency.h"
+#include "../xrRenderVK/vkSH_Texture.h" // r__vk_ram_payload_mb
 #include "../../xrEngine/xr_ioconsole.h"
 #include "../../xrEngine/xr_ioc_cmd.h"
 
 //	r5_upscaler.h and r5_latency.h are included for the type check alone: the shared console declares the entry
-//	points it calls in xrRender_console.h, and a signature that differs from the R5 header's fails here.
+//	points it calls in xrRender_console.h, and a return type that differs from the R5 header's fails here (a
+//	differing parameter list only declares an overload, which fails at link).
 
 int r__vkdebug_gbuffer = 0;
 int r__vk_grade_windowed = 0;
-float r__vk_streaming_budget = 0.80f;
 int r__vk_prewarm_ms = 3000;
-int r__vk_ram_payload_mb = 1536;
 int r__vk_spot_atlas_pack = 1;
 int r__vk_depth_ro = 1;
 

@@ -1,9 +1,10 @@
 //	r5_rendertarget.h: CRenderTarget - the G-buffer plus every target and full-screen pass the
 //	frame runs around it (light accumulation, shadows, SSFX, post-process chain, composite).
 //	Counterpart of r4_rendertarget.h. Formats follow r4_rendertarget.cpp so the r3 shaders see the
-//	precision they were authored against. The depth target is the one deviation: R4 asks for D24S8,
-//	which AMD and Intel do not expose as a depth-stencil attachment, so CRT maps it to the
-//	device-verified HWVK.depth_stencil_format.
+//	precision they were authored against, except depth. Scene depth asks for D24S8, which AMD and
+//	Intel do not expose as a depth-stencil attachment, so CRT maps it to the device-verified
+//	HWVK.depth_stencil_format. Shadow maps are D32_SFLOAT on every vendor (the same fallback only if
+//	the device cannot attach, sample and linearly filter it).
 
 #pragma once
 
@@ -121,13 +122,13 @@ public:
 	//	(blender_blur/_combine/_smaa/_bloom_build "s_motion_vectors").
 	//
 	//	Reprojection history is independent of this target: CRender::CaptureFrameHistory captures
-	//	m_prev_view/m_prev_project/m_prev_full/m_prev_cam_pos (r5.h) and rt_prev_color every real scene
-	//	frame (SVP and menu frames excluded). A consumer wanting camera-uniform reprojection composes
-	//	Matrix_previous from those, as the mounted combine_2_naa_d.ps mblur does (m_current/m_previous
-	//	uploaded by phase_combine_final). RCache.xforms.m_v_prev/m_p_prev is fed every frame by engine
-	//	device.cpp (SetCacheXform_prev, overridden identically in R5) with no SVP-frame guard, so a
-	//	consumer reading those instead of m_prev_view/m_prev_project must verify the scope camera does
-	//	not contaminate them on SVP frames.
+	//	m_prev_view/m_prev_full/m_prev_cam_pos (r5.h) on every composited scene frame (SVP and menu
+	//	frames excluded) and keeps rt_prev_color under o.ssfx_core. A consumer wanting camera-uniform
+	//	reprojection composes Matrix_previous from those, as the mounted combine_2_naa_d.ps mblur does
+	//	(m_current/m_previous uploaded by phase_combine_final). RCache.xforms.m_v_prev/m_p_prev is fed
+	//	every frame by engine device.cpp (SetCacheXform_prev, overridden identically in R5) with no
+	//	SVP-frame guard, so a consumer reading those instead of m_prev_view must verify the scope
+	//	camera does not contaminate them on SVP frames.
 	//
 	//	Writers that land here:
 	//	- RAIN: effects_rain.ps writes velocity/mask to SV_Target2 whenever phase_forward_begin binds
@@ -207,8 +208,8 @@ public:
 	//	Distortion offsets, written by water and glass. Their shaders output no colour: they encode a
 	//	screen-space offset as offset*0.5+0.5 in RG. Decoded in phase_combine_final (R4's application
 	//	point), so the offset displaces the LDR image AFTER the forward set (particles, rain, water,
-	//	PP-UI) has drawn into it, as combine_2_naa.ps does. The R5_NO_BLOOM composite arm applies it in
-	//	the composite against rt_Color instead, because combine_final never runs on that path.
+	//	PP-UI) has drawn into it, as combine_2_naa.ps does. Without the bloom set combine_final does
+	//	not run and the offsets are not applied.
 	//
 	//	Own registry name, NOT r2_RT_generic1 - see CRenderTarget::Create.
 	ref_rt rt_Distort;
@@ -229,15 +230,15 @@ public:
 
 	//	Sun shadow cascades, near to far, depth only: the shadow elements the r3 shaders carry write no
 	//	colour, so this scope binds zero colour attachments. Square and independent of the screen (the
-	//	sun's view, not the camera's). R4 splits the sun shadow three ways (R_sun.cpp) with
-	//	ps_r2_sun_near = 20 m for the nearest.
+	//	sun's view, not the camera's). R4 splits the sun shadow three ways, with the extents of
+	//	ps_ssfx_shadow_cascades (R_sun.cpp; 20/40/160 m by default).
 	ref_rt rt_smap[R5_SMAP_CASCADES];
 
 	//	Quarter-res R32F minmax reduction of rt_smap[0]'s raw depth (R4's rt_smap_depth_minmax), built
 	//	once per frame by phase_smap_minmax_build when r5_minmax_sm_mode()/
-	//	r5_use_minmax_sm_this_frame() resolve on, and sampled by scene_shadow()'s near-cascade
-	//	(casc==0) cheap_reject early-out. Created only when the mode is not OFF at Create() time; an
-	//	empty ref_rt means the feature is off for the session.
+	//	r5_use_minmax_sm_this_frame() resolve on, and sampled by the minmax variants of the near-cascade
+	//	sun accumulation and of the volumetric sun march. Created only when the mode is not OFF at
+	//	Create() time; a target without an image means the feature is off for the session.
 	ref_rt rt_smap_minmax;
 
 
@@ -325,8 +326,8 @@ public:
 	//	reflection-optional: combine_2_naa.ps picks s_ssfx_bloom over s_bloom only under
 	//	`#ifdef SSFX_BLOOM`, and the stock check_screenspace_BLOOM.h has that define commented out, so
 	//	the mounted body never declares the resource. The bind takes effect once a mod re-enables the
-	//	define and costs one table lookup until then. g_FinalAAPS (R2FLAG_AA, legacy path) never
-	//	samples it either: the SSFX corpus ships no combine_2_aa.ps override.
+	//	define and costs one table lookup until then. The r2_aa combine (combine_2_aa) never samples
+	//	it either: the SSFX corpus ships no combine_2_aa.ps override.
 	ref_rt rt_ssfx_bloom1;
 	ref_rt rt_ssfx_bloom_emissive;
 	ref_rt rt_ssfx_bloom_lens;
@@ -457,12 +458,12 @@ public:
 	ref_rt rt_bloom_2;
 
 	//	Last frame's composited scene colour, for the screen-space reprojection consumers (SSR, water
-	//	blur, motion blur, SSS...). R4 ties its copy (rt_ssfx_prev_frame) to TAA alone (phase_ssfx_taa
-	//	is its only writer); R5 captures it unconditionally on every real scene frame
-	//	(CRender::CaptureFrameHistory) so every consumer has a previous-colour source. The source is
-	//	FinalCompositeSource() (m_smaa_drew ? rt_smaa_out : pp_chain_src()), not always rt_scene: a
-	//	live postprocess effector (DoF, gas-mask) or SMAA can leave the frame's latest image in
-	//	rt_pp_scratch or rt_smaa_out. Not rt_Color either: that is the G-buffer albedo+gloss
+	//	blur, motion blur, SSS...). Exists only under o.ssfx_core, as R4's copy does. phase_ssfx_taa
+	//	refreshes it from the pre-sharpen resolve; on a frame it did not,
+	//	CRender::CaptureFrameHistory copies the composite into it (not with an upscaler). That copy's
+	//	source is FinalCompositeSource() (m_smaa_drew ? rt_smaa_out : pp_chain_src()), not always
+	//	rt_scene: a live postprocess effector (DoF, gas-mask) or SMAA can leave the frame's latest
+	//	image in rt_pp_scratch or rt_smaa_out. Not rt_Color either: that is the G-buffer albedo+gloss
 	//	attachment, pre-lighting. rt_scene (R4's rt_Generic_0) is FinalCompositeSource()'s common case
 	//	and fallback: the deferred lighting composite writes it unconditionally, before the optional
 	//	bloom/final-gamma stages. Same size/format as rt_scene (Create()) so the capture blit never
@@ -520,8 +521,8 @@ public:
 	//	r4_rendertarget_phase_combine.cpp).
 	ref_rt rt_pp_bloom;
 
-	//	R4's phase_dof E[0] destination (r2_RT_dof = "$user$dof"), full-screen A8R8G8B8 - not R4's
-	//	HDR10-conditional format. Written by the corpus depth_of_field.ps, read back by the corpus
+	//	R4's phase_dof E[0] destination (r2_RT_dof = "$user$dof"), full-screen, A8R8G8B8 or FP16 under
+	//	HDR10, as R4's. Written by the corpus depth_of_field.ps, read back by the corpus
 	//	post_processing.ps in phase_pp_chain's DOF block.
 	ref_rt rt_dof;
 
@@ -551,10 +552,10 @@ public:
 	//	r5_transfer_blit/vkCmdCopyImage, so it carries no CTexture/$user$ registry entry.
 	VkImageView rt_frame = VK_NULL_HANDLE;
 
-	u32 SmapSize() const { return m_smap_size; }
 	//	Edge length of sun cascade c's map. Under o.ssfx_core each cascade has
 	//	its own size (ssfx_cascades_resolution, as R4), so per-cascade code asks
-	//	this instead of SmapSize(). 0 when the cascade has no map.
+	//	here. This is the requested edge even when the image could not be created:
+	//	build_sun_xform inverts a viewport of this size, so it must not be 0.
 	u32 SmapCascadeSize(u32 c) const { return (c < R5_SMAP_CASCADES && rt_smap[c]) ? rt_smap[c]->dwWidth : 0; }
 
 	BOOL Create();
@@ -590,12 +591,11 @@ public:
 	bool PostImageInPP() const { return m_pp_active != FALSE; }
 
 	//	Distortion slot: R4's mask-production slot (post-forward, post-bloom,
-	//	r4_rendertarget_phase_combine.cpp) exists only when the bloom MRT set is alive; the
-	//	R5_NO_BLOOM composite owns the swapchain directly and applies distortion itself, pre-forward
-	//	(see the composite shader's R5_NO_BLOOM arm). CRender::Render reads this raw m_bloom_ok, not
-	//	SceneComposited(): a composite that is ready but has not run yet this frame still targets the
-	//	slot the bloom set implies, where SceneComposited() would read FALSE until the composite's
-	//	call site executes later in the same frame.
+	//	r4_rendertarget_phase_combine.cpp) exists only when the bloom MRT set is alive, because
+	//	phase_combine_final, which applies the mask, runs only then. CRender::Render reads this raw
+	//	m_bloom_ok, not SceneComposited(): a composite that is ready but has not run yet this frame
+	//	still targets the slot the bloom set implies, where SceneComposited() would read FALSE until
+	//	the composite's call site executes later in the same frame.
 	bool BloomActive() const { return m_bloom_ok != FALSE; }
 
 	//	The final pre-grading image this frame, following phase_combine_final's own selection
@@ -608,10 +608,8 @@ public:
 	//	rt_scene/rt_pp_scratch m_pp_chain names.
 	ref_rt& FinalCompositeSource() { return m_smaa_drew ? rt_smaa_out : pp_chain_src(); }
 
-	//	Render size: the scene's targets.
-	u32 Width() const { return m_width; }
-	u32 Height() const { return m_height; }
-	//	Output size: the post chain's targets. Equal to the render size unless an upscaler is active.
+	//	Output size: the post chain's targets. Equal to the render size (the scene's targets) unless an
+	//	upscaler is active.
 	u32 OutWidth() const { return m_out_width; }
 	u32 OutHeight() const { return m_out_height; }
 
@@ -666,9 +664,9 @@ public:
 	// build draw, as in R4 (r4_rendertarget_phase_bloom.cpp).
 	void phase_luminance();
 
-	// Closes the scene scope, returns to the swapchain, and draws the finished
-	// frame. It is the composite equivalent - samples the G-buffer, sky, and
-	// accumulator, applies fog and tonemap.
+	// R4's scene combine (combine_1): samples the G-buffer and accumulator, applies
+	// fog and tonemap, and blends over the staged sky. Writes rt_scene and
+	// rt_bloom_src, or the swapchain when the bloom set is missing.
 	void phase_composite();
 
 	// Binds the LDR image the composite just wrote at slot 0, with the scene
@@ -788,17 +786,14 @@ public:
 	//	has run (m_accum_ready) and on SVP frames.
 	void phase_occq();
 
-	//	R4's DEFER_RAIN wet-surface set (rain_patch/apply_normal/apply_gloss).
-	//	R5 builds a dedicated down-facing rain shadow map (render_rain_smap)
-	//	before this phase; the shelter shader samples it with the
-	//	port's fixed four-tap spread (R4's jitter textures have no Vulkan
-	//	binding here). The 3D splash volume remains approximated with the 2D
-	//	flowing map. E1 writes perturbed view normals + rain strength into
-	//	rt_Accumulator (scratch - phase_accumulate clears it AFTER this), E2
-	//	repacks the normal into rt_Position.xy (colour mask RG), and E3
-	//	multiplies rt_Color by wet darkening and rewrites gloss = old * s. Runs
-	//	at R4's slot: end of the scene phase, before sky/distort/accumulate, so
-	//	AO and the whole lighting chain see wet normals and gloss.
+	//	R4's DEFER_RAIN wet-surface set (rain_patch/apply_normal/apply_gloss),
+	//	three mounted elements whose textures (the rain shelter map, jitter,
+	//	water volume) are bound by reflection, see rain_init. E1 writes the
+	//	perturbed normal and rain strength into rt_rain_patch, E2 repacks the
+	//	normal into rt_Position.xy (colour mask RG), and E3 multiplies rt_Color
+	//	by the body's output (wet darkening and gloss). Runs at R4's slot: end of
+	//	the scene phase, before sky/distort/accumulate, so AO and the whole
+	//	lighting chain see wet normals and gloss.
 	void phase_rain();
 
 	//	Wallmarks: binds rt_Color with the scene depth still attached and sets
@@ -837,9 +832,9 @@ public:
 	BOOL phase_ssfx_ao();
 
 	//	R4's SSFX indirect-light arm, gated on o.ssfx_il at the CRender::Render call site as in R4
-	//	(`if (o.ssfx_il && ps_ssfx_il.y > 0)`). Runs immediately after phase_ssfx_ao (both sit in R4's
-	//	`if (!m_bAdvancedPP)` block, AO first). Returns TRUE iff it drew, same rt_ssfx_prevPos contract
-	//	as phase_ssfx_ao.
+	//	(`if (o.ssfx_il && ps_ssfx_il.y > 0)`). Runs immediately after phase_ssfx_ao (R4 runs both
+	//	outside second-viewport frames, AO first). Returns TRUE iff it drew, same rt_ssfx_prevPos
+	//	contract as phase_ssfx_ao.
 	BOOL phase_ssfx_il();
 
 	//	R4's per-frame {0,0,0,1} clear of rt_ssfx_temp (AO's result) and rt_ssfx_temp2 (IL's result),
@@ -1074,7 +1069,7 @@ private:
 	//	Compiles the mounted vertex and pixel bodies of R4's depth-downsample element into one table,
 	//	with its own state, geometry and parity texture lists. Lazy-init-on-first-use, like ssao_init.
 	BOOL halfdepth_init();
-	//	Compiles the minmax build pass (g_MinmaxBuildPS): own shader/state/texture-list statics,
+	//	Compiles the minmax build pass (r3\create_minmax_sm): own shader/state/texture-list statics,
 	//	lazy-init-on-first-use like ssao_init.
 	BOOL minmax_init();
 public:  // called from CRender::Render (cross-class)
@@ -1083,7 +1078,6 @@ private:
 
 	u32 m_width = 0, m_height = 0;
 	u32 m_out_width = 0, m_out_height = 0;
-	u32 m_smap_size = 0;
 	BOOL m_composite_ready = FALSE;
 	BOOL m_composite_failed = FALSE;
 	//	The engine diagnostic pass latches separately: a visualiser that fails
@@ -1143,11 +1137,10 @@ private:
 	BOOL m_halfdepth_failed = FALSE;
 	BOOL m_minmax_ready = FALSE;
 	BOOL m_minmax_failed = FALSE;
-	//	Set by phase_smap_minmax_build every frame it runs (early-outs included);
-	//	r5_set_scene_shadow_constants reads it to decide c_minmax.x, the runtime gate of
-	//	scene_shadow()'s cheap_reject call. FALSE whenever rt_smap_minmax does not exist or this
-	//	frame's r5_use_minmax_sm_this_frame() resolves off, so the shader then takes the fixed 4-tap
-	//	path (the off-by-default parity requirement).
+	//	Set by phase_smap_minmax_build every frame it runs (early-outs included); the sun
+	//	accumulation and the volumetric sun read it to select their minmax variants. FALSE whenever
+	//	rt_smap_minmax has no image or this frame's r5_use_minmax_sm_this_frame() resolves off, so
+	//	they then take the fixed 4-tap path (the off-by-default parity requirement).
 	BOOL m_smap_minmax_generated = FALSE;
 	BOOL rain_init();
 	BOOL m_rain_ready = FALSE;
@@ -1175,7 +1168,7 @@ private:
 	BOOL final_init();
 	//	Legacy r2_aa family: the R2FLAG_AA edge-detect combine variant, compiled lazily and separately
 	//	from final_init()'s NAA pipeline, so a failure here degrades to the NAA path instead of taking
-	//	down the swapchain combine. See g_FinalAAPS for the R4 citation.
+	//	down the swapchain combine.
 	BOOL final_aa_init();
 
 	//	Targets exist (decided at Create). The chain and final-pass latches
@@ -1376,7 +1369,7 @@ private:
 	//	r2_RT_P/r2_RT_generic0) plus rt_ssfx_volumetric (R4's "volumetric_buffer", populated earlier in
 	//	the same frame at phase_ssfx_volumetric_blur's call site) and, when the bloom set exists,
 	//	rt_ssfx_bloom1 (R4's "bloom_buffer": declared by the blender, unreferenced in the deployed
-	//	ssfx_rain.ps body; bound if present via the bind_if idiom, never required).
+	//	ssfx_rain.ps body; r5_bind_rt binds it only if the reflection declares it, never required).
 	//	Relation to phase_rain (R4's DEFER_RAIN wet-surface set, E1/E2/E3: perturbed normals, gloss
 	//	darkening): not competing and not arbitrated by any probe. R4 runs the DEFER_RAIN equivalent
 	//	unconditionally and it wets every surface's shading. phase_ssfx_rain is a separate additive

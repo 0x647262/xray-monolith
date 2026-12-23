@@ -111,7 +111,7 @@ namespace
 	}
 }
 
-void r5_vk_demand_touch_pass(SPass* pass, float size_proxy, u32 flags, EVkDemandPath path)
+void r5_vk_demand_touch_pass(SPass* pass, float ssa, u32 flags, EVkDemandPath path)
 {
 	if (!pass)
 		return;
@@ -121,10 +121,7 @@ void r5_vk_demand_touch_pass(SPass* pass, float size_proxy, u32 flags, EVkDemand
 	if (RenderDebug::Enabled())
 		census_note(path);
 
-	// vkDemandForced: size_proxy is already a pixel estimate, no ssa conversion.
-	const float pixels = (flags & vkDemandForced)
-		? size_proxy
-		: _sqrt((size_proxy > 0.f ? size_proxy : 0.f) * g_fSCREEN);
+	const float pixels = _sqrt((ssa > 0.f ? ssa : 0.f) * g_fSCREEN);
 
 	touch_pass_pixels(pass, pixels, flags);
 }

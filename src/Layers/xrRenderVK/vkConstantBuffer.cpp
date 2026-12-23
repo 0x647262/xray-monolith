@@ -10,9 +10,6 @@
 
 void VK_ConstantBufferShadow::Reserve(u32 bytes)
 {
-    //	The current requirement even when the buffer is already big enough: the descriptor range and the upload
-    //	are sized from it.
-    m_active = bytes;
     if (bytes <= m_size)
         return;
     m_size = bytes;
@@ -38,20 +35,6 @@ void* VK_ConstantBufferShadow::Access(u32 offset, u32 extent, LPCSTR who)
         return nullptr;
     }
     m_changed = true;
-    if (offset + extent > m_active)
-    {
-        //	Within capacity but past what this shader declared: the upload is sized from m_active, so the write
-        //	would never reach the GPU. Capacity is a high-water mark, so the reflected layouts of two shaders
-        //	sharing the slot disagree.
-        if (!m_active_logged)
-        {
-            m_active_logged = true;
-            if (RenderDebug::Enabled())
-                RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                	"VK constants: '%s' writes %u..%u, bound block is %u B - not uploaded",
-                    who ? who : "<unnamed>", offset, offset + extent, m_active);
-        }
-    }
     return m_data.data() + offset;
 }
 
@@ -60,7 +43,7 @@ void VK_ConstantBufferShadow::Write(u32 offset, const void* src, u32 bytes, LPCS
     //	A write of the bytes already there must not dirty the block: binders rewrite most constants every draw
     //	and each dirty block costs a ring upload. Bitwise, so -0 and NaN payloads compare as the GPU reads them.
     //	Only a write inside the bound block can be skipped; one past it goes through Access() so its log fires.
-    if (offset + bytes <= m_active && 0 == memcmp(m_data.data() + offset, src, bytes))
+    if (offset + bytes <= m_size && 0 == memcmp(m_data.data() + offset, src, bytes))
         return;
     if (void* it = Access(offset, bytes, who))
         memcpy(it, src, bytes);
@@ -182,7 +165,7 @@ void VK_ConstantBufferShadow::set_bytes(R_constant* C, R_constant_load& L, const
 
     //	Value compare first: the bus rewrites every lane for every draw and a write that changes nothing must
     //	not re-upload the block. An out-of-block offset falls through so Access() logs it once and drops the write.
-    if (offset + size <= m_size && offset + size <= m_active)
+    if (offset + size <= m_size)
     {
         const u8* cur = m_data.data() + offset;
         bool same = !copied || memcmp(cur, data, copied) == 0;

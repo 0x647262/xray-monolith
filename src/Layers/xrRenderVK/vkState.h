@@ -8,7 +8,7 @@
 // The values stay in D3D9 token form (D3DCMP_*, D3DBLEND_*, D3DCULL_*): CBackend's override
 // setters (set_ZFunc, set_CullMode, set_Stencil) speak the same tokens, so a state and an
 // override merge by plain assignment, and the single conversion to Vulkan enums lives in
-// vkPipeline.cpp. dx10State converts eagerly only because D3D11 needs a state object to exist
+// vkPipeline.h. dx10State converts eagerly only because D3D11 needs a state object to exist
 // before it can be bound.
 
 #pragma once
@@ -148,14 +148,6 @@ public:
 	vkState* operator->() const noexcept { return m_state; }
 	vkState& operator*() const noexcept { return *m_state; }
 	explicit operator bool() const noexcept { return nullptr != m_state; }
-
-	// Gives up ownership without releasing.
-	vkState* release() noexcept
-	{
-		vkState* s = m_state;
-		m_state = nullptr;
-		return s;
-	}
 
 	// Releases the held state (if any) and adopts `s`.
 	void reset(vkState* s = nullptr) noexcept

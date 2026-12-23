@@ -6,8 +6,8 @@
 //  - `$user$upscaled_heat` (s_heat):      the heat mask (thermal image).
 // Without them the shader would sample a 2D stand-in and the lens would be black. Here each is a
 // plain copy of the scene (post_scene()) / rt_Position / rt_Heat taken while a reticle is queued.
-// They are copies, never aliases: the reticle draw attaches the scene and rt_Position as colour
-// targets, and sampling an attached image is a feedback loop.
+// They are copies, never aliases: the reticle draw attaches the scene as its colour target, and
+// sampling an attached image is a feedback loop.
 //
 // All five targets are output-sized, as in R4: they are read by passes that run after the resolve.
 // With an upscaler rt_Position and rt_Heat are render-sized, so their copies scale.

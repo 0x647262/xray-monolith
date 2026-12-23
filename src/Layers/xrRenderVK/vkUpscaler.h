@@ -2,7 +2,14 @@
 //	What a temporal upscaler needs for one frame, in Vulkan terms, and the adapters that can run one.
 //	Vendor SDK types stay inside each adapter's .cpp; nothing here or above it includes a vendor header.
 
+#include <string>
+
 #include "vkHW.h"
+
+//	Directory of the exe with a trailing separator, for loading the vendor DLLs that sit beside it (Streamline,
+//	FidelityFX). Empty when the path cannot be resolved or has no directory part. Handles paths longer than
+//	MAX_PATH. Shared by both adapters so there is one copy of the lookup; defined in vkUpscalerFsr.cpp.
+std::wstring vk_exe_directory();
 
 struct VK_UpscaleImage
 {

@@ -67,16 +67,14 @@ struct bus_buffer_slot
 	bool needs_fill = false;
 };
 
-// What a free waits for: a buffer and its views, and the frame timeline value of the submit that
-// last could name them.
+// A buffer and its views waiting for the last submit that could name them.
 struct retired_buffer
 {
 	VkBuffer buffer;
 	VmaAllocation alloc;
 	VkBufferView view;
 	VkBufferView view_scalar;
-	u64 epoch;
-	u64 value;
+	VK_RetireStamp stamp;
 };
 
 xr_vector<bus_buffer_slot> g_slots;
@@ -131,28 +129,10 @@ void free_retired(retired_buffer& r)
 }
 
 // Frees what the frame timeline has passed. force frees everything, only legal with the device idle.
-// An entry of an earlier timeline epoch is free: the frame loop is only rebuilt with the device idle.
 void collect(bool force)
 {
-	if (g_retired.empty())
-		return;
-	u64 completed = 0;
-	const bool have_timeline = VK_NULL_HANDLE != FrameLoopVK.timeline;
-	if (!force && have_timeline)
-		vkGetSemaphoreCounterValue(HWVK.device, FrameLoopVK.timeline, &completed);
-	for (u32 i = 0; i < g_retired.size();)
-	{
-		retired_buffer& r = g_retired[i];
-		const bool free_now = force || (have_timeline && (r.epoch != FrameLoopVK.timeline_epoch || r.value <= completed));
-		if (free_now)
-		{
-			free_retired(r);
-			r = g_retired.back();
-			g_retired.pop_back();
-		}
-		else
-			++i;
-	}
+	if (!g_retired.empty())
+		vk_reap_retired(g_retired, VK_RetireGate(force), free_retired);
 }
 
 // Moves the slot's buffer and views to the retire list. The free waits for this frame's submit (the
@@ -166,8 +146,7 @@ void retire(bus_buffer_slot& s)
 		r.alloc = s.alloc;
 		r.view = s.view;
 		r.view_scalar = s.view_scalar;
-		r.epoch = FrameLoopVK.timeline_epoch;
-		r.value = FrameLoopVK.timeline_next + 1;
+		r.stamp = VK_RetireStamp::Frame();
 		g_retired.push_back(r);
 	}
 	s.buffer = VK_NULL_HANDLE;

@@ -105,10 +105,10 @@ void RetireReplaced(xr_vector<VkSampler>& replaced, const SamplerRegistry& reg)
 
 vkState::vkState()
 {
-	// Defaults mirror dx10StateUtils::ResetDescription (dx10StateUtils.cpp,
-	// 192, 222), translated back into D3D9 tokens. A blender that never emits a
-	// given token has to land on the same state it would on R4, or the two
-	// renderers disagree on every shader that leaves something unset.
+	// Defaults mirror dx10StateUtils::ResetDescription (dx10StateUtils.cpp),
+	// translated back into D3D9 tokens. A blender that never emits a given token
+	// has to land on the same state it would on R4, or the two renderers
+	// disagree on every shader that leaves something unset.
 	fill_mode = D3DFILL_SOLID;
 	cull_mode = D3DCULL_CCW;   // == D3D11 CULL_BACK
 	scissor = FALSE;

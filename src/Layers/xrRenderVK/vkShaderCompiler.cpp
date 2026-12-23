@@ -969,6 +969,67 @@ struct R5_DxcMainThreadStall
 #endif
 
 // ---------------------------------------------------------------------------
+// One IDxcCompiler3::Compile over `source`, with what every entry point settles the same way: a missing result object, the
+// status and DXC's diagnostic text. *ppResult is the result object (the caller releases it) and stays null when the source
+// blob or the result could not be made; the returned HRESULT then says why. `operation` names the step in the log line.
+static HRESULT r5_dxc_run(const R5_DxcInstance& dxc, LPCSTR operation, LPCSTR shaderName, LPCSTR source, UINT32 sourceLen,
+    xr_vector<LPCWSTR>& args, IDxcIncludeHandler* pInclude, IDxcResult** ppResult, xr_string* pOutErrors)
+{
+    IDxcBlobEncoding* pSourceBlob = nullptr;
+    HRESULT hr = dxc.utils->CreateBlob(source, sourceLen, DXC_CP_UTF8, &pSourceBlob);
+    if (FAILED(hr)) return hr;
+
+    DxcBuffer srcBuf; srcBuf.Ptr = pSourceBlob->GetBufferPointer(); srcBuf.Size = pSourceBlob->GetBufferSize(); srcBuf.Encoding = DXC_CP_UTF8;
+
+    IDxcResult* pResult = nullptr;
+    hr = dxc.compiler->Compile(&srcBuf, args.data(), (UINT32)args.size(), pInclude, __uuidof(IDxcResult), (LPVOID*)&pResult);
+    pSourceBlob->Release();
+
+    // No result object = no status and no output. Reporting S_OK would hand the caller an empty answer with a success code.
+    if (!pResult)
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: %s returned no result for %s (0x%08X)", operation, shaderName, hr);
+        return R5_E_DXC_NO_RESULT;
+    }
+
+    // GetStatus's own HRESULT and the Compile() call's HRESULT are both asked: a Compile() call that failed but still produced a
+    // result object, or a GetStatus() call that fails to report one, must not read as success from an optimistic default.
+    HRESULT status = E_FAIL;
+    const HRESULT statusHr = pResult->GetStatus(&status);
+    if (FAILED(statusHr) || (FAILED(hr) && SUCCEEDED(status)))
+        status = FAILED(hr) ? hr : E_FAIL;
+
+    IDxcBlobUtf8* pErrors = nullptr;
+    pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
+    if (pErrors && pErrors->GetStringLength() > 0 && pOutErrors)
+        pOutErrors->assign(pErrors->GetStringPointer(), pErrors->GetStringLength());
+    if (pErrors) pErrors->Release();
+
+    *ppResult = pResult;
+    return status;
+}
+
+// A successful codegen result's SPIR-V, into *ppOutData (xr_malloc) and *pOutSize; `status` turns into a failure when DXC
+// produced no object. `source` tags the -disasm dump.
+static void r5_dxc_take_spirv(IDxcResult* pResult, LPCSTR shaderName, LPCSTR targetProfile, LPCSTR source, size_t sourceLen,
+    void** ppOutData, u32* pOutSize, HRESULT& status)
+{
+    IDxcBlob* pSpirv = nullptr;
+    const HRESULT outHr = pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
+    if (SUCCEEDED(outHr) && pSpirv && pSpirv->GetBufferSize() > 0)
+    {
+        r5_publish_spirv(pSpirv, ppOutData, pOutSize);
+        r5_disasm_dump(shaderName, targetProfile, ".spv", source, sourceLen, *ppOutData, *pOutSize);
+    }
+    else
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC reported success but produced no object for %s", shaderName);
+        status = FAILED(outHr) ? outHr : E_FAIL;
+    }
+    if (pSpirv) pSpirv->Release();
+}
+
+// ---------------------------------------------------------------------------
 HRESULT CShaderCompilerVK::Compile(
     LPCSTR shaderName,
     LPCSTR source, UINT sourceLen, LPCSTR entryPoint, LPCSTR targetProfile,
@@ -1031,55 +1092,18 @@ HRESULT CShaderCompilerVK::Compile(
     r5_build_codegen_args(entryPoint, targetProfile, stage, UnknownImageFormatAccepted(), args, pool);
     r5_build_defines(defines, args, pool);
 
-    IDxcBlobEncoding* pSourceBlob = nullptr;
-    HRESULT hr = dxc->utils->CreateBlob(shimmedSource.c_str(), (UINT32)shimmedSource.size(), DXC_CP_UTF8, &pSourceBlob);
-    if (FAILED(hr)) return hr;
-
     CIncludeHandlerVK* pInclude = new CIncludeHandlerVK(dxc->utils, UnknownImageFormatAccepted() ? FALSE : TRUE);
 
-    DxcBuffer srcBuf; srcBuf.Ptr = pSourceBlob->GetBufferPointer(); srcBuf.Size = pSourceBlob->GetBufferSize(); srcBuf.Encoding = DXC_CP_UTF8;
-
     IDxcResult* pResult = nullptr;
-    hr = dxc->compiler->Compile(&srcBuf, args.data(), (UINT32)args.size(), pInclude, __uuidof(IDxcResult), (LPVOID*)&pResult);
+    HRESULT compileStatus = r5_dxc_run(*dxc, "DXC", shaderName, shimmedSource.c_str(), (UINT32)shimmedSource.size(), args,
+        pInclude, &pResult, pOutErrors);
     const HRESULT includeFailure = pInclude->EnvironmentalFailure();
-    pSourceBlob->Release(); pInclude->Release();
+    pInclude->Release();
+    if (!pResult) return compileStatus;
 
-    // No result object = no status and no bytecode. Reporting S_OK would hand the caller a null buffer with a success code.
-    if (!pResult)
-    {
-        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC returned no result for %s (0x%08X)", shaderName, hr);
-        return R5_E_DXC_NO_RESULT;
-    }
-
-    // GetStatus's own HRESULT and the Compile() call's HRESULT are both asked, as in Prepare()/CompilePrepared(): a result object
-    // whose status query failed must not read as success from an optimistic default.
-    HRESULT compileStatus = E_FAIL;
-    const HRESULT statusHr = pResult->GetStatus(&compileStatus);
-    if (FAILED(statusHr) || (FAILED(hr) && SUCCEEDED(compileStatus)))
-        compileStatus = FAILED(hr) ? hr : E_FAIL;
-
-    IDxcBlobUtf8* pErrors = nullptr;
-    pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
-    if (pErrors && pErrors->GetStringLength() > 0 && pOutErrors)
-        pOutErrors->assign(pErrors->GetStringPointer(), pErrors->GetStringLength());
-    if (pErrors) pErrors->Release();
     if (SUCCEEDED(compileStatus) && ppOutData && pOutSize)
-    {
-        IDxcBlob* pSpirv = nullptr;
-        const HRESULT outHr = pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
-        if (SUCCEEDED(outHr) && pSpirv && pSpirv->GetBufferSize() > 0)
-        {
-            r5_publish_spirv(pSpirv, ppOutData, pOutSize);
-            r5_disasm_dump(shaderName, targetProfile, ".spv", shimmedSource.c_str(), shimmedSource.size(),
-                *ppOutData, *pOutSize);
-        }
-        else
-        {
-            RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC reported success but produced no object for %s", shaderName);
-            compileStatus = FAILED(outHr) ? outHr : E_FAIL;
-        }
-        if (pSpirv) pSpirv->Release();
-    }
+        r5_dxc_take_spirv(pResult, shaderName, targetProfile, shimmedSource.c_str(), shimmedSource.size(), ppOutData, pOutSize,
+            compileStatus);
     pResult->Release();
 
     // DXC reports a failed include as diagnostic text; the handler remembers when it was not the source's fault.
@@ -1155,39 +1179,14 @@ HRESULT CShaderCompilerVK::Prepare(
     r5_build_defines(defines, args, pool);
     args.push_back(L"-P");
 
-    IDxcBlobEncoding* pSourceBlob = nullptr;
-    HRESULT hr = dxc->utils->CreateBlob(shimmedSource.c_str(), (UINT32)shimmedSource.size(), DXC_CP_UTF8, &pSourceBlob);
-    if (FAILED(hr)) return hr;
-
     CIncludeHandlerVK* pInclude = new CIncludeHandlerVK(dxc->utils, UnknownImageFormatAccepted() ? FALSE : TRUE, pOutIncludes);
 
-    DxcBuffer srcBuf; srcBuf.Ptr = pSourceBlob->GetBufferPointer(); srcBuf.Size = pSourceBlob->GetBufferSize(); srcBuf.Encoding = DXC_CP_UTF8;
-
     IDxcResult* pResult = nullptr;
-    hr = dxc->compiler->Compile(&srcBuf, args.data(), (UINT32)args.size(), pInclude, __uuidof(IDxcResult), (LPVOID*)&pResult);
+    HRESULT status = r5_dxc_run(*dxc, "DXC preprocessing", shaderName, shimmedSource.c_str(), (UINT32)shimmedSource.size(), args,
+        pInclude, &pResult, pOutErrors);
     const HRESULT includeFailure = pInclude->EnvironmentalFailure();
-    pSourceBlob->Release(); pInclude->Release();
-
-    // No result object = no status and no preprocessed text. Reporting S_OK would hand the caller an empty "prepared" blob with a
-    // success code.
-    if (!pResult)
-    {
-        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC preprocessing returned no result for %s (0x%08X)", shaderName, hr);
-        return R5_E_DXC_NO_RESULT;
-    }
-
-    // GetStatus's own HRESULT and the Compile() call's HRESULT are both asked: a Compile() call that failed but still produced a
-    // result object, or a GetStatus() call that fails to report one, must not read as success from an optimistic default.
-    HRESULT status = E_FAIL;
-    const HRESULT statusHr = pResult->GetStatus(&status);
-    if (FAILED(statusHr) || (FAILED(hr) && SUCCEEDED(status)))
-        status = FAILED(hr) ? hr : E_FAIL;
-
-    IDxcBlobUtf8* pErrors = nullptr;
-    pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
-    if (pErrors && pErrors->GetStringLength() > 0 && pOutErrors)
-        pOutErrors->assign(pErrors->GetStringPointer(), pErrors->GetStringLength());
-    if (pErrors) pErrors->Release();
+    pInclude->Release();
+    if (!pResult) return status;
 
     if (SUCCEEDED(status))
     {
@@ -1222,7 +1221,8 @@ HRESULT CShaderCompilerVK::Prepare(
 // already-expanded text breaks on any name the preprocessor already substituted), and CShaderShimVK::Apply's rewrites already
 // ran once, over the unflattened source, before Prepare() asked DXC to preprocess it. Codegen args come from
 // r5_build_codegen_args(), the same helper Compile() uses, so the emitted SPIR-V is byte-identical to what Compile() would
-// produce from the same unprepared source and defines; only the input is already flattened.
+// produce from the same unprepared source and defines; only the input is already flattened. The one difference is the 6_4
+// profile raise for SV_ShadingRate (r5_profile_for_prepared).
 HRESULT CShaderCompilerVK::CompilePrepared(
     LPCSTR shaderName,
     LPCSTR preparedSource, UINT preparedLen, LPCSTR entryPoint, LPCSTR targetProfile,
@@ -1254,53 +1254,14 @@ HRESULT CShaderCompilerVK::CompilePrepared(
     r5_build_codegen_args(entryPoint, r5_profile_for_prepared(preparedSource, preparedLen, targetProfile, raisedProfile),
         stage, UnknownImageFormatAccepted(), args, pool);
 
-    IDxcBlobEncoding* pSourceBlob = nullptr;
-    HRESULT hr = dxc->utils->CreateBlob(preparedSource, preparedLen, DXC_CP_UTF8, &pSourceBlob);
-    if (FAILED(hr)) return hr;
-
-    DxcBuffer srcBuf; srcBuf.Ptr = pSourceBlob->GetBufferPointer(); srcBuf.Size = pSourceBlob->GetBufferSize(); srcBuf.Encoding = DXC_CP_UTF8;
-
     // No include handler: preparedSource carries no #include left to resolve; Prepare() flattened every one.
     IDxcResult* pResult = nullptr;
-    hr = dxc->compiler->Compile(&srcBuf, args.data(), (UINT32)args.size(), nullptr, __uuidof(IDxcResult), (LPVOID*)&pResult);
-    pSourceBlob->Release();
+    HRESULT compileStatus = r5_dxc_run(*dxc, "DXC", shaderName, preparedSource, preparedLen, args, nullptr, &pResult,
+        pOutErrors);
+    if (!pResult) return compileStatus;
 
-    // No result object = no status and no bytecode. Reporting S_OK would hand the caller a null buffer with a success code.
-    if (!pResult)
-    {
-        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC returned no result for %s (0x%08X)", shaderName, hr);
-        return R5_E_DXC_NO_RESULT;
-    }
-
-    // GetStatus's own HRESULT and the Compile() call's HRESULT are both asked: a Compile() call that failed but still produced a
-    // result object, or a GetStatus() call that fails to report one, must not read as success from an optimistic default.
-    HRESULT compileStatus = E_FAIL;
-    const HRESULT statusHr = pResult->GetStatus(&compileStatus);
-    if (FAILED(statusHr) || (FAILED(hr) && SUCCEEDED(compileStatus)))
-        compileStatus = FAILED(hr) ? hr : E_FAIL;
-
-    IDxcBlobUtf8* pErrors = nullptr;
-    pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
-    if (pErrors && pErrors->GetStringLength() > 0 && pOutErrors)
-        pOutErrors->assign(pErrors->GetStringPointer(), pErrors->GetStringLength());
-    if (pErrors) pErrors->Release();
     if (SUCCEEDED(compileStatus) && ppOutData && pOutSize)
-    {
-        IDxcBlob* pSpirv = nullptr;
-        const HRESULT outHr = pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
-        if (SUCCEEDED(outHr) && pSpirv && pSpirv->GetBufferSize() > 0)
-        {
-            r5_publish_spirv(pSpirv, ppOutData, pOutSize);
-            r5_disasm_dump(shaderName, targetProfile, ".spv", preparedSource, preparedLen,
-                *ppOutData, *pOutSize);
-        }
-        else
-        {
-            RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC reported success but produced no object for %s", shaderName);
-            compileStatus = FAILED(outHr) ? outHr : E_FAIL;
-        }
-        if (pSpirv) pSpirv->Release();
-    }
+        r5_dxc_take_spirv(pResult, shaderName, targetProfile, preparedSource, preparedLen, ppOutData, pOutSize, compileStatus);
     pResult->Release();
 
     return compileStatus;

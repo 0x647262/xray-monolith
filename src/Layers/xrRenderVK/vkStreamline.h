@@ -8,7 +8,7 @@
 //
 //	Streamline is used in its manual-hooking mode: R5 keeps the native Vulkan loader, adds the
 //	extensions and features Streamline asks for to its own instance and device, and routes the swapchain
-//	and present calls through WsiVK.
+//	and present calls through WsiVK (vkWsi.h).
 //
 //	Order during device creation and teardown (render thread):
 //	  vk_sl_startup()               before the VkInstance is created
@@ -18,32 +18,9 @@
 //	  vk_sl_device_created()        after vkCreateDevice and vkGetDeviceQueue
 //	  vk_sl_shutdown()              before the VkDevice is destroyed
 
-#include <string>
-
 #include "vkHW.h"
 
 struct VK_UpscaleFrame;
-
-//	Directory of the exe with a trailing separator, for loading the vendor DLLs that sit beside it (Streamline,
-//	FidelityFX). Empty when the path cannot be resolved or has no directory part. Handles paths longer than
-//	MAX_PATH. Shared by both adapters so there is one copy of the lookup.
-std::wstring vk_exe_directory();
-
-//	The surface, swapchain, present and wait-idle calls the renderer makes. The surface calls are always the
-//	native Vulkan functions. The others are native until Streamline is active, then its proxies, which must see
-//	every swapchain and present call. Call these, never the vk* names directly.
-struct VK_WsiCalls
-{
-	PFN_vkCreateWin32SurfaceKHR CreateWin32SurfaceKHR;
-	PFN_vkDestroySurfaceKHR DestroySurfaceKHR;
-	PFN_vkCreateSwapchainKHR CreateSwapchainKHR;
-	PFN_vkDestroySwapchainKHR DestroySwapchainKHR;
-	PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR;
-	PFN_vkAcquireNextImageKHR AcquireNextImageKHR;
-	PFN_vkQueuePresentKHR QueuePresentKHR;
-	PFN_vkDeviceWaitIdle DeviceWaitIdle;
-};
-extern VK_WsiCalls WsiVK;
 
 //	True when Streamline was started for this run. False costs one DLL probe and one GPU enumeration.
 bool vk_sl_startup();

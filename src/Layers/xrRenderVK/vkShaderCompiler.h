@@ -109,7 +109,8 @@ struct R5_DxcInstance
 //                       DXC already resolved every #include and expanded every define into the text, and replaying a caller
 //                       define against already-expanded text breaks on any name the preprocessor already substituted. Uses
 //                       the same canonical codegen/stage flags as Compile(), so the SPIR-V is byte-identical to what
-//                       Compile() would produce from the same unprepared source.
+//                       Compile() would produce from the same unprepared source. One difference: only this path raises the
+//                       profile to 6_4 for a shader that uses SV_ShadingRate.
 //
 // Compile()/CompilePrepared() return raw SPIR-V bytecode (caller frees ppOutData with xr_free) and error text as an
 // xr_string. No D3D types in the API surface.

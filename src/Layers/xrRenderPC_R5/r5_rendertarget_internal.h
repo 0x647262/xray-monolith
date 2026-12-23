@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include "r5_pass_util.h" // r5_transfer_side
+#include "../xrRenderVK/vkLog.h"
+
 //	Lazy one-shot setup of a pass's mounted resources. `init` runs the first time the pass is
 //	reached; the outcome is latched in the pass's own `ready`/`failed` pair, so a failing setup is
 //	neither retried nor reported every frame. `on_fail` runs once, on the attempt that failed,
@@ -44,18 +47,37 @@ inline bool r5_stage_ensure_unlatched(BOOL& ready, const BOOL& failed, Init&& in
 	return ready != FALSE;
 }
 
-// One image's side of r5_transfer_blit: the layout, stage and access it is in when the blit starts
-// and the ones it is handed back in. When the layout transition discards the contents (a capture
-// destination), `stage_before`/`access_before` are still the producer of whatever the image holds,
-// which the transfer's read/write has to order after.
-struct r5_blit_side
+//	One image's side of r5_transfer_blit.
+using r5_blit_side = r5_transfer_side;
+
+//	Appends `tex` to `list` at the slot of the reflected constant `c`.
+inline void r5_bind_tex(STextureList& list, const R_constant& c, const ref_texture& tex)
 {
-	VkImage image;
-	u32 w, h;
-	VkImageLayout layout_before, layout_after;
-	VkPipelineStageFlags2 stage_before, stage_after;
-	VkAccessFlags2 access_before, access_after;
-};
+	list.push_back(std::make_pair(u32(c.samp.index), tex));
+}
+
+//	As above for an optional input: appends only when `table` declares `name`.
+inline void r5_bind_tex(STextureList& list, R_constant_table& table, LPCSTR name, const ref_texture& tex)
+{
+	if (const R_constant* c = table.get(name))
+		r5_bind_tex(list, *c, tex);
+}
+
+//	The same for a render target, which is dereferenced only when the name is declared.
+inline void r5_bind_rt(STextureList& list, R_constant_table& table, LPCSTR name, const ref_rt& rt)
+{
+	if (const R_constant* c = table.get(name))
+		r5_bind_tex(list, *c, rt->pTexture);
+}
+
+//	The constant a pass cannot run without: null, after logging `missing`, when `table` lacks `name`.
+inline const R_constant* r5_require_constant(R_constant_table& table, LPCSTR name, LPCSTR missing)
+{
+	const R_constant* c = table.get(name);
+	if (!c)
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "%s", missing);
+	return c;
+}
 
 //	Defined in r5_rendertarget.cpp.
 extern SVS* g_comp_vs;
@@ -165,7 +187,6 @@ BOOL r5_material_lut_ensure();
 void r5_prog_smp_material(R_constant_table& table, SimulatorStates& code);
 BOOL r5_sun_jitter_ensure();
 const Fmatrix& r5_sun_clouds_xform(bool advance);
-void r5_set_scene_shadow_constants(u32 smap_size, ref_rt* smap, BOOL minmax_generated);
 void r5_sun_accum_shutdown();
 void r5_vol_spot_shutdown();
 void r5_vol_lv_shutdown();

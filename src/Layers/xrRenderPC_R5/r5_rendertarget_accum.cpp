@@ -245,13 +245,12 @@ struct R5VolumeXformScope
 };
 
 //	The volume-transform half of a light's per-draw constants: the world*view*projection the
-//	mounted vertex shader consumes plus the texgens derived from it. A table built by reflection
-//	has no automatic binder, so each is uploaded by reflected name; call this AFTER the pass bind
-//	that makes this pass's table current, or the upload lands in a foreign table.
+//	mounted vertex shader consumes plus the texgens derived from it, uploaded by reflected name over
+//	any standard binder. Call this AFTER the pass bind that makes this pass's table current, or the
+//	upload lands in a foreign table.
 //
 //	`xform` is the volume's WORLD matrix; mFullTransform is view*projection (X-Ray applies B
 //	then A), so multiplying by `xform` applies the light transform first.
-//	`xform` applies the light transform first.
 static void r5_accum_set_volume_xform(const Fmatrix& xform)
 {
 	r5_accum_volume_xforms(xform);
@@ -266,7 +265,7 @@ static void r5_accum_set_volume_xform(const Fmatrix& xform)
 	RCache.set_c(N.m_texgen_J, texgen_j);
 }
 
-//	The mounted closure's remaining globals, uploaded by reflected name (no automatic binder):
+//	The mounted closure's remaining globals, uploaded by reflected name over any standard binder:
 //	  screen_res / pos_decompression_params - rebuild a VIEW-space position from the G-buffer;
 //	    a body reading them unset shades against a collapsed depth reconstruction.
 //	  ssfx_shadow_bias - the normal-offset term of the shadow tap, packed x, y, 0, 0.
@@ -616,18 +615,6 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float atlas, const R5SmapRec
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, g_lv_vcount[shape], 0, g_lv_fcount[shape]);
 }
 
-//	Exposure metering (CRenderTarget::luminance_init in r5_rendertarget.cpp) meters the IMAGE, as
-//	R4 does: rt_bloom_src is R4's rt_Generic_1 (phase_composite writes it as MRT 1, phase_bloom
-//	reads it as s_image), so every value the exposure weighs is a pixel that was displayed.
-//	Rebuilding the frame from the G-buffer instead is wrong twice: the reconstruction is not the
-//	image, so any composite change the meter does not reproduce is invisible to exposure; and
-//	rt_Position's w is a bit-packed word (sky flag, hemi byte, material index) read with asuint,
-//	so a tap that misses a texel centre (nearly all of them at 1/64 spacing) gets a bilinear BLEND
-//	of two packed words, scrambled noise that swings exposure with view direction.
-//	The three stages compile the MOUNTED r3\bloom_luminance_1/_2/_3.ps, each paired with the
-//	mounted vertex shader R4's blender names for it (stub_notransform_build / _filter,
-//	blender_luminance.cpp); the install's tap rings are the single source of truth.
-
 //////////////////////////////////////////////////////////////////////////
 //	Dynamic light accumulation - MOUNTED CORPUS. Point and spot surface lighting compiles the
 //	DEPLOYED R4 closure off $game_shaders$ as R4 selects it: vertex r3\accum_volume.vs (all four
@@ -645,7 +632,7 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float atlas, const R5SmapRec
 //	SV_VertexID triangle cannot supply that interpolant without moving the corpus' transform into
 //	engine code. R5 therefore draws R4's du_sphere / du_cone / du_sphere_part hulls under the
 //	light's xform_calc world matrix (r5_light_volume_geom_ensure). Three engine-owned inputs reach
-//	the corpus, uploaded by reflected NAME since a reflected table has no R4 binder: m_WVP
+//	the corpus, uploaded by reflected NAME: m_WVP
 //	(world*view*projection for this volume), m_texgen (u_compute_texgen_screen: the
 //	0.5/-0.5/+0.5 texel-adjust matrix times m_WVP) and m_texgen_J (u_compute_texgen_jitter, read
 //	only when USE_SJITTER compiles in).
@@ -1004,7 +991,7 @@ struct R5SmapSizeScope
 //	with a non-trivial intensity, and for the autodetect mode on screen area against a vendor threshold.
 static bool r5_use_minmax_sm_this_frame(u32 mode)
 {
-	//	R4 drives both consumers (scene_shadow()'s near-cascade cheap_reject early-out and
+	//	R4 drives both consumers (the near-cascade minmax sun accumulation and
 	//	phase_volumetric_sun's g_vol_sun_minmax variant) off one per-frame
 	//	use_minmax_sm_this_frame() decision, so this stays a single shared gate. `mode` resolves
 	//	the same MMSM_ON/AUTO/AUTODETECT option R4's decision reads.
@@ -1070,16 +1057,13 @@ BOOL CRenderTarget::minmax_init()
 		return FALSE;
 	}
 
-	R_constant* C = g_minmax_table.get("s_smap");
+	const R_constant* C = r5_require_constant(g_minmax_table, "s_smap", "VK minmax SM: 's_smap' missing from reflection");
 	if (!C)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK minmax SM: 's_smap' missing from reflection");
 		return FALSE;
-	}
 	g_minmax_tex = xr_new<STextureList>();
-	g_minmax_tex->push_back(std::make_pair(u32(C->samp.index), rt_smap[0]->pTexture));
+	r5_bind_tex(*g_minmax_tex, *C, rt_smap[0]->pTexture);
 	g_minmax_tex_far = xr_new<STextureList>();
-	g_minmax_tex_far->push_back(std::make_pair(u32(C->samp.index), rt_smap[R5_SMAP_CASCADES - 1]->pTexture));
+	r5_bind_tex(*g_minmax_tex_far, *C, rt_smap[R5_SMAP_CASCADES - 1]->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK minmax SM: ready (%ux%u)",
 	    SmapCascadeSize(0) / 4, SmapCascadeSize(0) / 4);
@@ -1404,7 +1388,7 @@ void CRenderTarget::vol_cones_bind()
 		return;
 	}
 	//	As R4: no depth, since a reduced viewport against full-size depth would test the wrong
-	//	pixels, and no light scissor, which is in full-resolution pixels.
+	//	pixels, and no light scissor.
 	r5_set_single_RT(rt_ssfx_volumetric->pRT, nullptr);
 	if (!m_ssfxvol_cones_written)
 	{
@@ -1415,105 +1399,6 @@ void CRenderTarget::vol_cones_bind()
 	RCache.set_RT_apply();
 	RCache.set_Scissor(nullptr, "r5_light_scissor(vol cones)");
 }
-
-//	The shadow and lighting constants derived from the CAMERA and the SUN rather than the weather,
-//	uploaded for whichever consumer declares them. Called from phase_composite, AFTER the caller's
-//	own set_Constants: RCache.set_c(LPCSTR,...) resolves the name against the CURRENTLY BOUND table
-//	(R_Backend.h) and silently writes nothing, or the wrong pass's block, when no table or the
-//	previous pass's table is bound. `smap_size` (the near cascade's edge, which the single-texel
-//	constants below describe) and the cascade targets are parameters because the call site is a
-//	CRenderTarget member that already holds them.
-void r5_set_scene_shadow_constants(u32 smap_size, ref_rt* smap, BOOL minmax_generated)
-{
-	//	Unconditional: fog rebuilds the view ray from this to get the radial distance.
-	RCache.set_c("c_proj", 1.f / Device.mProject._11, 1.f / Device.mProject._22, 0.f, 0.f);
-	//	Unconditional: the ambient rotates the G-buffer normal into world space to sample the sky cubes.
-	Fmatrix inv_view;
-	inv_view.invert(Device.mView);
-	RCache.set_c("m_inv_view", inv_view);
-	//	Always send a matrix for every cascade, even one that drew nothing: the shader walks all
-	//	three unconditionally, and a skipped matrix leaves the previous frame's value live, which can
-	//	land the pixel in [0,1] UV, select the cascade, and sample the cleared depth as fully-black
-	//	shadow instead of falling through. An all-zero matrix gives sp.w == 0, failing the sp.w > 0
-	//	gate. The mask still controls bias + s_smap.
-	Fmatrix zero;
-	ZeroMemory(&zero, sizeof(zero));
-	const u32 smask = RImplementation.m_smap_active_mask;
-	//	m_shadow/1/2 read m_sun_compare_xform, NOT m_sun_xform: the receiver-side depth remap and
-	//	tsm-bias (build_sun_xform) live only on the compare copy, where R4 keeps them (accum_direct's
-	//	m_shadow, never the raw combine render_scene_smap rasterizes rt_smap with).
-	RCache.set_c("m_shadow",
-	    (smap[0] && (smask & (1 << 0)))
-	        ? RImplementation.m_sun_compare_xform[0] : zero);
-	RCache.set_c("m_shadow1",
-	    (smap[1] && (smask & (1 << 1)))
-	        ? RImplementation.m_sun_compare_xform[1] : zero);
-	RCache.set_c("m_shadow2",
-	    (smap[2] && (smask & (1 << 2)))
-	        ? RImplementation.m_sun_compare_xform[2] : zero);
-	//	R4's far-cascade edge fade reads view_shadow_proj, built by transform_dir-ing the VIEW-space
-	//	forward (0,0,1) through the same m_shadow the pixel shader samples with; R4's m_shadow has
-	//	the UV bake (m_TexelAdjust's 0.5/-0.5 diagonal) folded in, so the stripped-translation
-	//	transform still carries that scale. R5's m_shadow2 has no such bake (scene_shadow's
-	//	suv = sc.xy * float2(0.5, -0.5) + 0.5 does it in the shader), so the 0.5/-0.5 is applied
-	//	here on the WORLD-space forward (R5's wp is world-space and m_shadow2 maps world ->
-	//	light-clip) to land in the linear space of scene_shadow's tc_f. m_sun_compare_xform is used
-	//	for consistency with m_shadow2; its depth remap scales the Z column alone and cannot change
-	//	the X/Y extracted.
-	float fade_x = 0.f, fade_y = 0.f;
-	if (smap[2] && (smask & (1 << 2)))
-	{
-		Fvector3 view_dir_shadow;
-		RImplementation.m_sun_compare_xform[2].transform_dir(view_dir_shadow, Device.vCameraDirection);
-		const float vx = view_dir_shadow.x * 0.5f;
-		const float vy = view_dir_shadow.y * -0.5f;
-		const float len = _sqrt(vx * vx + vy * vy);
-		if (len > EPS_S)
-		{
-			fade_x = vx / len;
-			fade_y = vy / len;
-		}
-	}
-	RCache.set_c("c_shadow_fade", fade_x, fade_y, 0.f, 0.f);
-	//	Set unconditionally, ahead of the smask early-return below: a skipped set_c leaves the
-	//	PREVIOUS pass's value live in the ring, not a neutral 0 (see L_sun_color's disabled path in
-	//	phase_composite). minmax_generated is FALSE when rt_smap_minmax does not exist or this
-	//	frame's mode resolved off, so scene_shadow()'s cheap_reject gate reads 0.0 and takes the
-	//	original 4-tap path.
-	RCache.set_c("c_minmax", minmax_generated ? 1.f : 0.f, 0.f, 0.f, 0.f);
-	if (!smask)
-	{
-		RCache.set_c("c_shadow", 0.f, 0.f, 0.f, 0.f);
-		return;
-	}
-	//	.z is the sun shadow jitter radius: R4's `scale` from r3/shadow.h's sun shadow test,
-	//	0.7/SMAP_size (not shadow_hw's unrelated 0.6 KERNEL). A constant because the embedded
-	//	composite never sees the game's SMAP_size define.
-	//	.w is shadow.h's SMAP_size/4.0 jitter-texture tiling factor, for the same reason.
-	const float smap_texel = smap_size ? (0.7f / float(smap_size)) : 0.f;
-	const float smap_jitter_tile = smap_size ? (float(smap_size) / 4.f) : 0.f;
-	RCache.set_c("c_shadow", 1.f, 0.0015f, smap_texel, smap_jitter_tile);
-	//	Per-cascade depth bias derived from R4's: cascade.bias = size * -2.5e-6 (R_sun.cpp
-	//	init_cacades), size = ps_ssfx_shadow_cascades (20/40/160 by default), handed to
-	//	accum_direct_cascade directly in the cascade's normalised ortho-depth units. `sf[c]`
-	//	(m_smap_far) is R4's `dist + size`, dist being the light's fixed 500 m pull-back
-	//	(GetSunPosition), so the `(500+size)/sf[c]` term cancels to ~1 and bias(c) converges on R4's
-	//	`size * 2.5e-6` bit-for-bit. It stays an expression so that moving -ssfx_shadow_cascades or
-	//	GetSunPosition's pull-back moves both renderers together. Too large a bias detaches contact
-	//	shadows from their casters (peter-panning, worst in the near cascade).
-	const float* sf = RImplementation.m_smap_far;
-	const float* sr = RImplementation.m_smap_radius;
-	auto bias = [&](u32 c) -> float
-	{
-		const float size = 2.f * sr[c];               // R4's `size`, R5 stores the radius
-		return size * 2.5e-6f * (500.f + size) / _max(sf[c], 1.f);
-	};
-	//	.w is shadow.h's k = 0.5/SMAP_size half-texel offset the jitter taps add to the base coordinate.
-	const float smap_half_texel = smap_size ? (0.5f / float(smap_size)) : 0.f;
-	RCache.set_c("c_shadow_bias", bias(0), bias(1), bias(2), smap_half_texel);
-}
-
-//////////////////////////////////////////////////////////////////////////
 
 //////////////////////////////////////////////////////////////////////////
 //	Stands up the mounted R4 accumulation pipelines, including reflected/GI.
@@ -1661,7 +1546,7 @@ BOOL CRenderTarget::accum_init()
 			return;
 		out_slot = u32(C->samp.index);
 		for (STextureList* list : pass.tex)
-			list->push_back(std::make_pair(out_slot, tex));
+			r5_bind_tex(*list, *C, tex);
 	};
 
 	//	rt_ssfx_sss_tmp exists only when o.ssfx_sss; the placeholder's content is irrelevant
@@ -1971,15 +1856,13 @@ static BOOL r5_sun_bind(R5SunPass& pass, u32 first, u32 count, ref_rt* smap,
 			    "VK sun accum: '%s' declared by %s but its source is unavailable", name, pass.dbg);
 			return FALSE;
 		}
-		list->push_back(std::make_pair(u32(C->samp.index), tex));
+		r5_bind_tex(*list, *C, tex);
 		return TRUE;
 	};
 	auto opt = [&pass](STextureList* list, LPCSTR name, const ref_texture& tex)
 	{
-		R_constant* C = pass.table.get(name);
-		if (!C || !tex)
-			return;
-		list->push_back(std::make_pair(u32(C->samp.index), tex));
+		if (tex)
+			r5_bind_tex(*list, pass.table, name, tex);
 	};
 	for (u32 c = first; c < first + count; ++c)
 	{
@@ -2099,7 +1982,7 @@ BOOL CRenderTarget::sun_accum_init()
 				    "VK sun accum: mask declares '%s' but its source is unavailable", name);
 				return FALSE;
 			}
-			g_sun_mask.tex[0]->push_back(std::make_pair(u32(C->samp.index), tex));
+			r5_bind_tex(*g_sun_mask.tex[0], *C, tex);
 			return TRUE;
 		};
 		if (!mask_bind("s_position", rt_Position->pTexture) ||
@@ -2677,7 +2560,7 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 				}
 				if (!g_vol_spot_combine_tex[parity])
 					g_vol_spot_combine_tex[parity] = xr_new<STextureList>();
-				g_vol_spot_combine_tex[parity]->push_back(std::make_pair(u32(C->samp.index), rt->pTexture));
+				r5_bind_tex(*g_vol_spot_combine_tex[parity], *C, rt->pTexture);
 				return TRUE;
 			};
 			//	s_vollight is combine_volumetric.ps's name for $user$generic2, which IS the accumulator
@@ -2695,16 +2578,9 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 			//	`s_position.Sample(...).z`. Absent, the transparent-black stand-in reads z = 0, so
 			//	`_depth < 0.001` is true for EVERY pixel and the discard multiplier is always 1.0: sky
 			//	pixels never drop out of the volumetric-fog additive term (the SURFACE colour is unaffected).
-			auto bind_if = [&parity](LPCSTR name, ref_rt& rt)
-			{
-				R_constant* C = g_vol_spot_combine_table.get(name);
-				if (!C || !rt)
-					return;
-				if (!g_vol_spot_combine_tex[parity])
-					g_vol_spot_combine_tex[parity] = xr_new<STextureList>();
-				g_vol_spot_combine_tex[parity]->push_back(std::make_pair(u32(C->samp.index), rt->pTexture));
-			};
-			bind_if("s_position", position);
+			//	The required s_vollight bind above created this parity's list.
+			if (position)
+				r5_bind_rt(*g_vol_spot_combine_tex[parity], g_vol_spot_combine_table, "s_position", position);
 			//	noise_tex: the SSFX body dithers the volumetric term with it, and SSFX's
 			//	combine_volumetric.s binds it to fx\blue_noise. The stock body does not declare it. Without
 			//	the asset the slot gets an explicit black stand-in, so the dither term is 0.
@@ -2718,7 +2594,7 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 				if (!g_vol_spot_combine_tex[parity])
 					g_vol_spot_combine_tex[parity] = xr_new<STextureList>();
 				const ref_texture& bound = real_asset ? g_vol_spot_combine_noise : r5_black_texture();
-				g_vol_spot_combine_tex[parity]->push_back(std::make_pair(u32(C->samp.index), bound));
+				r5_bind_tex(*g_vol_spot_combine_tex[parity], *C, bound);
 				if (RenderDebug::Enabled() && 0 == parity)
 				{
 					static bool s_noise_tex_logged = false;
@@ -2834,7 +2710,7 @@ BOOL CRenderTarget::vol_spot_init()
 		if (!C)
 			return;
 		for (STextureList* list : g_vol_spot_tex)
-			list->push_back(std::make_pair(u32(C->samp.index), tex));
+			r5_bind_tex(*list, *C, tex);
 	};
 	bind_opt("s_position", rt_Position->pTexture);
 	//	The pass's fixed cookie, resolved through the texture registry so an override is honoured.
@@ -2844,15 +2720,13 @@ BOOL CRenderTarget::vol_spot_init()
 	//	Required: the shadow image the per-draw m_shadow matrix is built against. Its slot is kept
 	//	because the draw site repoints it (spot map, or the map of the sub-volume being drawn).
 	{
-		R_constant* C = g_vol_spot_table.get("s_smap");
+		const R_constant* C =
+		    r5_require_constant(g_vol_spot_table, "s_smap", "VK vol spot: 's_smap' missing from reflection");
 		if (!C)
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK vol spot: 's_smap' missing from reflection");
 			return FALSE;
-		}
 		g_vol_spot_smap_slot = u32(C->samp.index);
-		g_vol_spot_tex[0]->push_back(std::make_pair(g_vol_spot_smap_slot, rt_spot_smap->pTexture));
-		g_vol_spot_tex[1]->push_back(std::make_pair(g_vol_spot_smap_slot, rt_spot_smap->pTexture));
+		r5_bind_tex(*g_vol_spot_tex[0], *C, rt_spot_smap->pTexture);
+		r5_bind_tex(*g_vol_spot_tex[1], *C, rt_spot_smap->pTexture);
 	}
 
 	//	The cone needs the combine too, so it is stood up in the same call.
@@ -2934,19 +2808,16 @@ BOOL CRenderTarget::vol_lv_init()
 
 		g_vol_lv_tex[0] = xr_new<STextureList>();
 		g_vol_lv_tex[1] = xr_new<STextureList>();
-		if (R_constant* C = g_vol_lv_table.get("s_position"))
+		if (const R_constant* C = g_vol_lv_table.get("s_position"))
 			for (STextureList* list : g_vol_lv_tex)
-				list->push_back(std::make_pair(u32(C->samp.index), rt_Position->pTexture));
-		R_constant* C = g_vol_lv_table.get("s_smap");
+				r5_bind_tex(*list, *C, rt_Position->pTexture);
+		const R_constant* C =
+		    r5_require_constant(g_vol_lv_table, "s_smap", "VK vol lv: 's_smap' missing from reflection");
 		if (!C)
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK vol lv: 's_smap' missing from reflection");
 			return FALSE;
-		}
 		g_vol_lv_smap_slot = u32(C->samp.index);
-		g_vol_lv_tex[0]->push_back(std::make_pair(g_vol_lv_smap_slot, rt_spot_smap->pTexture));
-		g_vol_lv_tex[1]->push_back(std::make_pair(g_vol_lv_smap_slot, rt_spot_smap->pTexture));
+		r5_bind_tex(*g_vol_lv_tex[0], *C, rt_spot_smap->pTexture);
+		r5_bind_tex(*g_vol_lv_tex[1], *C, rt_spot_smap->pTexture);
 		return TRUE;
 	};
 	if (!build())
@@ -2970,7 +2841,7 @@ static vkState* g_ssao_state = nullptr;
 //	One list per exposure-pool parity: the mounted vertex stage reads s_tonemap itself, so the
 //	resource set differs between the two pool entries, and set_Textures rebinds on list POINTER
 //	identity (mutating one list in place would leave the second parity sampling the first's
-//	exposure). The HDAO arm declares no s_tonemap and fills [0] only.
+//	exposure).
 static STextureList* g_ssao_tex[2] = {nullptr, nullptr};
 //	The mounted vertex shader, with its own pool slot: the vertex reflection MUST land in this
 //	pass's table, so no module is shared with another pass even when both compile the same file.
@@ -3006,7 +2877,8 @@ static STextureList* g_halfdepth_tex[2] = {nullptr, nullptr};
 //	 - jitterMipped: mip 0 identical to jitter 0, every further mip a POINT decimation of it (the
 //	   consumer wants raw sample pairs at a coarser stride; averaging would destroy the separation
 //	   the rejection sampler paid for).
-//	Idempotent; a failure leaves the set unusable rather than partially registered.
+//	Idempotent once it has succeeded; a failure leaves the textures published so far registered,
+//	and the next call builds the set again.
 BOOL r5_ssao_jitter_ensure()
 {
 	if (g_ssao_jitter_ready)
@@ -3165,8 +3037,7 @@ static BOOL r5_ssao_corpus_stage(LPCSTR name, LPCSTR ext, LPCSTR target, u32 sta
                                  VK_StageReflection& out_stage, u32 quality_cap)
 {
 	xr_vector<std::pair<shared_str, shared_str>> defines;
-	string_path variant;
-	r5_build_shader_defines(defines, variant);
+	r5_build_shader_defines(defines);
 
 	//	A failed r5_corpus_shader_load leaves out_module null (it destroys a module that reflected
 	//	badly), so the retry needs no cleanup.
@@ -3218,8 +3089,7 @@ BOOL CRenderTarget::ssao_init()
 		//	The PLAIN define set, not the quality-capping helper: this kernel exists only at the
 		//	above-3 level, and lowering the quality define would compile the write-1.0 arm instead.
 		xr_vector<std::pair<shared_str, shared_str>> defines;
-		string_path variant;
-		r5_build_shader_defines(defines, variant);
+		r5_build_shader_defines(defines);
 
 		VK_StageReflection cs_stage;
 		if (!r5_corpus_shader_load("ssao_hdao", ".cs", "cs_5_0", RC_dest_compute, defines,
@@ -3255,8 +3125,8 @@ BOOL CRenderTarget::ssao_init()
 		VERIFY(Cpos->samp.index != Cout->samp.index);
 
 		g_ssao_cs_tex = xr_new<STextureList>();
-		g_ssao_cs_tex->push_back(std::make_pair(u32(Cpos->samp.index), rt_Position->pTexture));
-		g_ssao_cs_tex->push_back(std::make_pair(u32(Cout->samp.index), rt_ssao->pTexture));
+		r5_bind_tex(*g_ssao_cs_tex, *Cpos, rt_Position->pTexture);
+		r5_bind_tex(*g_ssao_cs_tex, *Cout, rt_ssao->pTexture);
 
 		//	A mounted kernel gathers through the corpus point sampler, so the dispatch needs a state
 		//	carrying it.
@@ -3366,7 +3236,7 @@ BOOL CRenderTarget::ssao_init()
 		if (!C || !tex)
 			return FALSE;
 		for (STextureList* list : g_ssao_tex)
-			list->push_back(std::make_pair(u32(C->samp.index), tex));
+			r5_bind_tex(*list, *C, tex);
 		return TRUE;
 	};
 	if (!rt_Position || !bind_both("s_position", rt_Position->pTexture))
@@ -3399,10 +3269,8 @@ BOOL CRenderTarget::ssao_init()
 	//	metering leaves the pool's primed value instead of failing the pass.
 	for (u32 parity = 0; parity < 2; ++parity)
 	{
-		const R_constant* C = g_ssao_table.get("s_tonemap");
-		if (C && rt_LUM_pool[parity])
-			g_ssao_tex[parity]->push_back(
-			    std::make_pair(u32(C->samp.index), rt_LUM_pool[parity]->pTexture));
+		if (rt_LUM_pool[parity])
+			r5_bind_rt(*g_ssao_tex[parity], g_ssao_table, "s_tonemap", rt_LUM_pool[parity]);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -3522,9 +3390,9 @@ static u32 r5_accum_mask_volume(u32& marker_seq, Irect* light_rect,
 //	sphere cannot be bounded (the eye is inside it, or it crosses the near plane, where one tangent
 //	falls behind the eye and the perspective divide stops bounding) and the caller must draw the
 //	light fullscreen.
-//	This replaces R4's stencil light volumes (the Carmack's-reverse mask pair accum_point wraps
-//	around a sphere mesh) for the scissor: the accumulation shader already rejects out-of-range
-//	fragments per pixel, so the rect only stops rasterising fragments it would reject. It must never
+//	The scissor complements the stencil volume mask (r5_accum_mask_volume): the accumulation
+//	shader already rejects out-of-range fragments per pixel, so the rect only stops rasterising
+//	fragments it would reject. It must never
 //	be SMALLER than the lit region (too large costs time, too small clips light off the pool).
 static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Irect& out)
 {
@@ -3917,9 +3785,9 @@ struct R5AccumFrame
 	float dbg_nearest_dist = 1e9f, dbg_nearest_range = 0.f, dbg_nearest_cone = 0.f;
 	BOOL dbg_widest_spot = FALSE, dbg_nearest_spot = FALSE;
 	//	Per-light spot shadow census: how many shadowing spots got a fresh depth pass this frame.
-	//	Every spot that survives the n_behind/n_offscreen culls renders, so n_smap_rendered is the
-	//	spot-only share of n_shadowing; the only way a shadowing spot skips a render is
-	//	!m_spot_smap_ok, a whole-subsystem init failure reported at startup.
+	//	A shadowing spot that survives the n_behind/n_offscreen culls skips it only when the
+	//	occlusion gate drops it, or when !m_spot_smap_ok because the accumulation shader does not
+	//	declare the map (reported at init; a map without an image ends the game instead).
 	u32 n_smap_rendered = 0, n_smap_considered = 0, n_smap_draws = 0;
 	//	Spot atlas packing: shadowing spots that took a tile, the packs they needed, and the summed
 	//	tile area (fill = tile texels / (packs * atlas^2)).
@@ -3948,9 +3816,7 @@ struct R5AccumFrame
 	//	Spot lights that drew a volumetric cone this frame (needs 'shadowed', the prerequisite of
 	//	the shadow census above, and CLight_R5::get_volumetric).
 	u32 n_vol_spot = 0;
-	//	Subset of n_vol_spot incremented only inside the shadowed-cone draw branch (is_spot &&
-	//	shadowed), never in the gate-passed fallthrough n_vol_spot also counts, so it can be
-	//	subtracted from n_vol_spot for a degraded count.
+	//	Counted at the same two sites as n_vol_spot, so the two are always equal.
 	u32 n_vol_spot_shadowed_draws = 0;
 	//	Breakdown of the volumetric-cone gate (L->is_shadowing() && m_vol_spot_ready &&
 	//	L->get_volumetric() && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS)): n_vol_spot alone
@@ -4008,9 +3874,8 @@ struct R5AccumLight
 	Irect rect{};
 	BOOL have_rect = FALSE;
 	BOOL is_spot = FALSE;
-	//	Hoisted out of the is_spot block so they outlive it: the volumetric draw after the common
-	//	Render() call at the bottom of the loop needs shadowed/light_vp/cos_half/cone_inv for
-	//	exactly the light the surface pass just used, not re-derived.
+	//	Set by the surface pass and read again by the volumetric cone that follows it for the same
+	//	light.
 	BOOL shadowed = FALSE;
 	//	Which of the sites that write `shadowed` produced this frame's value, for the flip record.
 	//	A string literal set where the decision is made, never re-derived at the record: when every
@@ -4122,9 +3987,10 @@ static bool r5_accum_admit_light(R5AccumFrame& af, CLight_R5* L)
 	//	get_LOD() returns 1.f for a non-shadow-casting light (r5.h, as R4's light::get_LOD) and
 	//	ps_r2_shadow_lod_min is in [0,1] (default 0.02), so this test can only reject a light with its
 	//	own shadow flag set, as R4. It reads get_shadow(), not is_shadowing(): is_shadowing() also
-	//	folds g_r5_noshadows, but R4's -noshadows/-r4_dev suppression clears flags.bShadow at LOAD
-	//	time, making get_LOD() return 1 for every light, so this gate is a no-op under -noshadows
-	//	too. Folding g_r5_noshadows into the term keeps that no-op instead of dropping lights R4 would not.
+	//	folds g_r5_noshadows, but R4's -noshadows/-r4_dev suppression clears flags.bShadow on every
+	//	light it adds (CLight_DB::add_light), making get_LOD() return 1, so this gate is a no-op
+	//	under -noshadows too. Folding g_r5_noshadows into the term keeps that no-op instead of
+	//	dropping lights R4 would not.
 	if (L->get_shadow() && !g_r5_noshadows && L->get_LOD() <= ps_r2_shadow_lod_min)
 	{
 		++af.n_lod_dropped;
@@ -4507,15 +4373,6 @@ void CRenderTarget::accum_spot_cookie_census(CLight_R5* L, const ref_texture& lm
 //	false drops the light for this frame.
 bool CRenderTarget::accum_spot_light(R5AccumFrame& af, R5AccumLight& al, CLight_R5* L)
 {
-	Fvector dirVS;
-	float cos_half = 1.f, cone_inv = 0.f;
-	Device.mView.transform_dir(dirVS, L->get_direction());
-	dirVS.normalize_safe();
-	const float half_cone = L->get_cone() * 0.5f;
-	cos_half = cosf(half_cone);
-	//	Fixed smoothstep band outside the cone; approximates R4's spot texture.
-	const float cos_falloff = cosf(half_cone * 1.05f);
-	cone_inv = 1.f / (cos_half - cos_falloff + 1e-6f);
 	if (al.atlas_candidate && !r5_spot_shadow_admit(af, al, L))
 		return false;
 
@@ -5133,10 +4990,8 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	//	is_shadowing() is that term: a stable per-light configuration flag, NOT this frame's shadow
 	//	outcome. Gating on the frame's outcome would couple the cone to whether the light won a
 	//	shadow map, so a light that loses one mid-frame loses its entire shaft and regains it when
-	//	the camera turns away (a hard on/off with view angle that reads as a cull). A light
-	//	configured shadowing that captured nothing this frame must still draw its cone, unshadowed:
-	//	the shadow term inside the pass returns fully lit when no map was bound, as R4 does for its
-	//	own zero-caster volumetric exception.
+	//	the camera turns away (a hard on/off with view angle that reads as a cull). What actually
+	//	draws is decided by the per-type branches below.
 	if (!(L->is_shadowing() && m_vol_spot_ready && L->get_volumetric() &&
 	      ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS)))
 		return;
@@ -5508,16 +5363,11 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol point: %u considered | %u get_volumetric | %u cones drawn (%u shadowed)",
 		    af.n_vol_point_considered, af.n_vol_point_capable, af.n_vol_point, af.n_vol_point_shadowed);
 
-		//	Paired local point/spot volumetric evidence lane (R4 logs the matching record in
-		//	xrRenderPC_R4/r4_rendertarget_accum_spot.cpp's accum_volumetric/accum_volumetric_lv). Field
-		//	order: spot then point, each considered/admitted/drawn/shadowed/degraded. considered =
-		//	reached the volumetric gate; admitted = get_volumetric() TRUE (the light's own opt-in);
-		//	drawn = shadowed: the only two r5_vol_draw_slices call sites (point's per-face loop, spot's
-		//	branch) both live inside their type's `shadowed`-gated branch and there is no unshadowed
-		//	fallback draw, so n_vol_spot/n_vol_point (which also count a gate-passed-but-neither-branch
-		//	no-op) are not reused here. Both degraded fields stay n/a: neither type has an unshadowed
-		//	fallback draw to count (R4's accum_volumetric_lv comment carries the matching n/a), and a
-		//	point face's map never self-truncates.
+		//	Local point/spot volumetric record. Field order: spot then point, each
+		//	considered/admitted/drawn/shadowed/degraded. considered = reached the volumetric gate;
+		//	admitted = get_volumetric() TRUE (the light's own opt-in). Only real draws are counted and
+		//	drawn and shadowed print the same counter. Both degraded fields stay n/a: there is no
+		//	unshadowed fallback draw to count, and a point face's map never self-truncates.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol local: spot considered=%u admitted=%u drawn=%u shadowed=%u degraded=n/a | "
 		    "point considered=%u admitted=%u drawn=%u shadowed=%u degraded=n/a",
 		    af.n_vol_considered, af.n_vol_capable, af.n_vol_spot_shadowed_draws, af.n_vol_spot_shadowed_draws,
@@ -5558,11 +5408,11 @@ bool CRenderTarget::accum_begin()
 	//	are exactly what the mask compares against).
 	//	Unlike rt_Accumulator, rt_vol_spot is NOT cleared here: its writers clear it on first use
 	//	(ensure_vol_spot_ready_for_write) and phase_volumetric_spot skips the combine on a frame none
-	//	ran. The buffer visualiser's raw view
-	//	(mode 11) is the one ungated reader, and the generic2 alias is overwritten by the 3DSS reticle
-	//	later in a frame, so that mode keeps the clear-every-frame contract. It is opened ahead of the
-	//	accumulate scope so the phase does not open rt_Accumulator, bounce to this target and reopen
-	//	rt_Accumulator with the depth set.
+	//	ran. The buffer visualiser's raw view (mode 11) is the one ungated reader: it shows rt_vol_spot,
+	//	or rt_ssfx_volumetric when the cones are reduced. The generic2 alias is overwritten by the 3DSS
+	//	reticle later in a frame, so that mode keeps the clear-every-frame contract. It is opened ahead
+	//	of the accumulate scope so the phase does not open rt_Accumulator, bounce to this target and
+	//	reopen rt_Accumulator with the depth set.
 	if (rt_vol_spot && 11 == r__vkdebug_gbuffer)
 		ensure_vol_spot_ready_for_write(nullptr);
 
@@ -5670,7 +5520,7 @@ static void r5_spot_atlas_pack(R5AccumFrame& af)
 	});
 	const u32 atlas = RImplementation.o.smapsize;
 	const u32 cap = r__vk_spot_atlas_pack ? ~0u : 1u;
-	SMAP_Allocator pool;
+	static SMAP_Allocator pool;
 	for (u32 pack = 0; !pending.empty(); ++pack)
 	{
 		pool.initialize(atlas);
@@ -5950,7 +5800,7 @@ BOOL CRenderTarget::halfdepth_init()
 		if (!C || !tex)
 			return FALSE;
 		for (STextureList* list : g_halfdepth_tex)
-			list->push_back(std::make_pair(u32(C->samp.index), tex));
+			r5_bind_tex(*list, *C, tex);
 		return TRUE;
 	};
 	if (!rt_Position || !bind_both("s_position", rt_Position->pTexture))
@@ -5963,11 +5813,8 @@ BOOL CRenderTarget::halfdepth_init()
 	//	metering leaves the pool's primed value rather than failing the pass.
 	for (u32 parity = 0; parity < 2; ++parity)
 	{
-		const R_constant* C = g_halfdepth_table.get("s_tonemap");
-		if (!C || !rt_LUM_pool[parity])
-			continue;
-		g_halfdepth_tex[parity]->push_back(
-		    std::make_pair(u32(C->samp.index), rt_LUM_pool[parity]->pTexture));
+		if (rt_LUM_pool[parity])
+			r5_bind_rt(*g_halfdepth_tex[parity], g_halfdepth_table, "s_tonemap", rt_LUM_pool[parity]);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -6006,8 +5853,8 @@ void CRenderTarget::phase_downsamp()
 	RCache.set_Constants(&g_halfdepth_table);
 	RCache.set_Textures(g_halfdepth_tex[m_lum_cur ^ 1]);
 
-	//	A table built by direct reflection carries no binders, so this pass uploads every global the
-	//	mounted closure reads. screen_res stays FULL screen even when the target is half of it: the
+	//	Uploaded by name over any standard binder the table carries (r5_attach_standard_binders).
+	//	screen_res stays FULL screen even when the target is half of it: the
 	//	body's tap offsets are G-buffer texel steps, not steps in this target.
 	RCache.set_c("m_v2w", Device.mInvView);
 	RCache.set_c("m_inv_V", Device.mInvView);
@@ -6165,9 +6012,8 @@ void CRenderTarget::phase_ssao()
 	//	body reached through the VFS may, and an upload by name is free when the name is absent.
 	RCache.set_c("m_v2w", Device.mInvView);
 	RCache.set_c("resolution", ao_w, ao_h, 1.f / ao_w, 1.f / ao_h);
-	//	The engine-bound globals any mounted G-buffer consumer needs. R4 supplies them through its
-	//	blender's standard binders; a table built by direct reflection has none, so this pass uploads
-	//	them. All three describe the SCREEN, not this pass's smaller raster extent: the mounted body
+	//	The engine-bound globals any mounted G-buffer consumer needs, uploaded by name over any standard
+	//	binder the table carries. All three describe the SCREEN, not this pass's smaller raster extent: the mounted body
 	//	scales its own screen-space position into G-buffer space and needs the G-buffer's units.
 	RCache.set_c("m_inv_V", Device.mInvView);
 	RCache.set_c("screen_res", sw, sh, 1.f / sw, 1.f / sh);
@@ -6321,7 +6167,7 @@ BOOL CRenderTarget::sunshafts_init()
 		}
 		if (!list)
 			list = xr_new<STextureList>();
-		list->push_back(std::make_pair(u32(C->samp.index), rt->pTexture));
+		r5_bind_tex(*list, *C, rt->pTexture);
 		return TRUE;
 	};
 	if (!bind_rt(g_ss_mask_table, g_ss_mask_tex, "s_position", rt_Position))
@@ -6510,9 +6356,9 @@ static R5VolSunPass g_vol_sun_minmax;
 //	rather than a transformed-position usage: that is the input the corpus vertex body takes, and the
 //	layout builder matches declarations to shader inputs by semantic name.
 static ref_geom g_vol_sun_geom;
-//	The mounted ssfx_volumetric_combine stage. Owned by the SSFX volumetric blur section below
-//	(ssfxvolcombine_init / r5_ssfxvolblur_shutdown); declared here because phase_volumetric_spot,
-//	earlier in this file, consumes it.
+//	The mounted ssfx_volumetric_combine stage. Owned by the SSFX volumetric blur section of
+//	r5_rendertarget_ssfx.cpp (ssfxvolcombine_init / r5_ssfxvolblur_shutdown); defined here because
+//	phase_volumetric_spot, later in this file, consumes it.
 VkShaderModule g_ssfxvolcombine_ps = VK_NULL_HANDLE;
 SVS* g_ssfxvolcombine_vs = nullptr;
 vkState* g_ssfxvolcombine_state = nullptr;
@@ -6624,10 +6470,8 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	pass.tex = xr_new<STextureList>();
 	auto bind_opt = [&pass](LPCSTR name, const ref_texture& tex)
 	{
-		R_constant* C = pass.table.get(name);
-		if (!C || !tex)
-			return;
-		pass.tex->push_back(std::make_pair(u32(C->samp.index), tex));
+		if (tex)
+			r5_bind_tex(*pass.tex, pass.table, name, tex);
 	};
 	//	The shadow image is the one input this pass cannot do without.
 	R_constant* C_smap = pass.table.get("s_smap");
@@ -6637,7 +6481,7 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 		    "VK volumetric shafts: 's_smap' unavailable for %s", dbg);
 		return fail();
 	}
-	pass.tex->push_back(std::make_pair(u32(C_smap->samp.index), smap_far->pTexture));
+	r5_bind_tex(*pass.tex, *C_smap, smap_far->pTexture);
 	//	The rest are declared by some bodies and not others.
 	if (position)
 		bind_opt("s_position", position->pTexture);
@@ -6787,10 +6631,9 @@ void CRenderTarget::phase_volumetric_sun()
 
 	//	VIEW space to the FAR CASCADE's shadow UV + compare depth: the SAME matrix the far hull samples
 	//	rt_smap[2] with. R4 passes accum_direct's mShadow straight into accum_direct_volumetric
-	//	(r4_rendertarget_accum_direct.cpp), one matrix for both consumers of one map. The PARTIAL
-	//	compare transform (m_sun_compare_xform[2] * inv_view) that r5_sun_shadow_xform says is not
-	//	interchangeable lacks the clip->UV half-scale/half-offset, so using it would sample the cascade
-	//	at 2x stretched, vertically mirrored UVs (the 0.5 offset and the v column at 2x with its sign
+	//	(r4_rendertarget_accum_direct.cpp), one matrix for both consumers of one map. A transform
+	//	without r5_sun_shadow_xform's clip->UV half-scale/half-offset would sample the cascade at 2x
+	//	stretched, vertically mirrored UVs (the 0.5 offset and the v column at 2x with its sign
 	//	flipped): occluders would land on the wrong view-ray depths and the shafts would detach from
 	//	the sun.
 	Fmatrix inv_view, m_shadow;
@@ -6807,9 +6650,8 @@ void CRenderTarget::phase_volumetric_sun()
 	Device.mView.transform_dir(sun_v, RImplementation.GetSunDirection());
 	sun_v.normalize_safe();
 	RCache.set_c("Ldynamic_dir", sun_v.x, sun_v.y, sun_v.z, 0.f);
-	//	Held in a local because the paired R4 log line reports the value that is UPLOADED. R4 prints
-	//	Lights.sun_adapted's colour, which already has this lumscale chain applied (Light_DB.cpp);
-	//	printing the raw descriptor colour would make a correct upload read 2.2x dark against R4.
+	//	The adapted sun colour, the lumscale chain Light_DB.cpp applies to Lights.sun_adapted. Held in
+	//	a local because the log record below reports the value that is UPLOADED.
 	const Fvector sun_c_adapted = {
 	    env.sun_color.x * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.x,
 	    env.sun_color.y * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.y,
@@ -6836,16 +6678,11 @@ void CRenderTarget::phase_volumetric_sun()
 	//	Screen size, position decompression and the jitter offset the G-buffer reconstruction needs.
 	r5_accum_set_corpus_constants();
 
-	//	Paired volumetric-sun evidence lane (R4 logs the matching record in
-	//	xrRenderPC_R4/r4_rendertarget_accum_direct.cpp's accum_direct_volumetric). Shared prefix/field
-	//	order: fog + SSFX scattering gate, then sun active/variant/slices/target/src/intensity/dir/
-	//	color. slices=n/a on BOTH sides: this is a full-screen raymarched quad (2 tris), not R4's
-	//	sliced-geometry local-light path (VOLUMETRIC_SLICES in r4_rendertarget_accum_spot_geom.cpp), so
-	//	neither renderer has a slice count for the sun arm. The r5_only tail is deliberately unpaired:
-	//	R4's sun target is invariant (its phase binds rt_Generic_2 in both branches) while R5
-	//	alternates between two full-resolution targets with identical dims, so the name is the only
-	//	field that tells them apart. It sits after every shared field, keeping the paired prefix
-	//	diffable line-for-line.
+	//	Volumetric-sun record: fog + SSFX scattering gate, then sun
+	//	active/variant/slices/target/src/intensity/dir/color. slices=n/a: this is a full-screen
+	//	raymarched quad (2 tris), not the sliced-geometry local-light path. The r5_only tail names the
+	//	target: the pass alternates between two full-resolution targets with identical dims, so the
+	//	name is the only field that tells them apart.
 	if (RenderDebug::Enabled())
 	{
 		static u32 s_volsun_last = 0;
@@ -7237,7 +7074,7 @@ BOOL CRenderTarget::rain_init()
 				    "VK rain: '%s' is declared but its source is unavailable", a.name);
 				return FALSE;
 			}
-			list->push_back(std::make_pair(u32(C->samp.index), ref_texture(tex)));
+			r5_bind_tex(*list, *C, ref_texture(tex));
 		}
 		//	The numbered noise slots, by the same rule: only what is declared.
 		for (u32 j = 0; j < TEX_jitter_count; ++j)
@@ -7247,7 +7084,7 @@ BOOL CRenderTarget::rain_init()
 			const R_constant* C = table.get(jname);
 			if (!C || !g_ssao_jitter[j])
 				continue;
-			list->push_back(std::make_pair(u32(C->samp.index), g_ssao_jitter[j]));
+			r5_bind_tex(*list, *C, g_ssao_jitter[j]);
 		}
 		return TRUE;
 	};
@@ -7269,7 +7106,6 @@ BOOL CRenderTarget::rain_init()
 //	Three mounted elements in a fixed order (patch into the scratch, apply the normal, apply the
 //	gloss), each an indexed quad with scene depth attached. Coverage is the depth and stencil state,
 //	not a shader test: an inverted depth compare plus stencil bit 0 selects exactly the G-buffer
-//	pixels R4 selects.
 //	pixels R4 selects.
 void CRenderTarget::phase_rain()
 {
