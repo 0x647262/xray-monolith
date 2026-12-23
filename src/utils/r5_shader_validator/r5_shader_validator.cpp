@@ -9,14 +9,16 @@
 // Checks, per shader permutation:
 //   1. CShaderShimVK::Apply + DXC compile (any DXC error fails; 0-byte files
 //      are skipped with a warning).
-//   2. spirv-reflect: stage binding windows, class mismatches, substituted
-//      dimensions, unformatted storage images, SV_Target slots >= 4, set-0
-//      descriptor count over max_push_descriptors.
-//   3. Per .s pass (shader:begin("vs","ps")): vertex outputs against pixel
-//      inputs - the VUID-...-Input-08743 class, caught offline.
+//   2. spirv-reflect: stage binding windows, class mismatches, resource arrays
+//      that do not fit their slots, substituted dimensions, unformatted storage
+//      images, SV_Target slots >= 4, more per-draw descriptors than the engine
+//      can write.
+//   3. Per .s pass (shader:begin("vs","ps") or ("vs","gs","ps")): the outputs of
+//      the stage before the pixel shader against its inputs, after the engine's
+//      zero-fill and padding - the VUID-...-Input-08743 class, caught offline.
 //
-// Exit code: 0 pass, 1 any failure (warnings too with --strict), 2 bad usage
-// or setup.
+// Exit code: 0 pass, 1 any failure (warnings too with --strict), 2 bad usage or
+// setup, or a file that cannot be read or written.
 
 #include "r5_validator.h"
 
@@ -59,13 +61,6 @@ void SetQuietLog(bool quiet)
 }
 } // namespace r5v
 
-// r5_selftest.cpp: the --bus-mask-compat report (kept beside the reflection helpers it shares)
-namespace r5v
-{
-int RunBusMaskCompat(const DxcShared* dxc, const Vfs& vfs, const DefineList& defines, int threads, int optLevel,
-                     const std::string& corpusFilter, bool verbose);
-}
-
 using namespace r5v;
 
 namespace
@@ -81,7 +76,6 @@ struct Options
     std::string preset = "gamma-sss23";
     std::string jsonPath;
     std::string filter;
-    std::string busMaskCompat; // gamedata directory holding shaders\r3\bus_mask*.ps
     std::string emitSpv;       // directory receiving every compiled module as <key>.spv
     FxcLinkOptions fxc;        // --fxc-pairs / --fxc-src / threads / opt / permute / verbose
     bool fxcLink = false;
@@ -107,23 +101,26 @@ void PrintUsage()
         "  --mods <dir>         MO2 mods directory for --vfs (default <vfs dir>\\mods; required when that does not exist)\n"
         "  --overlay <dir>      directory laid out like gamedata\\shaders; repeatable, later wins\n"
         "  --dxc <dll>          dxcompiler.dll (default: beside the exe, PATH, %VULKAN_SDK%\\Bin)\n"
-        "  --preset <name>      vanilla | gamma-sss23 | gamma-bloom | sss24 | smap-buckets | all | none (default gamma-sss23;\n"
-        "                       none = no base defines, only --define)\n"
-        "  --emit-spv <dir>     write each compiled module to <dir>\\<key with / as ->.spv (as the engine would hand it to the driver);\n"
+        "  --preset <name>      engine-default | engine-default-intel | vanilla | gamma-sss23 | gamma-bloom | sss24\n"
+        "                       | smap-buckets | all | none\n"
+        "                       (default gamma-sss23; engine-default = every console variable at its built-in value on\n"
+        "                       NVIDIA, engine-default-intel = the same on Intel; none = no base defines, only --define)\n"
+        "  --emit-spv <dir>     write each compiled module to <dir>\\<preset>__<key with / as ->.spv (as the engine would\n"
+        "                       hand it to the driver); <dir> is created if missing;\n"
         "                       with --fxc-link: the pixel module of each retargeted pair after retarget, zero-fill and pad\n"
         "  --permute            also compile skinning (SKIN_0..4), tessellation and static-light variants\n"
         "  --define NAME=VALUE  extra define for every compile; repeatable\n"
         "  --threads <N>        worker threads (default: logical cores)\n"
         "  --opt <0-3>          DXC optimisation level (default 3, the engine's)\n"
         "  --filter <text>      only shaders whose VFS path contains <text>\n"
-        "  --no-pairs           skip the .s vertex/pixel pairing check (DXC Locations only; linkage FAILs it reports for pairs\n"
-        "                       the engine retargets, e.g. models_xdistort*, models_foodbag, models_selflight, ssfx_water, are\n"
-        "                       resolved at runtime: --fxc-link decides)\n"
+        "  --no-pairs           skip the .s pairing check (DXC Locations; a mismatch the engine's register retarget may\n"
+        "                       resolve is a warning: --fxc-link decides)\n"
         "  --include-msaa       also compile the *_msaa shaders (R5 pins MSAA off, so they are skipped by default)\n"
-        "  --json <file>        write a JSON report\n"
+        "  --json <file>        write a JSON report (not with --fxc-link)\n"
         "  --strict             warnings fail the run\n"
         "  -v, --verbose        list every warning and shim rule that fired\n"
-        "  --selftest           run the built-in shim, binding and reflection checks\n"
+        "  --selftest           run the built-in shim, binding and reflection checks (exit 2 without a DXC: the live\n"
+        "                       checks did not run)\n"
         "  --fxc-link           report only: FXC register linkage against DXC Locations. For every vertex/geometry/domain ->\n"
         "                       pixel pair (the .s scripts, the names uber_deffer() builds, plus --fxc-src and --fxc-pairs) x\n"
         "                       preset: compile both stages with DXC and with FXC (d3dcompiler_47, raw source, the D3D11\n"
@@ -136,15 +133,12 @@ void PrintUsage()
         "                       -> accum_emissive) report unresolved: known and harmless in vanilla and GAMMA, not a regression.\n"
         "                       Honours --preset, --vfs/--overlay, --permute, --filter, --threads, --opt, -v.\n"
         "  --fxc-src <dir>      with --fxc-link: also take the r_Pass(\"vs\", \"ps\"[, \"gs\"]) literals of the C++ under <dir>\n"
+        "                       (a <dir> holding none is an error)\n"
         "  --fxc-pairs <file>   with --fxc-link: extra pairs, one per line: vs=<name> ps=<name> [gs=<name>] [ds=<name>]\n"
         "                       [def=NAME[=VALUE]]...  (file stems under r3\\, '#' comments); ds pairs want def=TESS_PN etc.\n"
-        "  --bus-mask-compat <gamedata dir>\n"
-        "                       report only: compile every r3\\bus_mask*.ps found there (layered over --base/--vfs/--overlay)\n"
-        "                       and check its texture/sampler slots are a subset of the corpus pixel shaders' at the same\n"
-        "                       slots (the Option-A pixel-shader-swap precondition). --filter narrows the corpus.\n"
-        "                       exit 0 unless a bus_mask*.ps fails to compile (1) or the setup is unusable (2)\n"
         "\n"
-        "exit code: 0 pass, 1 failures, 2 usage or setup error\n",
+        "exit code: 0 pass, 1 failures, 2 usage or setup error (nothing compiled, or a file or directory that cannot be\n"
+        "           read or written)\n",
         stdout);
 }
 
@@ -232,11 +226,6 @@ bool ParseArgs(int argc, char** argv, Options& o, std::string& err)
             if (!value(o.emitSpv))
                 return false;
         }
-        else if (a == "--bus-mask-compat")
-        {
-            if (!value(o.busMaskCompat))
-                return false;
-        }
         else if (a == "--filter")
         {
             if (!value(o.filter))
@@ -281,6 +270,11 @@ bool ParseArgs(int argc, char** argv, Options& o, std::string& err)
             return false;
         }
     }
+    if (o.fxcLink && !o.jsonPath.empty())
+    {
+        err = "--json is not available with --fxc-link";
+        return false;
+    }
     return true;
 }
 
@@ -310,6 +304,7 @@ struct Slot
     DxcWorker::Result status = DxcWorker::FAILED_COMPILE;
     StageInfo info;
     bool reflectFailed = false;
+    std::vector<uint8_t> spirv; // kept for the stages a pair check links
 };
 
 const char* TargetFor(const std::string& key, R5_VK_StageOrdinal& stage)
@@ -373,6 +368,7 @@ struct PairResult
     std::string script;
     uint32_t line = 0;
     std::string vs;
+    std::string gs; // empty without a geometry shader
     std::string ps;
     std::string variant;
     std::vector<Issue> issues;
@@ -413,20 +409,26 @@ int main(int argc, char** argv)
 
     // ---- DXC
     DxcShared* dxc = LoadDxc(opt.dxc, err);
-    if (opt.selftest)
-    {
-        if (!dxc)
-            fprintf(stderr, "note: %s - the live DXC checks are skipped\n", err.c_str());
-        const int failed = RunSelfTest(dxc);
-        UnloadDxc(dxc);
-        return failed == 0 ? 0 : 1;
-    }
-    if (!dxc)
+    // an explicit --dxc that does not load is an error for the selftest too
+    if (!dxc && (!opt.selftest || !opt.dxc.empty()))
     {
         fprintf(stderr, "error: %s\n", err.c_str());
         return 2;
     }
-    if (opt.base.empty() && opt.busMaskCompat.empty())
+    if (opt.selftest)
+    {
+        const int failed = RunSelfTest(dxc);
+        UnloadDxc(dxc);
+        if (failed)
+            return 1;
+        if (!dxc)
+        {
+            fprintf(stderr, "error: %s - the live DXC checks did not run\n", err.c_str());
+            return 2;
+        }
+        return 0;
+    }
+    if (opt.base.empty())
     {
         fprintf(stderr, "error: --base is required\n\n");
         PrintUsage();
@@ -475,14 +477,6 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    // the mask shaders come last so they win over any same-named file below
-    if (!opt.busMaskCompat.empty() && !vfs.AddOverlay(opt.busMaskCompat, st, err))
-    {
-        fprintf(stderr, "error: %s\n", err.c_str());
-        UnloadDxc(dxc);
-        return 2;
-    }
-
     std::vector<Preset> presets;
     if (!BuildPresets(opt.preset, presets, err))
     {
@@ -493,12 +487,16 @@ int main(int argc, char** argv)
     for (Preset& p : presets)
         p.defines = MergeDefines(p.defines, opt.userDefines);
 
-    if (!opt.busMaskCompat.empty())
+    if (!opt.emitSpv.empty())
     {
-        // one preset: the first the selector names (the default gamma-sss23 compiles what R5 ships)
-        const int rc = RunBusMaskCompat(dxc, vfs, presets[0].defines, opt.threads, opt.opt, opt.filter, opt.verbose);
-        UnloadDxc(dxc);
-        return rc;
+        std::error_code ec;
+        std::filesystem::create_directories(opt.emitSpv, ec);
+        if (!std::filesystem::is_directory(opt.emitSpv, ec))
+        {
+            fprintf(stderr, "error: cannot create --emit-spv directory: %s\n", opt.emitSpv.c_str());
+            UnloadDxc(dxc);
+            return 2;
+        }
     }
 
     if (opt.fxcLink)
@@ -536,13 +534,19 @@ int main(int argc, char** argv)
         u.target = TargetFor(key, u.stage);
         if (!u.target)
             continue;
-        vfs.Read(key, u.source);
+        if (!vfs.Read(key, u.source))
+        {
+            fprintf(stderr, "error: cannot read %s (%s)\n", key.c_str(), vfs.Find(key)->c_str());
+            UnloadDxc(dxc);
+            return 2;
+        }
         u.variants = VariantsFor(key, u.source, opt.permute || opt.preset == "all");
         units.push_back(std::move(u));
     }
     if (units.empty())
     {
-        fprintf(stderr, "error: no r3 shaders found in the VFS (--base %s)\n", opt.base.c_str());
+        fprintf(stderr, "error: nothing to compile: no r3 shader in the VFS matches (--base %s, --filter '%s')\n",
+                opt.base.c_str(), opt.filter.c_str());
         UnloadDxc(dxc);
         return 2;
     }
@@ -563,6 +567,7 @@ int main(int argc, char** argv)
     std::vector<Slot> slots(tasks.size());
     std::atomic<size_t> next(0);
     std::atomic<bool> workerInitFailed(false);
+    std::atomic<bool> emitFailed(false);
     std::string workerError;
     int threadCount = opt.threads > 0 ? opt.threads : int(std::thread::hardware_concurrency());
     threadCount = std::max(1, std::min(threadCount, 64));
@@ -611,11 +616,8 @@ int main(int argc, char** argv)
                     if (!var.label.empty())
                         name += "." + var.label;
                     const std::string path = opt.emitSpv + "\\" + name + ".spv";
-                    if (FILE* f = fopen(path.c_str(), "wb"))
-                    {
-                        fwrite(spirv.data(), 1, spirv.size(), f);
-                        fclose(f);
-                    }
+                    if (!WriteBytes(path, spirv.data(), spirv.size()) && !emitFailed.exchange(true))
+                        Msg("error: cannot write %s", path.c_str());
                 }
                 std::string rerr;
                 if (!ReflectSpirv(spirv, u.stage, s.info, rerr))
@@ -626,6 +628,9 @@ int main(int argc, char** argv)
                     iss.text = "spirv-reflect cannot parse the module: " + rerr;
                     s.info.issues.push_back(iss);
                 }
+                if (!opt.noPairs && (u.stage == R5_VK_STAGE_VERTEX || u.stage == R5_VK_STAGE_GEOMETRY ||
+                                     u.stage == R5_VK_STAGE_PIXEL))
+                    s.spirv = std::move(spirv);
             }
             else if (s.status == DxcWorker::BLANK)
                 s.info.blank = true;
@@ -643,6 +648,13 @@ int main(int argc, char** argv)
     if (workerInitFailed)
     {
         fprintf(stderr, "error: %s\n", workerError.c_str());
+        UnloadDxc(dxc);
+        return 2;
+    }
+    if (std::all_of(slots.begin(), slots.end(), [](const Slot& s) { return s.info.blank; }))
+    {
+        fprintf(stderr, "error: nothing was compiled: all %u matched shader source(s) are empty\n",
+                unsigned(units.size()));
         UnloadDxc(dxc);
         return 2;
     }
@@ -690,33 +702,48 @@ int main(int argc, char** argv)
                 continue;
             std::string text;
             if (!vfs.Read(skey, text))
-                continue;
+            {
+                fprintf(stderr, "error: cannot read %s (%s)\n", skey.c_str(), vfs.Find(skey)->c_str());
+                UnloadDxc(dxc);
+                return 2;
+            }
             std::vector<PassPair> pairs;
             ParseScriptPairs(skey, text, pairs);
             for (const PassPair& pp : pairs)
             {
                 const std::string vsKey = "r3/" + ToLowerSlash(pp.vs) + ".vs";
                 const std::string psKey = "r3/" + ToLowerSlash(pp.ps) + ".ps";
+                // the stage that feeds the pixel shader: the geometry shader when the pass has one
+                const bool hasGs = !pp.gs.empty() && ToLowerSlash(pp.gs) != "null";
+                const std::string gsKey = hasGs ? "r3/" + ToLowerSlash(pp.gs) + ".gs" : std::string();
                 for (uint32_t p = 0; p < presets.size(); ++p)
                 {
                     const auto vsIt = byKey.find(vsKey + "|" + std::to_string(p));
                     const auto psIt = byKey.find(psKey + "|" + std::to_string(p));
-                    if (vsIt == byKey.end() || psIt == byKey.end())
+                    const auto producerIt = hasGs ? byKey.find(gsKey + "|" + std::to_string(p)) : vsIt;
+                    if (vsIt == byKey.end() || psIt == byKey.end() || producerIt == byKey.end())
                     {
                         // not compiled: missing from the VFS, or filtered out
                         if (opt.filter.empty() && p == 0)
                             ++pairsUnresolved;
                         continue;
                     }
-                    const Slot& ps = slots[psIt->second[0]];
-                    if (!ps.info.compiled)
-                        continue;
-                    for (size_t vi : vsIt->second)
+                    for (size_t vi : producerIt->second)
                     {
-                        const Slot& vs = slots[vi];
-                        if (!vs.info.compiled)
+                        const Slot& producer = slots[vi];
+                        // a tessellation variant feeds the hull shader, not the pixel shader
+                        if (!producer.info.compiled || producer.variant.compare(0, 5, "TESS_") == 0)
                             continue;
-                        const std::string id = vsKey + "|" + psKey + "|" + std::to_string(p) + "|" + vs.variant;
+                        // the engine compiles the stages of a pass with the same options; a variant the pixel
+                        // shader does not have is its base
+                        const Slot* ps = &slots[psIt->second[0]];
+                        for (size_t pi : psIt->second)
+                            if (slots[pi].variant == producer.variant)
+                                ps = &slots[pi];
+                        if (!ps->info.compiled)
+                            continue;
+                        const std::string id =
+                            vsKey + "|" + gsKey + "|" + psKey + "|" + std::to_string(p) + "|" + producer.variant;
                         if (!seen.insert(id).second)
                             continue;
 
@@ -725,17 +752,23 @@ int main(int argc, char** argv)
                         pr.script = skey;
                         pr.line = pp.line;
                         pr.vs = vsKey;
+                        pr.gs = gsKey;
                         pr.ps = psKey;
-                        pr.variant = vs.variant;
-                        CrossStageCheck(vs.info, ps.info, pr.issues);
-                        if (vs.info.set0Descriptors + ps.info.set0Descriptors > MAX_SET0_DESCRIPTORS)
+                        pr.variant = producer.variant;
+                        StageInfo repaired;
+                        const bool linkedCopy = RepairPixelInputs(producer.spirv, ps->spirv, repaired);
+                        CrossStageCheck(producer.info, linkedCopy ? repaired : ps->info, pr.issues,
+                                        linkedCopy ? &ps->info : nullptr);
+                        // one descriptor set for the whole pass
+                        uint32_t descriptors = ps->info.drawDescriptors + producer.info.drawDescriptors;
+                        if (hasGs)
+                            descriptors += slots[vsIt->second[0]].info.drawDescriptors;
+                        if (descriptors > MAX_DRAW_DESCRIPTORS)
                         {
                             Issue iss;
                             iss.sev = SEV_FAIL;
-                            iss.text = Fmt("%u set-0 descriptors across the pass (VS %u + PS %u), over "
-                                           "max_push_descriptors (%u)",
-                                           vs.info.set0Descriptors + ps.info.set0Descriptors,
-                                           vs.info.set0Descriptors, ps.info.set0Descriptors, MAX_SET0_DESCRIPTORS);
+                            iss.text = Fmt("%u per-draw descriptors across the pass, over the %u the engine can write",
+                                           descriptors, MAX_DRAW_DESCRIPTORS);
                             pr.issues.push_back(iss);
                         }
                         PresetTotals& tot = totals[p];
@@ -818,8 +851,8 @@ int main(int argc, char** argv)
     if (!opt.noPairs)
     {
         rep += "\n== vertex/pixel pairs (from .s scripts) ==\n";
-        rep += "note: Location linkage here is DXC's, before the engine's FXC register retarget. A linkage FAIL\n"
-               "      can be a pair the retarget resolves at pipeline build; --fxc-link is the authority on that.\n";
+        rep += "note: Location linkage here is DXC's, with the engine's zero-fill and padding applied but not its FXC\n"
+               "      register retarget; --fxc-link is the authority on that.\n";
         uint32_t pairListed = 0;
         for (const PairResult& pr : pairResults)
         {
@@ -828,9 +861,9 @@ int main(int argc, char** argv)
                 if (i.sev == SEV_FAIL || (i.sev == SEV_WARN && (opt.verbose || opt.strict)))
                 {
                     rep += (i.sev == SEV_FAIL ? "FAIL " : "WARN ");
-                    rep += Fmt("[%s] %s:%u  vs=%s ps=%s%s%s\n      %s\n", pr.preset.c_str(), pr.script.c_str(),
-                               pr.line, pr.vs.c_str(), pr.ps.c_str(), pr.variant.empty() ? "" : " vs-variant=",
-                               pr.variant.c_str(), i.text.c_str());
+                    rep += Fmt("[%s] %s:%u  vs=%s%s%s ps=%s%s%s\n      %s\n", pr.preset.c_str(), pr.script.c_str(),
+                               pr.line, pr.vs.c_str(), pr.gs.empty() ? "" : " gs=", pr.gs.c_str(), pr.ps.c_str(),
+                               pr.variant.empty() ? "" : " variant=", pr.variant.c_str(), i.text.c_str());
                     ++pairListed;
                 }
             }
@@ -849,12 +882,10 @@ int main(int argc, char** argv)
         rep += Fmt("%-14s | %7u | %4u | %4u | %4u | %5u | %5u | %9u | %9u\n", presets[p].name.c_str(), t.compiled,
                    t.pass, t.warn, t.fail, t.blank, t.pairsChecked, t.pairsFail, t.pairsWarn);
     }
-    const bool failed = totalFail > 0 || (opt.strict && totalWarn > 0);
-    rep += Fmt("RESULT: %s (%u failures, %u warnings%s)\n", failed ? "FAIL" : "PASS", totalFail, totalWarn,
-               opt.strict ? ", strict" : "");
-    fputs(rep.c_str(), stdout);
+    const bool failed = totalFail > 0 || (opt.strict && totalWarn > 0) || emitFailed;
 
-    // ---- JSON
+    // ---- JSON, ahead of the result line: a failed write makes the run a FAIL
+    bool jsonFailed = false;
     if (!opt.jsonPath.empty())
     {
         std::string js = "{\n";
@@ -898,20 +929,25 @@ int main(int argc, char** argv)
         for (const PairResult& pr : pairResults)
             for (const Issue& i : pr.issues)
                 if (i.sev >= SEV_WARN)
-                    emit("pair", pr.preset, pr.script + ":" + std::to_string(pr.line) + " vs=" + pr.vs + " ps=" + pr.ps,
+                    emit("pair", pr.preset,
+                         pr.script + ":" + std::to_string(pr.line) + " vs=" + pr.vs +
+                             (pr.gs.empty() ? "" : " gs=" + pr.gs) + " ps=" + pr.ps,
                          "", i.sev, i.text);
         js += "\n  ]\n}\n";
 
-        FILE* f = fopen(opt.jsonPath.c_str(), "wb");
-        if (f)
+        if (!WriteBytes(opt.jsonPath, js.data(), js.size()))
         {
-            fwrite(js.data(), 1, js.size(), f);
-            fclose(f);
+            fprintf(stderr, "error: cannot write %s\n", opt.jsonPath.c_str());
+            jsonFailed = true;
         }
-        else
-            fprintf(stderr, "warning: cannot write %s\n", opt.jsonPath.c_str());
     }
 
+    rep += Fmt("RESULT: %s (%u failures, %u warnings%s)\n", failed || jsonFailed ? "FAIL" : "PASS", totalFail,
+               totalWarn, opt.strict ? ", strict" : "");
+    fputs(rep.c_str(), stdout);
+
     UnloadDxc(dxc);
+    if (emitFailed || jsonFailed)
+        return 2;
     return failed ? 1 : 0;
 }

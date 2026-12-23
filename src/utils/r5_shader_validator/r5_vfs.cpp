@@ -38,6 +38,16 @@ bool ReadFile(const std::string& path, std::string& out)
     return ok;
 }
 
+bool WriteBytes(const std::string& path, const void* data, size_t size)
+{
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f)
+        return false;
+    const bool ok = fwrite(data, 1, size, f) == size;
+    // fclose flushes what is still buffered, so it can fail too
+    return fclose(f) == 0 && ok;
+}
+
 bool EndsWith(const std::string& s, const char* suffix)
 {
     const size_t n = strlen(suffix);
@@ -45,7 +55,8 @@ bool EndsWith(const std::string& s, const char* suffix)
 }
 
 // The shaders root is the directory holding r1/ r2/ r3/. Accept it directly,
-// or one or two levels above it.
+// or one or two levels above it. Empty when none of the three holds one: a
+// wrong path must not contribute whatever files it happens to have.
 static std::string ResolveShadersRoot(const std::string& dir)
 {
     std::error_code ec;
@@ -53,13 +64,13 @@ static std::string ResolveShadersRoot(const std::string& dir)
     for (const fs::path& c : candidates)
         if (fs::is_directory(c / "r3", ec) || fs::is_directory(c / "r2", ec) || fs::is_directory(c / "r1", ec))
             return c.string();
-    return dir;
+    return std::string();
 }
 
-void Vfs::AddTree(const std::string& root, uint32_t& counter)
+bool Vfs::AddTree(const std::string& root, uint32_t& counter, std::string& err)
 {
     std::error_code ec;
-    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    fs::recursive_directory_iterator it(root, ec);
     const fs::recursive_directory_iterator end;
     for (; !ec && it != end; it.increment(ec))
     {
@@ -72,6 +83,12 @@ void Vfs::AddTree(const std::string& root, uint32_t& counter)
         m_files[ToLowerSlash(rel)] = it->path().string();
         ++counter;
     }
+    if (ec)
+    {
+        err = "cannot read every directory under " + root + ": " + ec.message();
+        return false;
+    }
+    return true;
 }
 
 bool Vfs::AddBase(const std::string& dir, VfsStats& st, std::string& err)
@@ -82,8 +99,16 @@ bool Vfs::AddBase(const std::string& dir, VfsStats& st, std::string& err)
         err = "base directory not found: " + dir;
         return false;
     }
-    AddTree(ResolveShadersRoot(dir), st.baseFiles);
-    if (st.baseFiles == 0)
+    const std::string root = ResolveShadersRoot(dir);
+    if (root.empty() || !fs::is_directory(fs::path(root) / "r3", ec))
+    {
+        err = "base directory holds no r3 shader directory (want the unpacked shaders.db0 tree): " + dir;
+        return false;
+    }
+    const uint32_t before = st.baseFiles;
+    if (!AddTree(root, st.baseFiles, err))
+        return false;
+    if (st.baseFiles == before)
     {
         err = "base directory holds no files: " + dir;
         return false;
@@ -99,7 +124,20 @@ bool Vfs::AddOverlay(const std::string& dir, VfsStats& st, std::string& err)
         err = "overlay directory not found: " + dir;
         return false;
     }
-    AddTree(ResolveShadersRoot(dir), st.overlayFiles);
+    const std::string root = ResolveShadersRoot(dir);
+    if (root.empty())
+    {
+        err = "overlay directory holds no r1, r2 or r3 shader directory (want it laid out like gamedata\\shaders): " + dir;
+        return false;
+    }
+    const uint32_t before = st.overlayFiles;
+    if (!AddTree(root, st.overlayFiles, err))
+        return false;
+    if (st.overlayFiles == before)
+    {
+        err = "overlay directory holds no files: " + dir;
+        return false;
+    }
     return true;
 }
 
@@ -117,6 +155,7 @@ bool Vfs::AddVfsTxt(const std::string& vfsPath, const std::string& modsDir, VfsS
     const std::string overwriteDir = (fs::path(modsDir).parent_path() / "overwrite").string();
 
     std::error_code ec;
+    const uint32_t entriesBefore = st.vfsEntries, fromModsBefore = st.fromMods, missingBefore = st.missing;
     size_t pos = 0;
     while (pos < text.size())
     {
@@ -162,6 +201,16 @@ bool Vfs::AddVfsTxt(const std::string& vfsPath, const std::string& modsDir, VfsS
             if (st.missingSample.size() < 12)
                 st.missingSample.push_back(owner + ": " + rel);
         }
+    }
+    if (st.vfsEntries == entriesBefore)
+    {
+        err = "no Data\\gamedata\\shaders lines in vfs file: " + vfsPath;
+        return false;
+    }
+    if (st.missing != missingBefore && st.fromMods == fromModsBefore)
+    {
+        err = "none of the mod shaders in " + vfsPath + " exist under " + modsDir + " (wrong --mods?)";
+        return false;
     }
     return true;
 }
@@ -221,8 +270,8 @@ std::vector<std::string> Vfs::KeysWithExt(const char* const* exts, size_t extCou
 }
 
 // ---------------------------------------------------------------------------
-// .s scripts (Lua). Only shader:begin("vs", "ps"[, "gs"]) matters: it names
-// the stage files of one pass.
+// .s scripts (Lua). Only shader:begin("vs", "ps") and
+// shader:begin("vs", "gs", "ps") matter: they name the stage files of one pass.
 // ---------------------------------------------------------------------------
 void ParseScriptPairs(const std::string& scriptKey, const std::string& text, std::vector<PassPair>& out)
 {
@@ -312,7 +361,11 @@ void ParseScriptPairs(const std::string& scriptKey, const std::string& text, std
         pp.vs = args[0];
         pp.ps = args[1];
         if (args.size() > 2)
-            pp.gs = args[2];
+        {
+            // the Lua binding's geometry-shader overload is (vs, gs, ps)
+            pp.gs = args[1];
+            pp.ps = args[2];
+        }
         pp.line = 1 + uint32_t(std::count(t.begin(), t.begin() + std::ptrdiff_t(word), '\n'));
         out.push_back(pp);
     }

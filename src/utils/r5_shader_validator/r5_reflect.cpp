@@ -6,9 +6,12 @@
 // dimension substituted, is a storage image unformatted. Anything the engine
 // would silently drop is a FAIL here. Across the two stages of a pass it
 // checks what the pipeline creation validates: every pixel-shader input has a
-// vertex-shader output at its location (VUID-...-Input-08743).
+// producer output at its location (VUID-...-Input-08743).
 
 #include "r5_validator.h"
+
+#include "vkInterfaceFill.h"
+#include "vkSpvSetRemap.h"
 
 #include <spirv_reflect.h>
 
@@ -83,6 +86,9 @@ static void CollectIo(const std::vector<SpvReflectInterfaceVariable*>& vars, std
             io.base = BaseOf(*v);
             io.comps = comps;
             io.semantic = NormalizeSemantic(v->semantic);
+            io.arraySize = v->array.dims_count ? arrayCount : 0u;
+            io.slots = slots;
+            io.slot = s;
             out.push_back(io);
         }
     }
@@ -133,14 +139,13 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
     {
         if (!b)
             continue;
-        if (b->set == 0)
-            ++out.set0Descriptors;
         const char* name = b->name ? b->name : "<unnamed>";
 
         if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
         {
             if (b->block.member_count == 0)
                 continue; // the engine skips an empty block too
+            ++out.drawDescriptors;
             if (b->binding < bBase || b->binding >= bBase + R5_VK_SHIFT_B_STRIDE)
             {
                 ++out.drops;
@@ -179,6 +184,12 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
         }
         if (!b->name)
             continue; // the engine skips unnamed resources
+
+        // a graphics pipeline binds its canonical samplers from their own set
+        bool canon = false;
+        if (cls == R5_VK_RESOURCE_SAMPLER && stage != R5_VK_STAGE_COMPUTE)
+            for (const char* n : R5_SPV_CANON_SAMPLER_NAMES)
+                canon = canon || 0 == strcmp(b->name, n);
 
         // dimension substitutions (r5_map_image_dim)
         if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
@@ -230,6 +241,36 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
                          Fmt("reflection drops '%s': binding %u outside its %s# stage window [%u,%u)", name,
                              b->binding, ClassName(cls), base, base + R5_VK_RESOURCE_SLOT_COUNT));
         }
+        else
+        {
+            // DXC gives a whole array one binding and numbers the next resource right after it, while the engine gives
+            // element i the slot i places past that binding. An array whose element slots hold another resource, or
+            // leave the stage window, is refused at reflection (r5_array_fits_slots, vkConstantTable.cpp).
+            if (b->array.dims_count)
+            {
+                const uint32_t end = b->binding + b->count;
+                const SpvReflectDescriptorBinding* other = nullptr;
+                for (const SpvReflectDescriptorBinding* o : bindings)
+                    if (o && o != b && o->binding >= b->binding && o->binding < end)
+                    {
+                        other = o;
+                        break;
+                    }
+                if (other)
+                    AddIssue(out, SEV_FAIL,
+                             Fmt("resource array '%s' needs bindings [%u,%u) and resource '%s' is on binding %u: the "
+                                 "engine refuses the shader",
+                                 name, b->binding, end, other->name ? other->name : "<unnamed>", other->binding));
+                else if (end > base + R5_VK_RESOURCE_SLOT_COUNT)
+                    AddIssue(out, SEV_FAIL,
+                             Fmt("resource array '%s' needs bindings [%u,%u), past its stage window's end %u: the "
+                                 "engine refuses the shader",
+                                 name, b->binding, end, base + R5_VK_RESOURCE_SLOT_COUNT));
+            }
+            // one per array element, as the pipeline layout counts them (vkPipeline.cpp)
+            if (!canon)
+                out.drawDescriptors += b->array.dims_count ? b->count : 1u;
+        }
     }
 
     // ---- stage interface
@@ -257,16 +298,16 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
                      Fmt("writes SV_Target%u - a scope has 4 colour attachments at most", out.svTargets - 1));
     }
 
-    if (out.set0Descriptors > MAX_SET0_DESCRIPTORS)
+    if (out.drawDescriptors > MAX_DRAW_DESCRIPTORS)
         AddIssue(out, SEV_FAIL,
-                 Fmt("%u set-0 descriptors in one stage, over max_push_descriptors (%u)", out.set0Descriptors,
-                     MAX_SET0_DESCRIPTORS));
+                 Fmt("%u per-draw descriptors in one stage, over the %u the engine can write", out.drawDescriptors,
+                     MAX_DRAW_DESCRIPTORS));
 
     spvReflectDestroyShaderModule(&module);
     return true;
 }
 
-void CrossStageCheck(const StageInfo& vs, const StageInfo& ps, std::vector<Issue>& out)
+void CrossStageCheck(const StageInfo& producer, const StageInfo& ps, std::vector<Issue>& out, const StageInfo* compiled)
 {
     auto add = [&](Severity sev, const std::string& text) {
         Issue i;
@@ -275,34 +316,113 @@ void CrossStageCheck(const StageInfo& vs, const StageInfo& ps, std::vector<Issue
         out.push_back(i);
     };
 
+    auto aggregate = [](const IoVar& v) { return v.arraySize || v.slots > 1; };
+
+    // The producer's plain output (neither an array nor a matrix) carrying `semantic` at a Location other than
+    // `location`. The retarget can also move a plain input onto one slot of an aggregate output, but that pair still
+    // breaks Vulkan's rule that both sides declare the same shape, so it is not offered as a way out.
+    auto writtenElsewhere = [&](const std::string& semantic, uint32_t location) -> const IoVar* {
+        for (const IoVar& o : producer.outputs)
+            if (o.location != location && !aggregate(o) && !semantic.empty() && o.semantic == semantic)
+                return &o;
+        return nullptr;
+    };
+
+    // An input the zero-fill replaced is gone from `ps`. It reads zero in game unless the retarget, which runs before
+    // the fill, moves it to the output that carries its semantic.
+    if (compiled)
+    {
+        for (const IoVar& in : compiled->inputs)
+        {
+            if (std::any_of(ps.inputs.begin(), ps.inputs.end(),
+                            [&](const IoVar& kept) { return kept.location == in.location; }))
+                continue;
+            if (const IoVar* o = writtenElsewhere(in.semantic, in.location))
+                add(SEV_WARN, Fmt("location %u (%s): no producer output at that location, so the PS reads zero; the "
+                                  "semantic is written at location %u, which the engine's retarget may resolve "
+                                  "(--fxc-link decides)",
+                                  in.location, in.semantic.c_str(), o->location));
+        }
+    }
+
     for (const IoVar& in : ps.inputs)
     {
+        // an array or a matrix takes consecutive Locations of one type; the first stands for the variable, and the
+        // shape test below covers the others
+        if (in.slot)
+            continue;
         const IoVar* match = nullptr;
-        for (const IoVar& o : vs.outputs)
-        {
+        for (const IoVar& o : producer.outputs)
             if (o.location == in.location)
-            {
                 match = &o;
-                break;
-            }
-        }
+        // D3D11 links by register, and the engine moves a pixel input to the Location that feeds it there. Whether
+        // it does for this pair takes FXC (--fxc-link). The retarget, the zero-fill and the padding all leave an
+        // array or matrix input alone.
+        const bool aggregated = aggregate(in) || (match && aggregate(*match));
+        const bool movable = !aggregated && writtenElsewhere(in.semantic, in.location);
+        const Severity broken = movable ? SEV_WARN : SEV_FAIL;
+        const char* note = movable ? " - the semantic is written at another Location, which the engine's retarget "
+                                     "may resolve (--fxc-link decides)"
+                           : aggregated ? " - the engine cannot repair an array or matrix interface"
+                                        : "";
 
         if (!match)
         {
-            add(SEV_FAIL, Fmt("VUID-08743: PS input at location %u (%s) has no VS output at that location",
-                              in.location, in.semantic.empty() ? "no semantic" : in.semantic.c_str()));
+            add(broken, Fmt("VUID-08743: PS input at location %u (%s) has no producer output at that location%s",
+                            in.location, in.semantic.empty() ? "no semantic" : in.semantic.c_str(), note));
+            continue;
+        }
+        // Vulkan matches an array or a matrix only with one of the same shape at the same Location.
+        if (match->arraySize != in.arraySize || match->slots != in.slots || match->slot != in.slot)
+        {
+            add(SEV_FAIL, Fmt("VUID-08743: location %u (%s): the producer and the PS declare different shapes "
+                              "(%u elements over %u locations against %u over %u, 0 = not an array)%s",
+                              in.location, in.semantic.c_str(), match->arraySize, match->slots, in.arraySize, in.slots,
+                              note));
             continue;
         }
         if (match->base != in.base)
-            add(SEV_FAIL, Fmt("location %u: VS writes a different scalar type than the PS reads (%s)", in.location,
-                              in.semantic.c_str()));
+            add(broken, Fmt("location %u: the producer writes a different scalar type than the PS reads (%s)%s",
+                            in.location, in.semantic.c_str(), note));
         else if (in.comps > match->comps)
-            add(SEV_FAIL, Fmt("location %u (%s): PS reads %u components, VS writes %u", in.location,
-                              in.semantic.c_str(), in.comps, match->comps));
+            add(broken, Fmt("location %u (%s): PS reads %u components, the producer writes %u%s", in.location,
+                            in.semantic.c_str(), in.comps, match->comps, note));
         if (!in.semantic.empty() && !match->semantic.empty() && in.semantic != match->semantic)
-            add(SEV_WARN, Fmt("location %u: VS writes %s, PS reads %s - D3D links by semantic, Vulkan by location",
+            add(SEV_WARN, Fmt("location %u: the producer writes %s, PS reads %s - D3D links by semantic, Vulkan by "
+                              "location",
                               in.location, match->semantic.c_str(), in.semantic.c_str()));
     }
+}
+
+bool RepairPixelInputs(const std::vector<uint8_t>& producer, const std::vector<uint8_t>& ps, StageInfo& repaired)
+{
+    const u32* vsWords = reinterpret_cast<const u32*>(producer.data());
+    const size_t vsCount = producer.size() / 4;
+    const u32* psWords = reinterpret_cast<const u32*>(ps.data());
+    size_t psCount = ps.size() / 4;
+
+    u8 psComps[32], vsComps[32];
+    const u32 fill = r5_spirv_fragment_input_components(psWords, psCount, psComps) &
+                     ~r5_spirv_vertex_output_locations(vsWords, vsCount);
+    r5_spirv_vertex_output_components(vsWords, vsCount, vsComps);
+
+    xr_vector<u32> filled, padded;
+    const xr_vector<u32>* patched = nullptr;
+    if (fill && r5_spirv_zero_fill_inputs(psWords, psCount, fill, filled))
+    {
+        patched = &filled;
+        psWords = filled.data();
+        psCount = filled.size();
+    }
+    if (r5_spirv_pad_narrow_inputs(psWords, psCount, vsComps, padded))
+        patched = &padded;
+    if (!patched)
+        return false;
+
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(patched->data());
+    std::string err;
+    return ReflectSpirv(std::vector<uint8_t>(bytes, bytes + patched->size() * sizeof(u32)), R5_VK_STAGE_PIXEL,
+                        repaired, err);
 }
 
 } // namespace r5v

@@ -6,7 +6,7 @@
 //    archives are mounted, so every FS.exist() probe there answers FALSE and the whole SSFX family reports unavailable. It
 //    resets its struct first for that reason.
 // 2. The define names, values and order are what tell two configurations of the same source apart: the SPIR-V cache key hashes
-//    them. utils/r5_shader_validator/r5_presets.cpp mirrors this set by hand.
+//    them. The set itself is r5_shader_defines.h, shared with utils/r5_shader_validator.
 
 #include "stdafx.h"
 #include "r5_engine_interface.h"
@@ -15,7 +15,7 @@
 #include "r5_create_shader.h"
 #include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
-#include "r5_clamp.h" // r5_clamp_finite - NaN-safe quality/scale clamps
+#include "r5_shader_defines.h"
 #include "r5_bus_buffers.h"
 #include "r5_bus_mask.h"
 #include "../xrRenderVK/vkShaderCache.h"
@@ -43,14 +43,6 @@ extern ENGINE_API BOOL r2_sun_static;
 
 //////////////////////////////////////////////////////////////////////////
 // Shader options and the #define engine: a port of R4's `o` struct setup plus its shader_compile define block.
-
-enum
-{
-	R5_MSAA_ATEST_NONE = 0x0,
-	R5_MSAA_ATEST_DX10_0_ATOC = 0x1,
-	R5_MSAA_ATEST_DX10_1_NATIVE = 0x2,
-	R5_MSAA_ATEST_DX10_1_ATOC = 0x3,
-};
 
 //	Definition of the extern declared in r5.h. Command-line derived; the default (false) is R4's own, and nothing reads it
 //	before r5_setup_shader_options() runs once at boot.
@@ -364,173 +356,71 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 {
 	const R5_ShaderOptions& o = r5_o;
 
-	string32 tmp;
-	auto add = [&](LPCSTR name, LPCSTR value)
+	R5_ShaderDefineSettings s;
+	s.smap_size = g_r5_smap_size_override ? g_r5_smap_size_override : o.smapsize;
+	s.fp16_filter = !!o.fp16_filter;
+	s.fp16_blend = !!o.fp16_blend;
+	s.hw_smap = !!o.HW_smap;
+	s.hw_smap_pcf = !!o.HW_smap_PCF;
+	s.hw_smap_fetch4 = !!o.HW_smap_FETCH4;
+	s.sjitter = !!o.sjitter;
+	s.use_branching = !!o.use_branching;
+	s.use_vtf = !!o.use_vtf;
+	s.tshadows = !!o.Tshadows;
+	s.mblur = !!ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR);
+	s.sunfilter = !!o.sunfilter;
+	s.sunstatic = !!o.sunstatic;
+	s.forceskinw = !!o.forceskinw;
+	s.ssao_blur = !!o.ssao_blur_on;
+	s.shading_rate = !!HWVK.has_primitive_shading_rate;
+
+	s.ssao_hdao = !!o.ssao_hdao;
+	s.ssao_hbao = !!o.ssao_hbao;
+	s.ssao_half_data = !!o.ssao_half_data;
+	s.hbao_vectorized = !!o.hbao_vectorized;
+
+	s.msaa = !!o.dx10_msaa;
+	s.msaa_opt = !!o.dx10_msaa_opt;
+	s.msaa_samples = o.dx10_msaa_samples;
+	s.msaa_alphatest = o.dx10_msaa_alphatest;
+
+	s.skinning_mode = Engine.External.GetSkinningMode();
+
+	s.advancedpp = !!o.advancedpp;
+	s.soft_water = !!ps_r2_ls_flags.test(R2FLAG_SOFT_WATER);
+	s.soft_particles = !!ps_r2_ls_flags.test(R2FLAG_SOFT_PARTICLES);
+	s.dof = !!ps_r2_ls_flags.test(R2FLAG_DOF);
+	s.steep_parallax = !!ps_r2_ls_flags.test(R2FLAG_STEEP_PARALLAX);
+	s.sunshafts_mode = ps_sunshafts_mode;
+	s.sun_shafts = ps_r_sun_shafts;
+	s.ssao = ps_r_ssao;
+	s.ssao_mode = ps_r_ssao_mode;
+	s.sun_quality = ps_r_sun_quality;
+
+	s.reflections = !!ps_r2_anomaly_flags.test(R2_AN_FLAG_WATER_REFLECTIONS);
+	s.smaa_quality = ps_smaa_quality;
+	s.vendor_amd = !!o.vendor_amd;
+	s.vendor_nvidia = !!o.vendor_nvidia;
+	s.sm_4_1 = !!o.dx10_sm4_1;
+	s.sm_5 = !!o.sm_5;
+	s.minmax_sm = o.dx10_minmax_sm != 0;
+
+	s.ssfx_rain_quality = ps_ssfx_rain_1.w;
+	s.ssfx_int_grass = ps_ssfx_grass_interactive.y;
+	s.ssfx_ssr_quality = ps_ssfx_ssr_quality;
+	s.ssfx_water_quality = ps_ssfx_water_quality.x;
+	s.ssfx_water_parallax = ps_ssfx_water_quality.y;
+	s.ssfx_il_quality = ps_ssfx_il_quality;
+	s.ssfx_ao_quality = ps_ssfx_ao_quality;
+	s.ssfx_pom_refine = ps_ssfx_pom_refine;
+	s.ssfx_terrain_pom_refine = ps_ssfx_terrain_pom_refine;
+	s.ssfx_sss_dir_quality = ps_ssfx_sss_quality.x;
+	s.ssfx_sss_omni_quality = ps_ssfx_sss_quality.y;
+
+	s.shader_bus = ShaderBus::version();
+
+	r5_emit_shader_defines(s, [&](LPCSTR name, LPCSTR value)
 	{
 		defines.push_back(std::make_pair(shared_str(name), shared_str(value)));
-	};
-
-	// --- SMAP_size. Plain "%d", not R4's "%04d": that emits 0768 (invalid octal to DXC) and 0256/0512 (valid octal, silently a
-	// different size).
-	const u32 smap_size = g_r5_smap_size_override ? g_r5_smap_size_override : o.smapsize;
-	xr_sprintf(tmp, sizeof(tmp), "%d", smap_size);
-	add("SMAP_size", tmp);
-
-	auto flag = [&](BOOL on, LPCSTR name)
-	{
-		if (on)
-			add(name, "1");
-	};
-	flag(o.fp16_filter, "FP16_FILTER");
-	flag(o.fp16_blend, "FP16_BLEND");
-	flag(o.HW_smap, "USE_HWSMAP");
-	flag(o.HW_smap_PCF, "USE_HWSMAP_PCF");
-	flag(o.HW_smap_FETCH4, "USE_FETCH4");
-	flag(o.sjitter, "USE_SJITTER");
-	flag(o.use_branching, "USE_BRANCHING");
-	flag(o.use_vtf, "USE_VTF");
-	flag(o.Tshadows, "USE_TSHADOWS");
-	flag(ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR), "USE_MBLUR");
-	flag(o.sunfilter, "USE_SUNFILTER");
-	flag(o.sunstatic, "USE_R2_STATIC_SUN");
-	flag(o.forceskinw, "SKIN_COLOR");
-	flag(o.ssao_blur_on, "USE_SSAO_BLUR");
-#if defined(USE_VK)
-	// R4 defines this for every shader (r4.cpp). The r3 detail shaders test it to read their blades by instance from a structured
-	// buffer, which r5_detail_manager_vs.cpp feeds.
-	add("USE_DX11", "1");
-	// The device takes a shading rate from the vertex shader (SV_ShadingRate). Only then: a module that writes it is refused
-	// otherwise (VK_HW::CreateShaderModule).
-	if (HWVK.has_primitive_shading_rate)
-		add("R5_SHADING_RATE", "1");
-#endif	//	USE_VK
-
-	// --- AO family
-	if (o.ssao_hdao)
-		add("HDAO", "1");
-	else if (o.ssao_hbao)
-	{
-		add("SSAO_OPT_DATA", o.ssao_half_data ? "2" : "1");
-		if (o.hbao_vectorized)
-			add("VECTORIZED_CODE", "1");
-		add("USE_HBAO", "1");
-		//	ssao_hbao.ps declares its ray table as the legacy lower-case `uniform texture2D jitter4;`, which FXC accepts and DXC rejects
-		//	("unknown type name 'texture2D'"). A macro rather than a shim rule: it exists only in this permutation, so no other shader's
-		//	cache key changes, and nothing else in the tree spells the type that way. Checked offline with r5_shader_validator over the
-		//	stock r3 tree and the GAMMA VFS winners (combine_1 and its _nomsaa wrapper compile with it, fail without).
-		add("texture2D", "Texture2D");
-	}
-
-	// --- ISAMPLE, R4's slot
-	if (o.dx10_msaa)
-		add("ISAMPLE", "0");
-
-	// --- skinning, R4's block
-	const int m_skinning = Engine.External.GetSkinningMode();
-	if (m_skinning < 0)
-		add("SKIN_NONE", "1");
-	else if (m_skinning <= 4)
-	{
-		xr_sprintf(tmp, sizeof(tmp), "SKIN_%d", m_skinning);
-		add(tmp, "1");
-	}
-
-	// --- advanced post-process gated options, R4's block
-	auto adv_flag = [&](BOOL on, LPCSTR name)
-	{
-		flag(o.advancedpp && on, name);
-	};
-	adv_flag(ps_r2_ls_flags.test(R2FLAG_SOFT_WATER), "USE_SOFT_WATER");
-	adv_flag(ps_r2_ls_flags.test(R2FLAG_SOFT_PARTICLES), "USE_SOFT_PARTICLES");
-	adv_flag(ps_r2_ls_flags.test(R2FLAG_DOF), "USE_DOF");
-
-	auto adv_value = [&](BOOL on, LPCSTR name, u32 value)
-	{
-		if (o.advancedpp && on)
-		{
-			xr_sprintf(tmp, sizeof(tmp), "%d", value);
-			add(name, tmp);
-		}
-	};
-	adv_value(ps_sunshafts_mode != 0, "SUN_SHAFTS_QUALITY", ps_r_sun_shafts);
-	//	Local clamp only, at this define emission site. R4 instead mutates the global ps_r_ssao cvar itself (R4's
-	//	CRenderTarget constructor, r4_rendertarget.cpp), gated on the live ps_r_ssao_mode cvar (the source of the mode==2/hdao
-	//	special path elsewhere, e.g. r5_rendertarget.cpp's m_ssao_mode/m_ssao_ultra latch). Porting that global mutation would
-	//	change what every other ps_r_ssao reader sees this frame, so only the value fed to this one define is clamped.
-	//	adv_value's "on" gate stays the raw, unclamped value, as in R4's `if (... && ps_r_ssao)` gate.
-	//	HBAO is clamped too, independent of the mode token: ssao_hbao.ps defines its direction/step counts only for SSAO_QUALITY
-	//	1..3 and does not compile at 4, which the r2_ssao_hbao flag plus st_opt_ultra can still reach with the mode token on hdao.
-	const u32 ssao_quality_local =
-	    (2 != ps_r_ssao_mode || o.ssao_hbao) ? _min(ps_r_ssao, 3) : ps_r_ssao;
-	adv_value(ps_r_ssao != 0, "SSAO_QUALITY", ssao_quality_local);
-	adv_value(ps_r_sun_quality != 0, "SUN_QUALITY", ps_r_sun_quality);
-	adv_flag(ps_r2_ls_flags.test(R2FLAG_STEEP_PARALLAX), "ALLOW_STEEPPARALLAX");
-
-	// --- lvutner block, R4's shape
-	flag(ps_r2_anomaly_flags.test(R2_AN_FLAG_WATER_REFLECTIONS), "USE_REFLECTIONS");
-	if (ps_smaa_quality)
-	{
-		xr_sprintf(tmp, sizeof(tmp), "%d", ps_smaa_quality);
-		add("SMAA_QUALITY", tmp);
-	}
-
-	if (o.vendor_amd)
-		add("INT_RENDER_AMD", "1");
-	if (o.vendor_nvidia)
-		add("INT_RENDER_NVIDIA", "1");
-
-	// --- shader model
-	flag(o.dx10_sm4_1, "SM_4_1");
-	flag(o.sm_5, "SM_5");
-	flag(o.dx10_minmax_sm != 0, "USE_MINMAX_SM");
-
-	// --- SSFX quality values, all console-driven, R4's block
-	auto ssfx_val = [&](LPCSTR name, u32 value)
-	{
-		xr_sprintf(tmp, sizeof(tmp), "%d", value);
-		add(name, tmp);
-	};
-	auto ssfx_opt = [&](bool enabled, LPCSTR name, u32 value)
-	{
-		if (enabled)
-			ssfx_val(name, value);
-	};
-	ssfx_opt(ps_ssfx_rain_1.w > 0, "SSFX_RAIN_QUALITY", u8(ps_ssfx_rain_1.w));
-	ssfx_opt(ps_ssfx_grass_interactive.y > 0, "SSFX_INT_GRASS", u8(ps_ssfx_grass_interactive.y));
-	ssfx_val("SSFX_SSR_QUALITY", u8(std::min(std::max(ps_ssfx_ssr_quality, 0), 5)));
-	ssfx_val("SSFX_WATER_QUALITY", u8(r5_clamp_finite(ps_ssfx_water_quality.x, 0.0f, 4.0f)));
-	ssfx_val("SSFX_WATER_PARALLAX", u8(r5_clamp_finite(ps_ssfx_water_quality.y, 0.0f, 3.0f)));
-	ssfx_val("SSFX_IL_QUALITY", u8(std::min(std::max(ps_ssfx_il_quality, 0), 64)));
-	ssfx_val("SSFX_AO_QUALITY", u8(std::min(std::max(ps_ssfx_ao_quality, 2), 8)));
-	ssfx_val("SSFX_POM_REFINE", u8(std::min(std::max(ps_ssfx_pom_refine, 0), 1)));
-	ssfx_val("SSFX_TERRA_POM_REFINE", u8(std::min(std::max(ps_ssfx_terrain_pom_refine, 0), 1)));
-	ssfx_val("SSFX_SSS_DIR_QUALITY", u8(std::min(std::max((int)ps_ssfx_sss_quality.x, 1), 24)));
-	ssfx_val("SSFX_SSS_OMNI_QUALITY", u8(std::min(std::max((int)ps_ssfx_sss_quality.y, 1), 12)));
-	add("SSFX_MODEXE", "1");
-
-	// --- MSAA tail
-	if (o.dx10_msaa)
-	{
-		add("USE_MSAA", "1");
-		xr_sprintf(tmp, sizeof(tmp), "%d", o.dx10_msaa_samples);
-		add("MSAA_SAMPLES", tmp);
-		if (o.dx10_msaa_opt)
-			add("MSAA_OPTIMIZATION", "1");
-		switch (o.dx10_msaa_alphatest)
-		{
-		case R5_MSAA_ATEST_DX10_0_ATOC:
-			add("MSAA_ALPHATEST_DX10_0_ATOC", "1");
-			break;
-		case R5_MSAA_ATEST_DX10_1_ATOC:
-			add("MSAA_ALPHATEST_DX10_1_ATOC", "1");
-			break;
-		case R5_MSAA_ATEST_DX10_1_NATIVE:
-			add("MSAA_ALPHATEST_DX10_1", "1");
-			break;
-		}
-	}
-
-	// The bus version gates shader-side declarations (`#if SHADER_BUS >= 8`), so it has to reach the cache key, as in R4.
-	xr_sprintf(tmp, sizeof(tmp), "%d", ShaderBus::version());
-	add("SHADER_BUS", tmp);
+	});
 }

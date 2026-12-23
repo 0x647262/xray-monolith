@@ -125,6 +125,7 @@
     <ClInclude Include="r5_ssfx_water_data.h" />
     <ClInclude Include="r5_vk_demand.h" />
     <ClInclude Include="r5_clamp.h" />
+    <ClInclude Include="r5_shader_defines.h" />
     <ClInclude Include="r5_corpus_shader.h" />
     <ClInclude Include="r5_create_shader.h" />
     <ClInclude Include="..\xrRender\LightTrack.h" />

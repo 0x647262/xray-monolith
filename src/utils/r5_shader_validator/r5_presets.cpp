@@ -1,137 +1,172 @@
 // r5_presets.cpp : define sets the validator compiles under.
 //
-// Mirrors r5_build_shader_defines (xrRenderPC_R5) for the default R5 boot: the same
-// names, the same values, the same always-on set.
-// the SSFX_* quality values are the ones it clamps (SSR 0..5, water 0..4,
-// water parallax 0..3, IL 0..64, AO 2..8, POM 0..1, SSS dir 1..24, omni 1..12).
-//
-// Not auto-synced: if r5_build_shader_defines gains a define, add it to
-// EngineBase() or pass it with --define NAME=VALUE.
+// Each preset is a set of engine settings run through r5_emit_shader_defines
+// (xrRenderPC_R5/r5_shader_defines.h), the function r5_build_shader_defines
+// compiles with. "engine-default" holds the console variables' built-in
+// defaults on NVIDIA (but for USE_DOF, on here, which the console registration
+// clears), "engine-default-intel" the same on Intel; the others vary the
+// quality settings, within the ranges the console accepts.
 
 #include "r5_validator.h"
+#include "../../Layers/xrRenderPC_R5/r5_shader_defines.h"
 
 namespace r5v
 {
 
-static void Put(DefineList& d, const char* name, const char* value)
+static auto AppendTo(DefineList& d)
 {
-    for (Define& x : d)
-    {
-        if (x.name == name)
-        {
-            x.value = value;
-            return;
-        }
-    }
-    Define def;
-    def.name = name;
-    def.value = value;
-    d.push_back(def);
+    return [&d](const char* name, const char* value) { d.push_back({name, value}); };
 }
 
-// The part of r5_build_shader_defines that does not depend on the console:
-// SMAP/FP16/HW smap flags, branching, VTF, SM_5, the advanced post-process
-// block at its defaults, SKIN_NONE (the skinning mode is -1 at boot).
-static DefineList EngineBase()
+static DefineList Emit(const R5_ShaderDefineSettings& s)
 {
     DefineList d;
-    Put(d, "SMAP_size", "2048");
-    Put(d, "FP16_FILTER", "1");
-    Put(d, "FP16_BLEND", "1");
-    Put(d, "USE_HWSMAP", "1");
-    Put(d, "USE_HWSMAP_PCF", "1");
-    Put(d, "USE_BRANCHING", "1");
-    Put(d, "USE_VTF", "1");
-    Put(d, "USE_MBLUR", "1");
-    Put(d, "SKIN_NONE", "1");
-    Put(d, "USE_SOFT_WATER", "1");
-    Put(d, "USE_SOFT_PARTICLES", "1");
-    Put(d, "USE_DOF", "1");
-    Put(d, "SUN_SHAFTS_QUALITY", "2");
-    Put(d, "SSAO_QUALITY", "3");
-    Put(d, "SUN_QUALITY", "2");
-    Put(d, "ALLOW_STEEPPARALLAX", "1");
-    Put(d, "USE_REFLECTIONS", "1");
-    Put(d, "SMAA_QUALITY", "3");
-    Put(d, "INT_RENDER_NVIDIA", "1");
-    Put(d, "SM_5", "1");
-    Put(d, "SSFX_MODEXE", "1");
-    // The validator does not link xrEngine: keep equal to ShaderBus::version().
-    Put(d, "SHADER_BUS", "8");
-    // r5_build_shader_defines adds it unconditionally, as R4 does.
-    Put(d, "USE_DX11", "1");
-    // r5_build_shader_defines adds it on a device with VK_KHR_fragment_shading_rate.
-    Put(d, "R5_SHADING_RATE", "1");
+    r5_emit_shader_defines(s, AppendTo(d));
     return d;
 }
 
-static void SsfxLow(DefineList& d)
+// The settings every preset starts from: SMAP/FP16/HW smap flags, branching, VTF,
+// SM_5, the advanced post-process block (sun quality high, one step above the
+// built-in default), SKIN_NONE (the skinning mode is -1 at boot). The SSFX
+// values come from the functions below.
+static R5_ShaderDefineSettings EngineBase()
 {
-    Put(d, "SSFX_SSR_QUALITY", "0");
-    Put(d, "SSFX_WATER_QUALITY", "0");
-    Put(d, "SSFX_WATER_PARALLAX", "0");
-    Put(d, "SSFX_IL_QUALITY", "0");
-    Put(d, "SSFX_AO_QUALITY", "2");
-    Put(d, "SSFX_POM_REFINE", "0");
-    Put(d, "SSFX_TERRA_POM_REFINE", "0");
-    Put(d, "SSFX_SSS_DIR_QUALITY", "1");
-    Put(d, "SSFX_SSS_OMNI_QUALITY", "1");
+    R5_ShaderDefineSettings s;
+    s.smap_size = 2048;
+    s.fp16_filter = true;
+    s.fp16_blend = true;
+    s.hw_smap = true;
+    s.hw_smap_pcf = true;
+    s.use_branching = true;
+    s.use_vtf = true;
+    s.mblur = true;
+    s.advancedpp = true;
+    s.soft_water = true;
+    s.soft_particles = true;
+    s.dof = true;
+    s.sunshafts_mode = 2;
+    s.sun_shafts = 2;
+    s.ssao = 3;
+    s.ssao_mode = 2;
+    s.sun_quality = 2;
+    s.steep_parallax = true;
+    s.reflections = true;
+    s.smaa_quality = 3;
+    s.vendor_nvidia = true;
+    s.sm_5 = true;
+    // The validator does not link xrEngine: keep equal to ShaderBus::version().
+    s.shader_bus = 8;
+    // A device with VK_KHR_fragment_shading_rate.
+    s.shading_rate = true;
+    return s;
 }
 
-static void SsfxMid(DefineList& d)
+// What the console variables' built-in defaults add on top of EngineBase() or change in it, on NVIDIA.
+// AMD differs by its vendor define alone. r3_minmax_sm autodetect with sun shafts at 2 turns the min/max
+// shadow map arms on for both. Any other vendor gets no vendor define and keeps those arms off.
+static void EngineDefaults(R5_ShaderDefineSettings& s)
 {
-    Put(d, "SSFX_RAIN_QUALITY", "3");
-    Put(d, "SSFX_INT_GRASS", "1");
-    Put(d, "SSFX_SSR_QUALITY", "3");
-    Put(d, "SSFX_WATER_QUALITY", "2");
-    Put(d, "SSFX_WATER_PARALLAX", "2");
-    Put(d, "SSFX_IL_QUALITY", "16");
-    Put(d, "SSFX_AO_QUALITY", "4");
-    Put(d, "SSFX_POM_REFINE", "1");
-    Put(d, "SSFX_TERRA_POM_REFINE", "1");
-    Put(d, "SSFX_SSS_DIR_QUALITY", "12");
-    Put(d, "SSFX_SSS_OMNI_QUALITY", "6");
+    s.sun_quality = 1;
+    s.minmax_sm = true;
+    s.ssfx_rain_quality = 2;
+    s.ssfx_ssr_quality = 0;
+    s.ssfx_water_quality = 1;
+    s.ssfx_water_parallax = 2;
+    s.ssfx_il_quality = 32;
+    s.ssfx_ao_quality = 4;
+    s.ssfx_pom_refine = 0;
+    s.ssfx_terrain_pom_refine = 0;
+    s.ssfx_sss_dir_quality = 12;
+    s.ssfx_sss_omni_quality = 4;
 }
 
-static void SsfxMax(DefineList& d)
+static void SsfxLow(R5_ShaderDefineSettings& s)
 {
-    Put(d, "SSFX_RAIN_QUALITY", "3");
-    Put(d, "SSFX_INT_GRASS", "1");
-    Put(d, "SSFX_SSR_QUALITY", "5");
-    Put(d, "SSFX_WATER_QUALITY", "4");
-    Put(d, "SSFX_WATER_PARALLAX", "3");
-    Put(d, "SSFX_IL_QUALITY", "64");
-    Put(d, "SSFX_AO_QUALITY", "8");
-    Put(d, "SSFX_POM_REFINE", "1");
-    Put(d, "SSFX_TERRA_POM_REFINE", "1");
-    Put(d, "SSFX_SSS_DIR_QUALITY", "24");
-    Put(d, "SSFX_SSS_OMNI_QUALITY", "12");
+    s.ssfx_ssr_quality = 0;
+    s.ssfx_water_quality = 0;
+    s.ssfx_water_parallax = 0;
+    s.ssfx_il_quality = 16;
+    s.ssfx_ao_quality = 2;
+    s.ssfx_pom_refine = 0;
+    s.ssfx_terrain_pom_refine = 0;
+    s.ssfx_sss_dir_quality = 1;
+    s.ssfx_sss_omni_quality = 1;
+}
+
+static void SsfxMid(R5_ShaderDefineSettings& s)
+{
+    s.ssfx_rain_quality = 2;
+    s.ssfx_int_grass = 1;
+    s.ssfx_ssr_quality = 3;
+    s.ssfx_water_quality = 2;
+    s.ssfx_water_parallax = 2;
+    s.ssfx_il_quality = 16;
+    s.ssfx_ao_quality = 4;
+    s.ssfx_pom_refine = 1;
+    s.ssfx_terrain_pom_refine = 1;
+    s.ssfx_sss_dir_quality = 12;
+    s.ssfx_sss_omni_quality = 6;
+}
+
+static void SsfxMax(R5_ShaderDefineSettings& s)
+{
+    s.ssfx_rain_quality = 2;
+    s.ssfx_int_grass = 1;
+    s.ssfx_ssr_quality = 5;
+    s.ssfx_water_quality = 4;
+    s.ssfx_water_parallax = 3;
+    s.ssfx_il_quality = 64;
+    s.ssfx_ao_quality = 8;
+    s.ssfx_pom_refine = 1;
+    s.ssfx_terrain_pom_refine = 1;
+    s.ssfx_sss_dir_quality = 24;
+    s.ssfx_sss_omni_quality = 12;
 }
 
 bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::string& err)
 {
     out.clear();
 
+    R5_ShaderDefineSettings defaults = EngineBase();
+    EngineDefaults(defaults);
+
+    Preset engine;
+    engine.name = "engine-default";
+    engine.defines = Emit(defaults);
+
+    defaults.vendor_nvidia = false;
+    defaults.minmax_sm = false;
+    Preset intel;
+    intel.name = "engine-default-intel";
+    intel.defines = Emit(defaults);
+
+    R5_ShaderDefineSettings low = EngineBase();
+    SsfxLow(low);
     Preset vanilla;
     vanilla.name = "vanilla";
-    vanilla.defines = EngineBase();
-    SsfxLow(vanilla.defines);
+    vanilla.defines = Emit(low);
 
+    R5_ShaderDefineSettings mid = EngineBase();
+    SsfxMid(mid);
     Preset sss23;
     sss23.name = "gamma-sss23";
-    sss23.defines = EngineBase();
-    SsfxMid(sss23.defines);
+    sss23.defines = Emit(mid);
+
+    // The engine never defines SSFX_BLOOM: a bloom pack does, in check_screenspace_BLOOM.h.
+    // Forced here so that its arms are compiled.
+    const Define ssfxBloom = {"SSFX_BLOOM", "1"};
 
     Preset bloom;
     bloom.name = "gamma-bloom";
     bloom.defines = sss23.defines;
-    Put(bloom.defines, "SSFX_BLOOM", "1");
+    bloom.defines.push_back(ssfxBloom);
 
+    R5_ShaderDefineSettings max = EngineBase();
+    SsfxMax(max);
     Preset sss24;
     sss24.name = "sss24";
-    sss24.defines = EngineBase();
-    SsfxMax(sss24.defines);
-    Put(sss24.defines, "SSFX_BLOOM", "1");
+    sss24.defines = Emit(max);
+    sss24.defines.push_back(ssfxBloom);
 
     // One preset per shadow-map bucket. The engine compiles the point-face shadow-sampling
     // elements and the volumetric passes once per SMAP_size rung (s_smap_bucket_sizes in
@@ -139,14 +174,13 @@ bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::st
     // above (the spot atlas edge) never reaches the 768, 1280 or 1536 bodies. Each rung is
     // emitted as plain decimal (never %04d).
     static const uint32_t smapBuckets[] = {768, 1024, 1280, 1536};
-    auto smapPreset = [](uint32_t size)
+    auto smapPreset = [&low](uint32_t size)
     {
+        R5_ShaderDefineSettings s = low;
+        s.smap_size = size;
         Preset p;
         p.name = "smap-" + std::to_string(size);
-        p.defines = EngineBase();
-        SsfxLow(p.defines);
-        const std::string value = std::to_string(size);
-        Put(p.defines, "SMAP_size", value.c_str());
+        p.defines = Emit(s);
         return p;
     };
 
@@ -156,6 +190,10 @@ bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::st
         none.name = "none";
         out.push_back(none);
     }
+    else if (selector == "engine-default")
+        out.push_back(engine);
+    else if (selector == "engine-default-intel")
+        out.push_back(intel);
     else if (selector == "vanilla")
         out.push_back(vanilla);
     else if (selector == "gamma-sss23")
@@ -171,6 +209,8 @@ bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::st
     }
     else if (selector == "all")
     {
+        out.push_back(engine);
+        out.push_back(intel);
         out.push_back(vanilla);
         out.push_back(sss23);
         out.push_back(bloom);
@@ -178,7 +218,8 @@ bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::st
     }
     else
     {
-        err = "unknown preset '" + selector + "' (vanilla, gamma-sss23, gamma-bloom, sss24, smap-buckets, all, none)";
+        err = "unknown preset '" + selector +
+            "' (engine-default, engine-default-intel, vanilla, gamma-sss23, gamma-bloom, sss24, smap-buckets, all, none)";
         return false;
     }
     return true;
@@ -276,19 +317,18 @@ std::vector<Variant> VariantsFor(const std::string& key, const std::string& sour
         v.push_back(MakeVariant("LM_HEMI+TDETAIL", {"USE_LM_HEMI", "USE_TDETAIL", "USE_TDETAIL_BUMP"}));
 
     // HBAO (r2_ssao_hbao, off by default). Not part of the base set because it
-    // is a console flag, but r5_build_shader_defines emits exactly this when it
-    // is on: USE_HBAO, SSAO_OPT_DATA, and texture2D=Texture2D, which ssao_hbao.ps
-    // needs (it spells `uniform texture2D jitter4;`, rejected by DXC).
+    // is a console flag; these are the engine's AO defines with it on, without
+    // half data or the AMD vectorized path.
     // ssao_blur.ps only mentions USE_HBAO in an #ifndef and fails the same way
     // with or without the define, so the variant would just duplicate its failure.
     const bool ssaoBlur = key.size() >= 12 && 0 == key.compare(key.size() - 12, 12, "ssao_blur.ps");
     if (!ssaoBlur && (Contains(source, "USE_HBAO") || Contains(source, "ssao_hbao")))
     {
-        Variant hv = MakeVariant("HBAO", {"USE_HBAO", "SSAO_OPT_DATA"});
-        Define tex;
-        tex.name = "texture2D";
-        tex.value = "Texture2D";
-        hv.extra.push_back(tex);
+        R5_ShaderDefineSettings ao;
+        ao.ssao_hbao = true;
+        Variant hv;
+        hv.label = "HBAO";
+        r5_emit_ao_defines(ao, AppendTo(hv.extra));
         v.push_back(hv);
     }
 

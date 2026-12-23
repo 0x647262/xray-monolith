@@ -16,8 +16,7 @@
 //   5. Shader bus object masks: the r3 bus_mask*.ps / bus_hidden_resolve.ps sources the
 //      mask renderer binds - shim rules 4/5 leave them alone, the SV_Depth-only resolve and the
 //      #define-main particle shaders compile and reflect, the register(t0)/(s0) cutout and
-//      blend shaders bind where the mask code assumes. RunBusMaskCompat (the --bus-mask-compat
-//      report) lives here too: it shares the reflection helpers.
+//      blend shaders bind where the mask code assumes.
 //   6. HDR10 screenshots: the 16-bit cICP PNG encoder and the PQ -> SDR thumbnail converter of
 //      r5_hdr10_screenshot.cpp, compiled into this project, decoded again with independent CRC / inflate code.
 //   7. SPIR-V post-passes (r5_spirv_invariant_position) on hand-built modules - pure CPU, plus the live
@@ -37,14 +36,11 @@
 #include <spirv_reflect.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <map>
-#include <mutex>
 #include <set>
-#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -142,8 +138,7 @@ const char kBusHiddenResolvePs[] =
 
 // Stand-ins for what those sources include. The real headers need the unpacked shaders.db0 tree, which the
 // selftest does not have; these declare the same names with the shapes the mask shaders use. The corpus
-// declares s_base/smp_base without a register; the explicit t0/s0 here is the stand-in's choice, and
-// --bus-mask-compat is what measures the real corpus.
+// declares s_base/smp_base without a register; the explicit t0/s0 here is the stand-in's choice.
 const char kStandInCommonH[] =
     "struct p_screen { float4 hpos : SV_Position; float2 tc0 : TEXCOORD0; };\n"
     "struct v2p { float4 hpos : SV_Position; float2 tc0 : TEXCOORD0; };\n"
@@ -922,6 +917,13 @@ void RunVfsCases(Checker& c)
         c.expect(vfs.ResolveInclude(".\\.\\shared\\c.h", key) && key == "shared/c.h",
                  "VFS: include falls back to the literal path");
         c.expect(!vfs.ResolveInclude("nothere.h", key), "VFS: unknown include is not found");
+
+        Vfs wrong;
+        VfsStats ws;
+        c.expect(!wrong.AddBase((root / "mods").string(), ws, err), "VFS: a base without r3 is refused");
+        c.expect(!wrong.AddOverlay((root / "mods").string(), ws, err), "VFS: an overlay without r1/r2/r3 is refused");
+        c.expect(!wrong.AddVfsTxt((root / "vfs.txt").string(), (root / "nomods").string(), ws, err),
+                 "VFS: a mods directory that resolves no winner is refused");
     }
     fs::remove_all(root, ec);
 
@@ -930,7 +932,7 @@ void RunVfsCases(Checker& c)
                      "function normal(shader, t_base)\n"
                      "\tshader:begin\t(\"accum_volumetric\", \"accum_volumetric\")\n"
                      "\t-- shader:begin(\"gone\", \"gone\")\n"
-                     "\tshader:begin ( \"dx11\\\\tess\" , 'ps_name' ,\n \"gs_name\" )\n"
+                     "\tshader:begin ( \"dx11\\\\tess\" , 'gs_name' ,\n \"ps_name\" )\n"
                      "end\n",
                      pairs);
     c.expect(pairs.size() == 2, "script: two begin() calls, the commented one skipped");
@@ -939,7 +941,7 @@ void RunVfsCases(Checker& c)
         c.expect(pairs[0].vs == "accum_volumetric" && pairs[0].ps == "accum_volumetric" && pairs[0].line == 2,
                  "script: first pair and its line");
         c.expect(ToLowerSlash(pairs[1].vs) == "dx11/tess" && pairs[1].ps == "ps_name" && pairs[1].gs == "gs_name",
-                 "script: escaped backslash, single quotes, three arguments across lines");
+                 "script: escaped backslash, single quotes, (vs, gs, ps) across lines");
     }
 
     // binding windows: 3 classes x 6 stages x 128 slots from 512, b windows of 16 from 256
@@ -2086,6 +2088,45 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         c.expect(built && !atan2Left, "live R8: the module has no GLSL.std.450 Atan2");
     }
 
+    // Rule 8 on matrices: every element gets its own expansion. The expansion takes |x| and |y|, so a float3x3
+    // call is 18 FAbs; a matrix converted to the scalar overload leaves 2.
+    {
+        std::vector<uint8_t> spirv;
+        std::string errors;
+        const DefineList none;
+        const bool built = worker.Compile(vfs, "r3/atan2_matrix.ps",
+            "cbuffer cb : register(b0) { float3x3 a; float3x3 b; }\n"
+            "float4 main() : SV_Target { float3x3 r = atan2(a, b); return float4(r[0] + r[1] * 2 + r[2] * 4, 1); }\n",
+            "ps_5_0", none, 3, spirv, errors) == DxcWorker::COMPILED;
+        c.expect(built, std::string("live R8: atan2 of a float3x3 compiles") + (built ? "" : ": " + errors));
+        uint32_t fabsCount = 0;
+        if (built && spirv.size() >= 20 && spirv.size() % 4 == 0)
+        {
+            const u32* w = reinterpret_cast<const u32*>(spirv.data());
+            const size_t count = spirv.size() / 4;
+            for (size_t k = 5; k < count;)
+            {
+                const u32 len = w[k] >> 16;
+                if (len == 0)
+                    break;
+                if ((w[k] & 0xFFFF) == 12 /*OpExtInst*/ && len >= 5 && w[k + 4] == 4 /*GLSL.std.450 FAbs*/)
+                    ++fabsCount;
+                k += len;
+            }
+        }
+        c.expect(built && fabsCount == 18, "live R8: all nine elements of a float3x3 atan2 are computed");
+    }
+
+    // A legacy entry name compiles as the engine compiles it
+    {
+        std::vector<uint8_t> spirv;
+        std::string errors;
+        const DefineList none;
+        const bool built = worker.Compile(vfs, "r3/legacy.ps", "float4 main_ps_2_0() : SV_Target { return 1; }\n",
+                                          "ps_5_0", none, 1, spirv, errors) == DxcWorker::COMPILED;
+        c.expect(built, std::string("live: a main_ps_2_0 shader compiles") + (built ? "" : ": " + errors));
+    }
+
     // binding windows: t/s/u classes, a StructuredBuffer (t) next to an RWStructuredBuffer (u), b window
     static const char kWindows[] =
         "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
@@ -2101,7 +2142,45 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         c.expect(ok, std::string("live: window test shader compiles") + (ok ? "" : ": " + err));
         c.expect(ok && info.drops == 0 && !HasSeverity(info.issues, SEV_FAIL),
                  "live: bindings in their stage windows report no drops");
-        c.expect(ok && info.set0Descriptors == 5, "live: set-0 descriptor count (cb, t0, sb, s0, ub)");
+        c.expect(ok && info.drawDescriptors == 5, "live: per-draw descriptor count (cb, t0, sb, s0, ub)");
+    }
+    {
+        // 70 textures and a sampler in two bindings: over the limit only when every element counts
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, "array_count.ps",
+            "Texture2D t[70] : register(t0); SamplerState s0 : register(s0);\n"
+            "float4 main(float4 pos : SV_Position) : SV_Target { return t[69].Sample(s0, pos.xy); }\n",
+            "ps_5_0", info, err);
+        c.expect(ok && info.drawDescriptors == 71 && HasSeverity(info.issues, SEV_FAIL),
+                 std::string("live: each element of a resource array is a per-draw descriptor") + (ok ? "" : ": " + err));
+    }
+    {
+        // DXC puts `b` on the binding after `a`'s one, which is the slot of a[1]
+        StageInfo overlapped, alone;
+        const bool ok =
+            BuildStage(worker, vfs, "array_overlap.ps",
+                "Texture2D a[4]; Texture2D b; SamplerState s0 : register(s0);\n"
+                "float4 main(float4 pos : SV_Position) : SV_Target"
+                " { return a[3].Sample(s0, pos.xy) + b.Sample(s0, pos.xy); }\n",
+                "ps_5_0", overlapped, err) &&
+            BuildStage(worker, vfs, "array_alone.ps",
+                "Texture2D a[4]; SamplerState s0 : register(s0);\n"
+                "float4 main(float4 pos : SV_Position) : SV_Target { return a[3].Sample(s0, pos.xy); }\n",
+                "ps_5_0", alone, err);
+        c.expect(ok, std::string("live: resource array shaders compile") + (ok ? "" : ": " + err));
+        c.expect(ok && HasSeverity(overlapped.issues, SEV_FAIL),
+                 "live: a resource array covering another resource's binding is a failure");
+        c.expect(ok && alone.drawDescriptors == 5 && !HasSeverity(alone.issues, SEV_FAIL),
+                 "live: a resource array with its slots to itself passes");
+    }
+    {
+        StageInfo info;
+        const bool ok = BuildStage(worker, vfs, "canon.ps",
+            "Texture2D t0; SamplerState smp_nofilter;\n"
+            "float4 main(float4 pos : SV_Position) : SV_Target { return t0.Sample(smp_nofilter, pos.xy); }\n",
+            "ps_5_0", info, err);
+        c.expect(ok && info.drawDescriptors == 1,
+                 std::string("live: a canonical sampler is not a per-draw descriptor") + (ok ? "" : ": " + err));
     }
     {
         StageInfo info;
@@ -2167,6 +2246,120 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
         CrossStageCheck(vsTc, psTc, issues);
         c.expect(!HasSeverity(issues, SEV_FAIL) && !HasSeverity(issues, SEV_WARN),
                  "cross-stage: matching TEXCOORD0 passes clean");
+
+        // TEXCOORD1 sits at Location 0 for the PS and Location 1 for the VS, over a float: the engine's retarget
+        // territory, so not a failure here
+        StageInfo vsTwo, psSecond;
+        const bool okTwo = BuildStage(worker, vfs, "cross2.vs",
+            "struct VO { float a : TEXCOORD0; uint b : TEXCOORD1; float4 pos : SV_Position; };\n"
+            "VO main(float4 p : POSITION) { VO o; o.a = p.x; o.b = 1; o.pos = p; return o; }\n",
+            "vs_5_0", vsTwo, err);
+        const bool okSecond = BuildStage(worker, vfs, "cross2.ps",
+            "float4 main(nointerpolation uint b : TEXCOORD1) : SV_Target { return b; }\n", "ps_5_0", psSecond, err);
+        issues.clear();
+        if (okTwo && okSecond)
+            CrossStageCheck(vsTwo, psSecond, issues);
+        c.expect(okTwo && okSecond && !HasSeverity(issues, SEV_FAIL) && HasSeverity(issues, SEV_WARN),
+                 "cross-stage: a semantic written at another Location is a warning");
+
+        // arrays: the engine neither moves, fills nor pads one, so a shape mismatch is a failure even though the
+        // semantic is written
+        StageInfo vsArray, psSame, psLonger, psShorter;
+        const bool okArrays =
+            BuildStage(worker, vfs, "cross_array.vs",
+                "struct VO { float4 a[3] : TEXCOORD0; float4 pos : SV_Position; };\n"
+                "VO main(float4 p : POSITION) { VO o; o.a[0] = p; o.a[1] = p; o.a[2] = p; o.pos = p; return o; }\n",
+                "vs_5_0", vsArray, err) &&
+            BuildStage(worker, vfs, "cross_array3.ps",
+                "float4 main(float4 a[3] : TEXCOORD0) : SV_Target { return a[0] + a[1] + a[2]; }\n",
+                "ps_5_0", psSame, err) &&
+            BuildStage(worker, vfs, "cross_array4.ps",
+                "float4 main(float4 a[4] : TEXCOORD0) : SV_Target { return a[0] + a[1] + a[2] + a[3]; }\n",
+                "ps_5_0", psLonger, err) &&
+            BuildStage(worker, vfs, "cross_array2.ps",
+                "float4 main(float4 a[2] : TEXCOORD0) : SV_Target { return a[0] + a[1]; }\n",
+                "ps_5_0", psShorter, err);
+        c.expect(okArrays, std::string("live: arrayed cross-stage shaders compile") + (okArrays ? "" : ": " + err));
+        if (okArrays)
+        {
+            issues.clear();
+            CrossStageCheck(vsArray, psSame, issues);
+            c.expect(issues.empty(), "cross-stage: matching arrays pass clean");
+            issues.clear();
+            CrossStageCheck(vsArray, psLonger, issues);
+            c.expect(HasSeverity(issues, SEV_FAIL), "cross-stage: a longer PS array is a failure");
+            issues.clear();
+            CrossStageCheck(vsArray, psShorter, issues);
+            c.expect(HasSeverity(issues, SEV_FAIL), "cross-stage: a shorter PS array is a failure");
+        }
+
+        // matrices take one Location per column: an array of them is compared by its whole span, and a matrix is no
+        // more movable than an array
+        StageInfo vsMatArray, vsVecArray, vsMatMoved, psMatArray, psMat;
+        const bool okMatrices =
+            BuildStage(worker, vfs, "cross_mat_array.vs",
+                "struct VO { float3x3 m[2] : TEXCOORD0; float4 pos : SV_Position; };\n"
+                "VO main(float4 p : POSITION) { VO o; o.m[0] = (float3x3)p.x; o.m[1] = (float3x3)p.y; o.pos = p;"
+                " return o; }\n",
+                "vs_5_0", vsMatArray, err) &&
+            BuildStage(worker, vfs, "cross_vec_array.vs",
+                "struct VO { float3 m[2] : TEXCOORD0; float4 pos : SV_Position; };\n"
+                "VO main(float4 p : POSITION) { VO o; o.m[0] = p.xyz; o.m[1] = p.yzx; o.pos = p; return o; }\n",
+                "vs_5_0", vsVecArray, err) &&
+            BuildStage(worker, vfs, "cross_mat_moved.vs",
+                "struct VO { float a : TEXCOORD0; float3x3 m : TEXCOORD1; float4 pos : SV_Position; };\n"
+                "VO main(float4 p : POSITION) { VO o; o.a = p.x; o.m = (float3x3)p.y; o.pos = p; return o; }\n",
+                "vs_5_0", vsMatMoved, err) &&
+            BuildStage(worker, vfs, "cross_mat_array.ps",
+                "float4 main(float3x3 m[2] : TEXCOORD0) : SV_Target { return float4(m[0][0] + m[1][2], 1); }\n",
+                "ps_5_0", psMatArray, err) &&
+            BuildStage(worker, vfs, "cross_mat.ps",
+                "float4 main(float3x3 m : TEXCOORD1) : SV_Target { return float4(m[0] + m[2], 1); }\n",
+                "ps_5_0", psMat, err);
+        c.expect(okMatrices, std::string("live: matrix cross-stage shaders compile") + (okMatrices ? "" : ": " + err));
+        if (okMatrices)
+        {
+            issues.clear();
+            CrossStageCheck(vsMatArray, psMatArray, issues);
+            c.expect(issues.empty(), "cross-stage: matching matrix arrays pass clean");
+            issues.clear();
+            CrossStageCheck(vsVecArray, psMatArray, issues);
+            c.expect(HasSeverity(issues, SEV_FAIL), "cross-stage: a matrix array over a vector array is a failure");
+            issues.clear();
+            CrossStageCheck(vsMatMoved, psMat, issues);
+            c.expect(HasSeverity(issues, SEV_FAIL), "cross-stage: a matrix at another Location is a failure");
+        }
+    }
+
+    // an input the zero-fill replaces is still reported when the producer writes its semantic elsewhere
+    {
+        const DefineList none;
+        std::vector<uint8_t> psSpv, vsSpv;
+        std::string e1, e2;
+        const bool ok =
+            worker.Compile(vfs, "filled.ps",
+                "float4 main(float4 pos : SV_Position, float2 a : TEXCOORD0, float2 b : TEXCOORD1) : SV_Target"
+                " { return float4(a, b); }\n",
+                "ps_5_0", none, 1, psSpv, e1) == DxcWorker::COMPILED &&
+            worker.Compile(vfs, "filled.vs",
+                "struct VO { float2 b : TEXCOORD1; float4 pos : SV_Position; };\n"
+                "VO main(float4 p : POSITION) { VO o; o.b = p.xy; o.pos = p; return o; }\n",
+                "vs_5_0", none, 1, vsSpv, e2) == DxcWorker::COMPILED;
+        StageInfo psInfo, vsInfo, repaired;
+        std::string e3;
+        const bool linked = ok && ReflectSpirv(psSpv, R5_VK_STAGE_PIXEL, psInfo, e3) &&
+            ReflectSpirv(vsSpv, R5_VK_STAGE_VERTEX, vsInfo, e3) && RepairPixelInputs(vsSpv, psSpv, repaired);
+        c.expect(linked, std::string("live: moved-semantic shaders compile and are repaired") + (ok ? "" : ": " + e1 + e2));
+        if (linked)
+        {
+            std::vector<Issue> issues;
+            CrossStageCheck(vsInfo, repaired, issues, &psInfo);
+            c.expect(std::any_of(issues.begin(), issues.end(), [](const Issue& i) {
+                         return i.sev == SEV_WARN && i.text.find("TEXCOORD1") != std::string::npos &&
+                             i.text.find("reads zero") != std::string::npos;
+                     }),
+                     "cross-stage: a zero-filled input whose semantic sits at another Location is reported");
+        }
     }
 
     // interface zero-fill (vkInterfaceFill): the models_selflight -> accum_emissive shape. D3D11 reads a PS input
@@ -2204,6 +2397,10 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
             xr_vector<u32> untouched;
             c.expect((cand & ~vsTcOut) == 0 && !r5_spirv_zero_fill_inputs(ps, psN, cand & ~vsTcOut, untouched),
                      "zero-fill: a matched interface needs no rewrite");
+            StageInfo repaired, unrepaired;
+            c.expect(RepairPixelInputs(vsNoneSpv, psSpv, repaired) && repaired.inputs.empty() &&
+                         !RepairPixelInputs(vsTcSpv, psSpv, unrepaired),
+                     "pair check: the pixel inputs are repaired only where the engine would");
 
             std::vector<uint8_t> bytes(patched.size() * sizeof(u32));
             memcpy(bytes.data(), patched.data(), bytes.size());
@@ -2512,239 +2709,10 @@ int RunSelfTest(const DxcShared* dxc)
     else
         printf("  live DXC:     skipped (dxcompiler.dll not found)\n");
 
-    printf("selftest: %d checks, %d failed - %s\n", c.checks, c.failed, c.failed == 0 ? "PASS" : "FAIL");
+    printf("selftest: %d checks, %d failed - %s\n", c.checks, c.failed,
+           c.failed != 0 ? "FAIL" : dxc ? "PASS" : "INCOMPLETE");
     SetQuietLog(false);
     return c.failed;
-}
-
-// ---------------------------------------------------------------------------
-// --bus-mask-compat: does each bus_mask*.ps fit the descriptor layout of the pass it would replace?
-//
-// R5 builds a draw's descriptor layout from the constant table bound with the pixel shader (the source pass's
-// table), and D3D11-style "swap only the pixel shader" is valid only when
-// the mask shader's texture / sampler bindings are a subset of that table at the SAME binding numbers. This
-// compiles every bus_mask*.ps and every other r3 pixel shader of the VFS and reports, per mask shader, how
-// many corpus shaders it is a subset of. The "relevant" column narrows the corpus to the shaders the mask
-// is meant to replace (cutout: *_aref, particle masks: *particle*, others: everything). A report: it exits
-// 0 whatever the counts say, and 1 only when a bus_mask*.ps itself fails to compile.
-// ---------------------------------------------------------------------------
-namespace
-{
-typedef std::set<uint32_t> BindSet; // (class << 16) | slot; class 0 = t, 1 = s, 3 = outside every window
-
-BindSet SlotsOf(const std::vector<ReflectedBinding>& bindings)
-{
-    BindSet s;
-    for (const ReflectedBinding& b : bindings)
-    {
-        int cls = -1;
-        switch (b.type)
-        {
-        case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER:
-            cls = 1;
-            break;
-        case SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-        case SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-        case SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-            cls = 0;
-            break;
-        default:
-            break;
-        }
-        if (cls < 0)
-            continue;
-        const uint32_t base = r5_vk_resource_binding_base(cls == 0 ? R5_VK_RESOURCE_TEXTURE : R5_VK_RESOURCE_SAMPLER,
-                                                          R5_VK_STAGE_PIXEL);
-        if (b.binding >= base && b.binding < base + R5_VK_RESOURCE_SLOT_COUNT)
-            s.insert((uint32_t(cls) << 16) | (b.binding - base));
-        else
-            s.insert((3u << 16) | b.binding);
-    }
-    return s;
-}
-
-std::string SlotsText(const BindSet& s)
-{
-    if (s.empty())
-        return "nothing";
-    std::string t;
-    for (uint32_t v : s)
-    {
-        const uint32_t cls = v >> 16;
-        t += (t.empty() ? "" : " ");
-        t += cls == 0 ? "t" : cls == 1 ? "s" : "?";
-        t += std::to_string(v & 0xFFFFu);
-    }
-    return t;
-}
-
-struct CompatJob
-{
-    std::string key;
-    bool mask = false;
-    bool compiled = false;
-    bool blank = false;
-    std::string error;
-    BindSet slots;
-};
-} // namespace
-
-int RunBusMaskCompat(const DxcShared* dxc, const Vfs& vfs, const DefineList& defines, int threads, int optLevel,
-                     const std::string& corpusFilter, bool verbose)
-{
-    static const char* const psExt[] = {".ps"};
-    std::vector<CompatJob> jobs;
-    size_t maskCount = 0;
-    for (const std::string& key : vfs.KeysWithExt(psExt, 1))
-    {
-        if (key.compare(0, 3, "r3/") != 0)
-            continue;
-        CompatJob j;
-        j.key = key;
-        if (key.compare(0, 11, "r3/bus_mask") == 0)
-        {
-            j.mask = true;
-            ++maskCount;
-        }
-        else if (key.compare(0, 7, "r3/bus_") == 0 || key.find("_msaa") != std::string::npos ||
-                 (!corpusFilter.empty() && key.find(corpusFilter) == std::string::npos))
-            continue; // the bus helpers are not a pass to replace; R5 pins MSAA off
-        jobs.push_back(std::move(j));
-    }
-    if (!maskCount)
-    {
-        fprintf(stderr, "error: no r3/bus_mask*.ps in the VFS - pass the gamedata directory that holds them\n");
-        return 2;
-    }
-    if (jobs.size() == maskCount)
-    {
-        fprintf(stderr, "error: no corpus pixel shaders to compare against - add --base <unpacked shaders.db0 tree>\n");
-        return 2;
-    }
-
-    std::atomic<size_t> next(0);
-    std::atomic<bool> initFailed(false);
-    std::string initError;
-    std::mutex errMutex;
-    int n = threads > 0 ? threads : int(std::thread::hardware_concurrency());
-    n = std::max(1, std::min(n, 64));
-    n = int(std::min<size_t>(size_t(n), jobs.size()));
-    auto work = [&]() {
-        DxcWorker worker;
-        std::string werr;
-        if (!worker.Init(dxc, werr))
-        {
-            std::lock_guard<std::mutex> lock(errMutex);
-            initError = werr;
-            initFailed = true;
-            return;
-        }
-        std::vector<uint8_t> spirv;
-        for (;;)
-        {
-            const size_t i = next.fetch_add(1);
-            if (i >= jobs.size())
-                break;
-            CompatJob& j = jobs[i];
-            std::string source;
-            if (!vfs.Read(j.key, source))
-            {
-                j.error = "unreadable";
-                continue;
-            }
-            spirv.clear();
-            const DxcWorker::Result r = worker.Compile(vfs, j.key, source, "ps_5_0", defines, optLevel, spirv, j.error);
-            if (r == DxcWorker::BLANK)
-            {
-                j.blank = true;
-                continue;
-            }
-            if (r != DxcWorker::COMPILED)
-                continue;
-            std::vector<ReflectedBinding> bindings;
-            if (!ReflectBindingsOfSpirv(spirv, bindings, j.error))
-                continue;
-            j.compiled = true;
-            j.slots = SlotsOf(bindings);
-        }
-    };
-    std::vector<std::thread> pool;
-    for (int i = 0; i < n; ++i)
-        pool.emplace_back(work);
-    for (std::thread& t : pool)
-        t.join();
-    if (initFailed)
-    {
-        fprintf(stderr, "error: %s\n", initError.c_str());
-        return 2;
-    }
-
-    size_t corpusOk = 0, corpusFailed = 0;
-    for (const CompatJob& j : jobs)
-        if (!j.mask)
-        {
-            if (j.compiled)
-                ++corpusOk;
-            else if (!j.blank)
-                ++corpusFailed;
-        }
-
-    printf("bus-mask-compat: %zu mask shader(s) against %zu corpus pixel shader(s) (%zu failed to compile and are skipped)\n",
-           maskCount, corpusOk, corpusFailed);
-    printf("  a mask shader is Option-A safe (pixel-shader swap) for a pass when its texture/sampler slots are a subset of "
-           "that pass's pixel shader's\n\n");
-
-    int maskFailures = 0;
-    size_t unsafeMasks = 0;
-    for (const CompatJob& m : jobs)
-    {
-        if (!m.mask)
-            continue;
-        const std::string shortName = m.key.substr(3);
-        if (!m.compiled)
-        {
-            printf("FAIL %-34s does not compile%s\n%s", shortName.c_str(), m.blank ? " (blank source)" : "",
-                   m.error.empty() ? "" : ("      " + m.error.substr(0, m.error.find('\n')) + "\n").c_str());
-            ++maskFailures;
-            continue;
-        }
-        const char* relevant = m.key.find("cutout") != std::string::npos ? "_aref"
-                               : m.key.find("particle") != std::string::npos ? "particle" : "";
-        size_t allSubset = 0, allTotal = 0, relSubset = 0, relTotal = 0;
-        std::vector<const CompatJob*> relBad;
-        for (const CompatJob& p : jobs)
-        {
-            if (p.mask || !p.compiled)
-                continue;
-            const bool subset = std::includes(p.slots.begin(), p.slots.end(), m.slots.begin(), m.slots.end());
-            ++allTotal;
-            allSubset += subset;
-            if (!*relevant || p.key.find(relevant) != std::string::npos)
-            {
-                ++relTotal;
-                relSubset += subset;
-                if (!subset)
-                    relBad.push_back(&p);
-            }
-        }
-        const bool safe = relTotal > 0 && relSubset == relTotal;
-        if (!safe)
-            ++unsafeMasks;
-        printf("%s %-34s needs %-12s subset of %zu/%zu corpus; relevant (%s) %zu/%zu%s\n", safe ? "ok  " : "WARN",
-               shortName.c_str(), SlotsText(m.slots).c_str(), allSubset, allTotal, *relevant ? relevant : "all",
-               relSubset, relTotal, relTotal == 0 ? "  (no relevant shader in the corpus)" : "");
-        const size_t show = verbose ? relBad.size() : std::min<size_t>(relBad.size(), 5);
-        for (size_t i = 0; i < show; ++i)
-            printf("       not a subset of %-40s which binds %s\n", relBad[i]->key.substr(3).c_str(),
-                   SlotsText(relBad[i]->slots).c_str());
-        if (show < relBad.size())
-            printf("       ... %zu more (-v lists all)\n", relBad.size() - show);
-    }
-
-    printf("\nbus-mask-compat summary: %zu mask shader(s), %d compile failure(s), %zu with relevant passes it does not fit "
-           "(those need the merged (src_vs, mask_ps) constant table, Option B-light)\n",
-           maskCount, maskFailures, unsafeMasks);
-    return maskFailures ? 1 : 0;
 }
 
 } // namespace r5v

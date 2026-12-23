@@ -141,7 +141,7 @@ void AddUberDefferPairs(std::vector<RawPair>& out)
                         }
 }
 
-void AddScriptPairs(const Vfs& vfs, std::vector<RawPair>& out)
+bool AddScriptPairs(const Vfs& vfs, std::vector<RawPair>& out, std::string& err)
 {
     static const char* const scriptExt[] = {".s"};
     for (const std::string& skey : vfs.KeysWithExt(scriptExt, 1))
@@ -150,7 +150,10 @@ void AddScriptPairs(const Vfs& vfs, std::vector<RawPair>& out)
             continue;
         std::string text;
         if (!vfs.Read(skey, text))
-            continue;
+        {
+            err = "cannot read " + skey + " (" + *vfs.Find(skey) + ")";
+            return false;
+        }
         std::vector<PassPair> pairs;
         ParseScriptPairs(skey, text, pairs);
         for (const PassPair& pp : pairs)
@@ -164,20 +167,26 @@ void AddScriptPairs(const Vfs& vfs, std::vector<RawPair>& out)
             out.push_back(p);
         }
     }
+    return true;
 }
 
 // r_Pass("vs", "ps") and r_Pass("vs", "gs", "ps") literals of the engine's C++.
-void AddCppPairs(const std::string& dir, std::vector<RawPair>& out)
+bool AddCppPairs(const std::string& dir, std::vector<RawPair>& out, std::string& err)
 {
     static const std::regex re("r_Pass\\s*\\(\\s*\"([^\"]+)\"\\s*,\\s*\"([^\"]+)\"\\s*(?:,\\s*\"([^\"]+)\")?");
+    const size_t before = out.size();
     std::error_code ec;
     for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
     {
-        if (!it->is_regular_file(ec) || it->path().extension() != ".cpp")
+        std::error_code fec;
+        if (!it->is_regular_file(fec) || it->path().extension() != ".cpp")
             continue;
         std::string text;
         if (!ReadFile(it->path().string(), text))
-            continue;
+        {
+            err = "cannot read " + it->path().string();
+            return false;
+        }
         size_t pos = 0, line = 0;
         while (pos < text.size())
         {
@@ -209,6 +218,17 @@ void AddCppPairs(const std::string& dir, std::vector<RawPair>& out)
             out.push_back(p);
         }
     }
+    if (ec)
+    {
+        err = "cannot scan --fxc-src " + dir + ": " + ec.message();
+        return false;
+    }
+    if (out.size() == before)
+    {
+        err = "no r_Pass literal in any .cpp under --fxc-src " + dir;
+        return false;
+    }
+    return true;
 }
 
 bool AddFilePairs(const std::string& path, std::vector<RawPair>& out, std::string& err)
@@ -293,26 +313,6 @@ const char* ProfileFor(const std::string& key)
     if (EndsWith(key, ".gs")) return "gs_5_0";
     if (EndsWith(key, ".ds")) return "ds_5_0";
     return nullptr;
-}
-
-// The entry the engine's resource manager picks from the source text
-// (dx10ResourceManager_Resources.cpp); everything in r3 uses "main".
-std::string EntryFor(const std::string& key, const std::string& source)
-{
-    std::string e = "main";
-    if (EndsWith(key, ".vs"))
-    {
-        for (const char* n : {"main_vs_1_1", "main_vs_2_0"})
-            if (source.find(n) != std::string::npos)
-                e = n;
-    }
-    else if (EndsWith(key, ".ps"))
-    {
-        for (const char* n : {"main_ps_1_1", "main_ps_1_2", "main_ps_1_3", "main_ps_1_4", "main_ps_2_0"})
-            if (source.find(n) != std::string::npos)
-                e = n;
-    }
-    return e;
 }
 
 std::string DefinesKey(const DefineList& defines)
@@ -406,11 +406,13 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
     // ---- pairs
     std::vector<RawPair> raw;
     std::string err;
-    AddScriptPairs(vfs, raw);
+    bool sourced = AddScriptPairs(vfs, raw, err);
     AddUberDefferPairs(raw);
-    if (!opt.srcDir.empty())
-        AddCppPairs(opt.srcDir, raw);
-    if (!opt.pairsFile.empty() && !AddFilePairs(opt.pairsFile, raw, err))
+    if (sourced && !opt.srcDir.empty())
+        sourced = AddCppPairs(opt.srcDir, raw, err);
+    if (sourced && !opt.pairsFile.empty())
+        sourced = AddFilePairs(opt.pairsFile, raw, err);
+    if (!sourced)
     {
         fprintf(stderr, "error: %s\n", err.c_str());
         return 2;
@@ -452,7 +454,11 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
         if (!seen.insert(id).second)
             continue;
         std::string src;
-        vfs.Read(r.vsKey, src);
+        if (!vfs.Read(r.vsKey, src))
+        {
+            fprintf(stderr, "error: cannot read %s (%s)\n", r.vsKey.c_str(), vfs.Find(r.vsKey)->c_str());
+            return 2;
+        }
         r.variants = VariantsFor(r.vsKey, src, opt.permute);
         pairs.push_back(std::move(r));
     }
@@ -468,6 +474,7 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
     std::vector<Record> records(tasks.size());
     std::atomic<size_t> next(0);
     std::atomic<bool> workerFailed(false);
+    std::atomic<bool> readFailed(false), emitFailed(false);
     std::string workerError;
     std::mutex errLock;
     std::atomic<uint32_t> serialiseBad(0);
@@ -486,6 +493,14 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
             workerFailed = true;
             return;
         }
+        // A stage source that is in the VFS but cannot be read fails the run, not just its records.
+        auto readSource = [&](const std::string& key, std::string& source) {
+            if (vfs.Read(key, source))
+                return true;
+            if (!readFailed.exchange(true))
+                Msg("error: cannot read %s (%s)", key.c_str(), vfs.Find(key)->c_str());
+            return false;
+        };
         // One stage of one define set, DXC side. Cached across pairs and variants.
         auto dxcStage = [&](const std::string& key, const DefineList& defines) -> std::shared_ptr<DxcStage> {
             const std::string id = key + "|" + DefinesKey(defines);
@@ -497,11 +512,15 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
             }
             auto st = std::make_shared<DxcStage>();
             std::string source;
-            vfs.Read(key, source);
+            const bool read = readSource(key, source);
             std::vector<uint8_t> spirv;
             std::string errors;
-            const DxcWorker::Result r = worker.Compile(vfs, key, source, ProfileFor(key), defines, opt.optLevel, spirv, errors);
-            if (r != DxcWorker::COMPILED)
+            const DxcWorker::Result r = read
+                ? worker.Compile(vfs, key, source, ProfileFor(key), defines, opt.optLevel, spirv, errors)
+                : DxcWorker::FAILED_COMPILE;
+            if (!read)
+                st->error = "cannot read the source";
+            else if (r != DxcWorker::COMPILED)
                 st->error = r == DxcWorker::BLANK ? "blank source" : "DXC: " + errors.substr(0, errors.find('\n'));
             else if (0 != spirv.size() % 4)
                 st->error = "odd SPIR-V size";
@@ -528,16 +547,15 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
             }
             auto st = std::make_shared<FxcStage>();
             std::string source;
-            vfs.Read(key, source);
+            readSource(key, source);
             R5FxcDefines fd;
             for (const Define& d : defines)
                 if (!d.name.empty() && !r5_fxc_skips_define(d.name.c_str()))
                     fd.emplace_back(d.name, d.value);
             xr_vector<std::pair<xr_string, uint64_t>> closure;
             xr_string e;
-            const std::string entry = EntryFor(key, source);
-            st->ok = r5_fxc_compile_signature(source.data(), source.size(), entry.c_str(), ProfileFor(key), fd, includes,
-                                              st->sig, closure, e);
+            st->ok = r5_fxc_compile_signature(source.data(), source.size(), EntryPointFor(key, source), ProfileFor(key),
+                                              fd, includes, st->sig, closure, e);
             if (!st->ok)
                 st->error = "FXC: " + e.substr(0, e.find('\n'));
             else
@@ -650,11 +668,9 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
                             if (c == '/' || c == '\\' || c == ':')
                                 c = '-';
                         name += (var.label.empty() ? "" : "." + var.label) + ".ps.spv";
-                        if (FILE* f = fopen((opt.emitDir + "\\" + name).c_str(), "wb"))
-                        {
-                            fwrite(cur->data(), 4, cur->size(), f);
-                            fclose(f);
-                        }
+                        const std::string path = opt.emitDir + "\\" + name;
+                        if (!WriteBytes(path, cur->data(), cur->size() * sizeof(u32)) && !emitFailed.exchange(true))
+                            Msg("error: cannot write %s", path.c_str());
                     }
                 }
             }
@@ -846,8 +862,18 @@ int RunFxcLink(const DxcShared* dxc, const Vfs& vfs, const std::vector<Preset>& 
     const bool failed = retargetedStillBad > 0 || reticleBad > 0 || gateMisses > 0 || roundTripBad > 0 ||
         serialiseBad.load() > 0 ||
         (after.Disagree() > before.Disagree());
-    rep += Fmt("RESULT: %s\n", failed ? "FAIL" : "PASS");
+    const bool nothingCompiled = records.size() == fxcFail;
+    const bool filesFailed = readFailed || emitFailed;
+    rep += Fmt("RESULT: %s\n", failed || nothingCompiled || filesFailed ? "FAIL" : "PASS");
     fputs(rep.c_str(), stdout);
+    if (nothingCompiled)
+    {
+        fprintf(stderr, "error: no vertex/pixel pair was compiled (%u records, all failed or none matched): "
+                        "check --base, the overlays and --filter\n", unsigned(records.size()));
+        return 2;
+    }
+    if (filesFailed)
+        return 2;
     return failed ? 1 : 0;
 }
 

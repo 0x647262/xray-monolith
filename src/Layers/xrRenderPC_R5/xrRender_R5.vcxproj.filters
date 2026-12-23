@@ -228,6 +228,9 @@
     <ClInclude Include="r5_vk_demand.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_shader_defines.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="r5_clamp.h">
       <Filter>R5</Filter>
     </ClInclude>

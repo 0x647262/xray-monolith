@@ -85,6 +85,8 @@
     <ClInclude Include="r5_validator.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkBindingLayout.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkDxcCanonArgs.h" />
+    <ClInclude Include="..\..\Layers\xrRenderPC_R5\r5_clamp.h" />
+    <ClInclude Include="..\..\Layers\xrRenderPC_R5\r5_shader_defines.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkHash.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkDepthLayoutPlan.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkSpvSetRemap.h" />

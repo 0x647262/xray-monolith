@@ -23,6 +23,8 @@ namespace r5v
 // Lower case, '\\' -> '/', leading "./" stripped: the VFS key spelling.
 std::string ToLowerSlash(const std::string& s);
 bool ReadFile(const std::string& path, std::string& out);
+// Creates or replaces `path`. FALSE when it cannot be opened or written in full.
+bool WriteBytes(const std::string& path, const void* data, size_t size);
 bool EndsWith(const std::string& s, const char* suffix);
 // printf into a std::string (1 KiB cap).
 std::string Fmt(const char* format, ...);
@@ -67,12 +69,13 @@ public:
     size_t Size() const { return m_files.size(); }
 
 private:
-    void AddTree(const std::string& root, uint32_t& counter);
+    // FALSE when a directory under `root` cannot be read.
+    bool AddTree(const std::string& root, uint32_t& counter, std::string& err);
     std::unordered_map<std::string, std::string> m_files;
 };
 
 // ---------------------------------------------------------------------------
-// .s scripts: shader:begin("<vs>", "<ps>"[, "<gs>"])
+// .s scripts: shader:begin("<vs>", "<ps>") or shader:begin("<vs>", "<gs>", "<ps>")
 // ---------------------------------------------------------------------------
 struct PassPair
 {
@@ -99,7 +102,7 @@ struct Preset
     std::string name;
     DefineList defines;
 };
-// selector: vanilla | gamma-sss23 | gamma-bloom | sss24 | smap-buckets | all
+// selector: engine-default | engine-default-intel | vanilla | gamma-sss23 | gamma-bloom | sss24 | smap-buckets | all | none
 bool BuildPresets(const std::string& selector, std::vector<Preset>& out, std::string& err);
 
 // One compile permutation of a shader on top of a preset (skinning, tessellation, ...).
@@ -144,6 +147,9 @@ struct IoVar
     uint32_t location = 0;
     uint32_t base = IO_FLOAT;
     uint32_t comps = 4;
+    uint32_t arraySize = 0; // elements of the array declared here, 0 = not an array
+    uint32_t slots = 1;     // Locations the whole variable takes, matrix columns included
+    uint32_t slot = 0;      // which of those sits at `location`
     std::string semantic; // normalised: upper case, explicit index
 };
 
@@ -154,7 +160,8 @@ struct StageInfo
     std::string compileError;  // DXC's text on failure
     std::vector<IoVar> inputs;
     std::vector<IoVar> outputs;
-    uint32_t set0Descriptors = 0;
+    uint32_t drawDescriptors = 0; // descriptors of the per-draw set, one per array element (a graphics stage's
+                                  // canonical samplers are not in it)
     uint32_t svTargets = 0;    // highest SV_Target slot + 1 (pixel stage)
     uint32_t drops = 0;        // bindings reflection would silently drop
     std::vector<Issue> issues;
@@ -164,12 +171,27 @@ struct StageInfo
 // FALSE when the module does not parse; `err` says why.
 bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, StageInfo& out, std::string& err);
 
-// VS outputs against PS inputs, as the pipeline would see them
-// (VUID-VkGraphicsPipelineCreateInfo-Input-08743 and friends).
-void CrossStageCheck(const StageInfo& vs, const StageInfo& ps, std::vector<Issue>& out);
+// Outputs of the stage feeding the pixel shader against its inputs, as the
+// pipeline would see them (VUID-VkGraphicsPipelineCreateInfo-Input-08743 and
+// friends). A mismatch on a semantic written at another Location is a warning:
+// the engine's register retarget may move the input. A shape, type or width
+// mismatch on an array or a matrix is always a failure. A differing semantic
+// name alone is a warning. When `ps` is the engine's repaired copy,
+// `compiled` is the module as compiled, so that an input the zero-fill replaced
+// although the producer writes its semantic is still reported.
+void CrossStageCheck(const StageInfo& producer, const StageInfo& ps, std::vector<Issue>& out,
+                     const StageInfo* compiled = nullptr);
 
-// Combined descriptor count over the stages of one pass (max_push_descriptors).
-static const uint32_t MAX_SET0_DESCRIPTORS = 32;
+// The engine links a copy of the pixel module in which an input no producer
+// output feeds reads zero and one wider than the output is padded
+// (vkInterfaceFill.cpp). Applies the same passes and reflects the result into
+// `repaired`. FALSE (nothing to repair) when neither pass changes the module.
+bool RepairPixelInputs(const std::vector<uint8_t>& producer, const std::vector<uint8_t>& ps, StageInfo& repaired);
+
+// Per-draw descriptors of one pass. Past the device's push limit the engine
+// allocates a set instead; past this it cannot write them all and refuses the
+// pipeline. Keep equal to R5_MaxDescriptorWrites (vkPipeline.h).
+static const uint32_t MAX_DRAW_DESCRIPTORS = 64;
 
 // ---------------------------------------------------------------------------
 // DXC
@@ -182,6 +204,14 @@ DxcShared* LoadDxc(const std::string& explicitPath, std::string& err);
 void UnloadDxc(DxcShared* shared);
 const std::string& DxcPath(const DxcShared* shared);
 bool DxcAcceptsUnknownImageFormat(const DxcShared* shared);
+
+// The entry point the engine's resource manager picks from the source text
+// (resource_factory::FindVSEntry / FindPSEntry,
+// src/Layers/xrRender/ResourceManagerFactories.h): legacy vertex and pixel
+// shaders name it main_vs_* / main_ps_*, comments count, and of several names
+// the highest model wins. Everything else is "main". `key` carries the stage
+// extension.
+const char* EntryPointFor(const std::string& key, const std::string& source);
 
 class DxcWorker
 {
@@ -200,8 +230,8 @@ public:
         FAILED_COMPILE = 2,
     };
 
-    // Shims `source` (top level), then compiles with the engine's canonical
-    // DXC arguments. `vfs` resolves #include as the engine does. `optLevel`
+    // Shims `source` (top level), then compiles EntryPointFor(shaderName) with
+    // the engine's canonical DXC arguments. `vfs` resolves #include as the engine does. `optLevel`
     // 0..3 replaces the canonical -O3. spirv receives the module on COMPILED.
     Result Compile(const Vfs& vfs, const std::string& shaderName, const std::string& source,
                    const char* targetProfile, const DefineList& defines, int optLevel,

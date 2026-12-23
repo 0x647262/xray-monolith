@@ -254,6 +254,24 @@ bool DxcAcceptsUnknownImageFormat(const DxcShared* shared)
     return shared->unknownImageFormat;
 }
 
+const char* EntryPointFor(const std::string& key, const std::string& source)
+{
+    const char* entry = "main";
+    if (EndsWith(key, ".vs"))
+    {
+        for (const char* n : {"main_vs_1_1", "main_vs_2_0"})
+            if (source.find(n) != std::string::npos)
+                entry = n;
+    }
+    else if (EndsWith(key, ".ps"))
+    {
+        for (const char* n : {"main_ps_1_1", "main_ps_1_2", "main_ps_1_3", "main_ps_1_4", "main_ps_2_0"})
+            if (source.find(n) != std::string::npos)
+                entry = n;
+    }
+    return entry;
+}
+
 // ---------------------------------------------------------------------------
 // per-thread compiler
 // ---------------------------------------------------------------------------
@@ -313,7 +331,11 @@ DxcWorker::Result DxcWorker::Compile(const Vfs& vfs, const std::string& shaderNa
     storage.push_back(L"-T");
     storage.push_back(Widen(targetProfile));
     storage.push_back(L"-E");
-    storage.push_back(L"main");
+    const char* const entry = EntryPointFor(shaderName, source);
+    storage.push_back(Widen(entry));
+    // as the engine: pipeline creation names every stage "main"
+    if (0 != strcmp(entry, "main"))
+        storage.push_back(L"-fspv-entrypoint-name=main");
     for (size_t i = 0; i < std::size(g_DxcCanonArgs); ++i)
     {
         if (i == R5_DXC_OPT_LEVEL_ARG)
