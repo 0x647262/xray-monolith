@@ -7,7 +7,7 @@
 #include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread
 #include "../xrRenderVK/vkHW.h" // r__vk_streaming_budget
 #include "../xrRenderVK/vkResidency.h"
-#include "../xrRenderVK/vkSH_Texture.h" // r__vk_ram_payload_mb
+#include "../xrRenderVK/vkSH_Texture.h" // r__vk_ram_payload_mb, r__vk_ui_async
 #include "../../xrEngine/xr_ioconsole.h"
 #include "../../xrEngine/xr_ioc_cmd.h"
 
@@ -187,6 +187,7 @@ void r5_register_console()
 	CMD4(CCC_VK_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f);
 	CMD4(CCC_VK_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000);
 	CMD4(CCC_VK_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536);
+	CMD4(CCC_VK_Integer, "r__vk_ui_async", &r__vk_ui_async, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_spot_atlas_pack", &r__vk_spot_atlas_pack, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 2);
 	CMD4(CCC_VK_Integer, "r__vk_low_latency", &r__vk_low_latency, 0, 1);

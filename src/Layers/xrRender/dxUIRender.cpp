@@ -160,8 +160,8 @@ void dxUIRender::SetScissor(Irect* rect)
 
 void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 {
-	CTexture* T = RCache.get_ActiveTexture(0);
 #if defined(USE_VK)
+	CTexture* T = RCache.get_BoundPixelTexture(0);
 	//	VK keeps a shader's textures at their canonical binding slots and clears
 	//	the slots the incoming list does not name, so a shader that declares one
 	//	texture leaves slot 0 empty where DX11's FXC would have packed it at t0
@@ -171,7 +171,7 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 	{
 		const u32 slot = RCache.get_FirstPixelTextureSlot();
 		if (~0u != slot)
-			T = RCache.get_ActiveTexture(slot);
+			T = RCache.get_BoundPixelTexture(slot);
 	}
 	//	No pixel texture is bound at all: there is nothing to size. 1x1, not 0x0:
 	//	CUIStaticItem divides UVs by this size.
@@ -180,8 +180,13 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 		res.set(1.f, 1.f);
 		return;
 	}
-#endif
+	u32 width, height;
+	T->vk_ui_size(width, height);
+	res.set(float(width), float(height));
+#else
+	CTexture* T = RCache.get_ActiveTexture(0);
 	res.set(float(T->get_Width()), float(T->get_Height()));
+#endif
 }
 
 bool dxUIRender::GetTextureResolution(LPCSTR name, Fvector2& res)

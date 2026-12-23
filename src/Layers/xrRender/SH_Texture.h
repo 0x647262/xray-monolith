@@ -248,6 +248,10 @@ public:
 	// Blocks while a load is running or queued for this texture; returns at
 	// once for one that is idle, loaded or not (vkSH_Texture.cpp).
 	void vk_wait_for_load_to_settle();
+	// The size UI code divides pixel coordinates by. While the load is still running this is the size in the
+	// file's header, so the caller draws through the transparent stand-in instead of waiting for the image.
+	// Render thread only (vkSH_Texture.cpp).
+	void vk_ui_size(u32& width, u32& height);
 	u32 vk_view_token() const { return m_vk_view_seq.load(std::memory_order_acquire); }
 	bool vk_view_try_get(ID3DBaseTexture* surface, u64& view, u32& type) const
 	{
@@ -402,6 +406,12 @@ public: //	Public class members (must be encapsulated furthur)
 	//	bind. Set by CResourceManager::_CreateTexture while the creating thread
 	//	has hud_loading set; CTexture::Load then skips the RAM-first park.
 	std::atomic<bool> m_vk_eager{false};
+	//	A draw asked for this texture while it was loading (vk_ui_size): the loader then makes its image too.
+	std::atomic<bool> m_vk_draw_waits{false};
+	//	vk_ui_size's own, render thread only: the header size (0 = not read) and when a draw first asked for it.
+	u32 m_vk_file_width = 0;
+	u32 m_vk_file_height = 0;
+	u32 m_vk_file_asked_ms = 0;
 #endif
 
 private:

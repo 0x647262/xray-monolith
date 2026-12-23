@@ -91,6 +91,8 @@ namespace
 // guard first, so a texture being uploaded or bound is never touched.
 int r__vk_ram_payload_mb = 1536;
 
+int r__vk_ui_async = 1;
+
 namespace
 {
 	xrCriticalSection s_ram_payload_guard;
@@ -1285,6 +1287,78 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 	return payload;
 }
 
+//	UI items keep the first size they are given, so this must be the size Load() parks: the header's, less the same
+//	content skip. A texture outside ui\ can still lose mips when its image is made. FALSE for what cannot be answered
+//	from a DDS header alone: animations and videos, PNG data, a missing file, and an archive entry that would have to
+//	be unpacked whole.
+static BOOL r5_dds_file_size(LPCSTR name, u32& width, u32& height)
+{
+	string_path fname, fn;
+	xr_strcpy(fname, name);
+	fix_texture_name(fname);
+	for (LPCSTR ext : {".seq", ".ogm", ".avi", ".gif"})
+		if (FS.exist(fn, "$game_textures$", fname, ext))
+			return FALSE;
+
+	R5TexSource kind = R5TexSource::Asset;
+	if (!r5_resolve_dds_path_quiet(name, fname, fn, kind) || R5TexSource::Asset != kind)
+		return FALSE;
+	const CLocatorAPI::file* const entry = FS.exist(fn);
+	if (!entry || (u32(-1) != entry->vfs && entry->size_real != entry->size_compressed))
+		return FALSE;
+
+	IReader* file = FS.r_open(fn);
+	if (!file)
+		return FALSE;
+	u32 w = 0, h = 0;
+	const u32 mips = VK_TextureRegistry::PeekDDSMips(file->pointer(), file->length(), &w, &h);
+	FS.r_close(file);
+	if (!mips || !w || !h)
+		return FALSE;
+
+	const u32 skip = (std::min)(r5_texture_content_skip(fn), mips - 1);
+	width = (std::max)(w >> skip, 1u);
+	height = (std::max)(h >> skip, 1u);
+	return TRUE;
+}
+
+void CTexture::vk_ui_size(u32& width, u32& height)
+{
+	//	The loaders may be busy with a whole level. Past this long the draw loads the texture itself, so the UI
+	//	never stays incomplete behind their queue.
+	constexpr u32 k_patience_ms = 250;
+
+	if (flags.bLoading || r5_texture_task_pending(this))
+	{
+		//	With the RAM cache off, Load() makes the image at once and may drop mips of a texture outside ui\, so the
+		//	header would give a size the image never has.
+		if (r__vk_ui_async &&
+			(s_texture_ram_first.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this)))
+		{
+			if (!m_vk_file_width)
+			{
+				PROF_EVENT("VK::TexHeaderSize", PROF_CAT(IO));
+				if (r5_dds_file_size(cName.c_str(), m_vk_file_width, m_vk_file_height))
+					m_vk_draw_waits.store(true, std::memory_order_release);
+			}
+			const u32 now = Device.dwTimeContinual;
+			if (!m_vk_file_asked_ms)
+				m_vk_file_asked_ms = now ? now : 1;
+			if (m_vk_file_width && now - m_vk_file_asked_ms < k_patience_ms)
+			{
+				width = m_vk_file_width;
+				height = m_vk_file_height;
+				return;
+			}
+		}
+		r5_texture_wait_loading(this);
+	}
+	m_vk_file_asked_ms = 0;
+	m_vk_file_width = 0;
+	width = get_Width();
+	height = get_Height();
+}
+
 //	Synchronous counterpart of the draw-time evicted-payload reload (see the RAM-first block comment at the
 //	top of this file): re-reads an evicted texture's DDS into a fresh payload on the CALLING thread. Disk
 //	read and decode run outside every lock; publishing re-checks that nobody reloaded or unloaded the
@@ -1375,7 +1449,8 @@ u32 r5_dds_original_mips(LPCSTR name)
 //	Runs on a textures_load_tasks worker, or synchronously from a caller that holds the texture. It never
 //	touches `bind`: that delegate is render-thread state, and apply_load runs PostLoad() on the first bind
 //	after bLoaded is published. Everything Load() writes is ordered before the release store of bLoaded
-//	that ends each successful path.
+//	that ends each successful path, except pSurface and MemoryUsage when a parked load goes on to make the
+//	image for a waiting draw: surface_get_for_bind publishes those as it does for any bind.
 void CTexture::Load()
 {
 	//	bLoaded is set at each completion point, not up front, and bLoading is part of the entry guard (R4
@@ -1620,6 +1695,10 @@ void CTexture::Load()
 				flags.bLoading.store(false, std::memory_order_release);
 			}
 			r5_ram_payload_release_victims(victims);
+			//	A draw is already waiting for it: make the image here rather than at its next bind. Unload() waits
+			//	on the pending load task, or on m_ram_materializing once this has taken it.
+			if (m_vk_draw_waits.load(std::memory_order_acquire))
+				(void)surface_get_for_bind(/*refresh_desc=*/false);
 			return;
 		}
 
@@ -1711,8 +1790,8 @@ void CTexture::Unload()
 	ram_materializing_claim(m_ram_materializing);
 	//	A bind's evicted-texture reload holds this claim while it admits a load task, and that admission can
 	//	land after the wait above passed. The claim now excludes any further one, so this second wait drains
-	//	the last task before teardown starts. Load() never takes the claim, so waiting on it here cannot
-	//	deadlock.
+	//	the last task before teardown starts. Load() only tries for the claim (surface_get_for_bind) and goes on
+	//	without it, so waiting on Load() here cannot deadlock.
 	while (flags.bLoading || r5_texture_task_pending(this))
 		SwitchToThread();
 	VK_TexturePayload* payload = nullptr;

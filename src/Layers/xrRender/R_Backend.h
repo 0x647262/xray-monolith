@@ -372,6 +372,8 @@ public:
 					return w * 64 + b;
 		return ~0u;
 	}
+	//	What is bound there, without get_ActiveTexture's wait for a load in flight.
+	IC CTexture* get_BoundPixelTexture(u32 slot) const { return textures_ps[slot]; }
 #endif
 	IC CTexture* get_ActiveTexture(u32 stage)
 	{

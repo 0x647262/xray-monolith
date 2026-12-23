@@ -73,6 +73,11 @@ void r5_texture_prefetch_adopt(CTexture* t);
 // physical RAM when that is larger. 0 = no cap. The renderer registers it as a console variable.
 extern int r__vk_ram_payload_mb;
 
+// 1 (default): UI code sizes a texture that is still loading from its file header and draws without it for up to 250 ms,
+// then waits (CTexture::vk_ui_size). Animations, videos, PNG data and compressed archive entries are always waited for.
+// 0: always waits. The renderer registers it as a console variable.
+extern int r__vk_ui_async;
+
 // Coherent CPU-ready payload snapshot: published textures awaiting upload.
 // Excludes active preparation/materialization, GPU images and upload staging.
 void r5_ram_payload_snapshot(u32& out_count, u64& out_bytes);
