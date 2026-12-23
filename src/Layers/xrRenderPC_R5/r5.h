@@ -105,7 +105,7 @@ struct R5_ShaderOptions
 	BOOL fp16_filter = FALSE, fp16_blend = FALSE;
 	BOOL HW_smap = FALSE, HW_smap_PCF = FALSE, HW_smap_FETCH4 = FALSE;
 	BOOL use_branching = FALSE, use_vtf = FALSE;
-	BOOL sjitter = FALSE, Tshadows = FALSE, sunfilter = FALSE, sunstatic = FALSE;
+	BOOL sjitter = FALSE, Tshadows = FALSE, sunstatic = FALSE;
 	BOOL forceskinw = FALSE, advancedpp = FALSE;
 	BOOL distortion_enabled = TRUE;
 	BOOL light_occq = TRUE; // FALSE under -no_occq: no per-light occlusion query is issued, nothing is gated
@@ -1620,3 +1620,5 @@ extern R5_ShaderOptions& r5_o; // alias of RImplementation.o
 // r5_setup_shader_options calls it; CRender::reset_end calls it again after a full reset bracket rebuilt the swapchain and
 // before the new CRenderTarget reads the field.
 void r5_refresh_hdr10_option();
+// Warns once per launch that r3_msaa is set, which R5 does not support. Same two callers.
+void r5_report_unsupported_msaa();

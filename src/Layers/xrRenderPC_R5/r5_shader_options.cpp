@@ -72,6 +72,23 @@ void r5_refresh_hdr10_option()
 		    "HDR enabled) - o.dx11_hdr10 = 0, rendering stays SDR");
 }
 
+//	r3_msaa is a live, settable console var (xrRender_console.cpp registers it unconditionally) and persists by name in
+//	user.ltx, so a user can run with it set and get silence. Unlike the HBAO case below this must not be normalized away: it is
+//	the same shared var R4 reads, so clearing it here would rewrite the config the DX renderer boots from. Report instead,
+//	once per launch. The option probes run at boot alone, so CRender::reset_end calls this too, for MSAA turned on later.
+void r5_report_unsupported_msaa()
+{
+	static bool s_reported = false;
+	if (s_reported || !ps_r3_msaa)
+		return;
+	s_reported = true;
+	RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+	    "r3_msaa is %u (%ux, alphatest mode %u) - MSAA is unsupported on R5: no multisample "
+	    "attachment and no per-sample pipeline variants exist, so rendering stays at 1 sample. "
+	    "Use r2_smaa for antialiasing instead",
+	    ps_r3_msaa, 1u << ps_r3_msaa, ps_r3_msaa_atest);
+}
+
 //	r5_setup_shader_options' option groups, one function each, in the order it runs them.
 
 //	Texture loading, occlusion queries, shadow-map size and the launch switches.
@@ -106,7 +123,15 @@ static void r5_probe_launch_options(R5_ShaderOptions& o)
 	if (Core.ParamsData.test(ECoreParams::volumetric2)) o.volsize = 2;
 	if (Core.ParamsData.test(ECoreParams::volumetric4)) o.volsize = 4;
 
-	o.sunfilter = Core.ParamsData.test(ECoreParams::sunfilter);
+	//	-sunfilter is not honoured. It makes the mounted sun shaders write a bare shadow term for a separate filter
+	//	pass, which this renderer does not have.
+	static bool s_sunfilter_reported = false;
+	if (!s_sunfilter_reported && Core.ParamsData.test(ECoreParams::sunfilter))
+	{
+		s_sunfilter_reported = true;
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "-sunfilter is ignored on R5: there is no filtered sun pass");
+	}
 	o.sjitter = Core.ParamsData.test(ECoreParams::sjitter);
 	o.Tshadows = Core.ParamsData.test(ECoreParams::tsh);
 	o.forceskinw = Core.ParamsData.test(ECoreParams::skinw);
@@ -219,22 +244,7 @@ static void r5_probe_msaa_and_hdr10(R5_ShaderOptions& o)
 	//	rebuilds it and re-derives the field in CRender::reset_end, before the new CRenderTarget is made.
 	r5_refresh_hdr10_option();
 
-	//	r3_msaa is a live, settable console var (xrRender_console.cpp registers it unconditionally) and persists by name in
-	//	user.ltx, so a user can run with it set and get silence. Unlike the HBAO case above this must not be normalized away: it is
-	//	the same shared var R4 reads, so clearing it here would rewrite the config the DX renderer boots from. Report instead.
-	//	Once per launch, not once per call: r5_setup_shader_options is re-runnable and is re-run from CRender::create, and the
-	//	guard keeps the count at one. Boot-path only, single-threaded, so a function-local static is the right guard.
-	static bool s_unsupported_reported = false;
-	if (!s_unsupported_reported)
-	{
-		s_unsupported_reported = true;
-		if (ps_r3_msaa)
-			RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			    "r3_msaa is %u (%ux, alphatest mode %u) - MSAA is unsupported on R5: no multisample "
-			    "attachment and no per-sample pipeline variants exist, so rendering stays at 1 sample. "
-			    "Use r2_smaa for antialiasing instead",
-			    ps_r3_msaa, 1u << ps_r3_msaa, ps_r3_msaa_atest);
-	}
+	r5_report_unsupported_msaa();
 }
 
 static void r5_probe_minmax_sm(R5_ShaderOptions& o)
@@ -410,7 +420,6 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	s.use_vtf = !!o.use_vtf;
 	s.tshadows = !!o.Tshadows;
 	s.mblur = !!ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR);
-	s.sunfilter = !!o.sunfilter;
 	s.sunstatic = !!o.sunstatic;
 	s.forceskinw = !!o.forceskinw;
 	s.ssao_blur = !!o.ssao_blur_on;

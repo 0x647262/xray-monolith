@@ -26,7 +26,7 @@ struct R5_ShaderDefineSettings
 	bool fp16_filter = false, fp16_blend = false;
 	bool hw_smap = false, hw_smap_pcf = false, hw_smap_fetch4 = false;
 	bool sjitter = false, use_branching = false, use_vtf = false, tshadows = false;
-	bool mblur = false, sunfilter = false, sunstatic = false, forceskinw = false, ssao_blur = false;
+	bool mblur = false, sunstatic = false, forceskinw = false, ssao_blur = false;
 	bool shading_rate = false; // the device takes a primitive shading rate
 
 	bool ssao_hdao = false, ssao_hbao = false, ssao_half_data = false, hbao_vectorized = false;
@@ -103,7 +103,6 @@ void r5_emit_shader_defines(const R5_ShaderDefineSettings& s, Add&& add)
 	flag(s.use_vtf, "USE_VTF");
 	flag(s.tshadows, "USE_TSHADOWS");
 	flag(s.mblur, "USE_MBLUR");
-	flag(s.sunfilter, "USE_SUNFILTER");
 	flag(s.sunstatic, "USE_R2_STATIC_SUN");
 	flag(s.forceskinw, "SKIN_COLOR");
 	flag(s.ssao_blur, "USE_SSAO_BLUR");

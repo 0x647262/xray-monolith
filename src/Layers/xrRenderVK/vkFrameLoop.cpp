@@ -725,8 +725,9 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	HWVK.FlushRetiredShaderModules();
 
 	//	m_recreate_pending records damage to this slot's acquire semaphore or the swapchain's own
-	//	presentability: WSI-only concerns an offscreen frame never touches. Gated on presentation mode
-	//	alone, so a suppressed frame still records and submits while the flag waits for the next
+	//	presentability, which an offscreen frame never touches, or a render-target rebuild asked for by a
+	//	refused upscaler or HDR10 setup or by a restart without pixels. Gated on presentation mode alone, so a
+	//	suppressed frame still records and submits (one can render on the old targets) while the flag waits for the next
 	//	presenting frame's recreate-and-retry (CRenderDeviceRenderR5::EstablishFrame); see the flag's comment
 	//	in vkHW.h. Never cleared here in either mode; a successful Create() or RebuildSwapchainSync() does that.
 	const BOOL offscreen = (VK_NULL_HANDLE != offscreen_target);

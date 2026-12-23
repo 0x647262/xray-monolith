@@ -262,14 +262,19 @@ static R_constant* r5_find_constant(R_constant_table& table, const shared_str& n
     return nullptr;
 }
 
-void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
+//	Constant offsets are u16 (VK_ConstantMember, R_constant_load). 64 KiB is also the largest uniform buffer NVIDIA
+//	devices bind (maxUniformBufferRange), and D3D11's constant buffer limit.
+static constexpr u32 k_max_block_bytes = 65536;
+
+//	FALSE when a uniform block is larger than k_max_block_bytes: its far members would wrap onto the near ones.
+BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
     R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
 {
     // Enumerate all descriptor bindings to find the uniform blocks
     u32 descCount = 0;
     SpvReflectResult sr = spvReflectEnumerateDescriptorBindings(&module, &descCount, nullptr);
     if (sr != SPV_REFLECT_RESULT_SUCCESS || descCount == 0)
-        return;
+        return TRUE;
 
     xr_vector<SpvReflectDescriptorBinding*> bindings(descCount);
     spvReflectEnumerateDescriptorBindings(&module, &descCount, bindings.data());
@@ -313,6 +318,13 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
                 	"VK Reflect: uniform block '%s' index %u exceeds the 0..15 R_constant destination field",
                     blk.name.c_str(), blk.index);
             continue;
+        }
+        if (blk.size > k_max_block_bytes)
+        {
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                "VK Reflect: uniform block '%s' is %u bytes, the limit is %u - the module is refused",
+                blk.name.c_str(), blk.size, k_max_block_bytes);
+            return FALSE;
         }
         stage.blocks.push_back(blk);
         if (0 == xr_strcmp(blk.name.c_str(), "$Globals"))
@@ -376,6 +388,7 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             load.size = m.size ? m.size : m.padded_size;
         }
     }
+    return TRUE;
 }
 
 // ---------------------------------------------------------------------------
@@ -1000,11 +1013,11 @@ BOOL VK_ConstantTable::ParseModule(
     r5_parse_undo undo(table, stageFlag);
 
     VK_StageReflection stage;
-    ParseMembers(module, stageFlag, stageOrdinal, stage, table);
-    //	A refused resource is a refused module: the table is rolled back to its pre-call state, so no pipeline is
-    //	built from a module whose storage image has no legal descriptor on this device and nothing half-written
-    //	survives to be read by get().
-    if (!ParseResources(module, stageOrdinal, stage, table))
+    //	A refused block or resource is a refused module: the table is rolled back to its pre-call state, so no
+    //	pipeline is built from a module whose storage image has no legal descriptor on this device and nothing
+    //	half-written survives to be read by get().
+    if (!ParseMembers(module, stageFlag, stageOrdinal, stage, table) ||
+        !ParseResources(module, stageOrdinal, stage, table))
     {
         undo.rollback();
         return FALSE;

@@ -3630,10 +3630,9 @@ void CRenderTarget::phase_composite()
 	{
 		//	The visualiser's dbg_scene_depth mode SAMPLES rt_Depth (see
 		//	scene_debug_init), while the staging above attached it to this scope
-		//	as the depth-stencil. The backend has no read-only depth layout, so
-		//	one image was both DEPTH_STENCIL_ATTACHMENT_OPTIMAL (attachment) and
-		//	SHADER_READ_ONLY_OPTIMAL (descriptor) in the same pass, which
-		//	validation reports as VUID-vkCmdDraw-imageLayout-00344. The pass
+		//	as the depth-stencil. With r__vk_depth_ro off the scope binds it
+		//	writable, and a draw that samples it then reads zero
+		//	(VK_RenderScope::BlocksSampling). The pass
 		//	neither tests nor writes depth/stencil (scene_debug_init's state
 		//	disables all three), so drop the attachment: the image then rests in
 		//	shader-read for this pass and the pipeline is keyed on no depth

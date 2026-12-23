@@ -383,11 +383,11 @@ void CRender::render_gbuffer_geometry()
 //	Render: 3DSS/special-position snapshot, the HUD weapon and the impostor pass.
 void CRender::render_gbuffer_hud_lods(R5RenderFrame& ctx)
 {
-	//	3DSS (3D Shader Scopes) producer 1 of 2, R4's own depth snapshot: "after main Part-0 scene draws,
-	//	before the HUD/secondary scene pass". R5's equivalent boundary is here, after
-	//	render_scene_dynamic()/render_scene_particles_gbuffer() and before the HUD block below; see
-	//	CRenderTarget::gbuffer_prehud_snapshot() (r5_rendertarget.cpp) for the Vulkan barrier/copy
-	//	mechanics and why the scene's G-buffer scope has to close and reopen around it. Gated on
+	//	3DSS (3D Shader Scopes) producer 1 of 2, R4's own depth snapshot, taken after the main scene draws and
+	//	before the HUD block below. R4 copies before it draws the grass (r4_R_render.cpp); here the copy comes after
+	//	it, so the lens sees the depth of what is really there and the scene's G-buffer scope breaks once, shared
+	//	with the Position snapshot. See CRenderTarget::gbuffer_prehud_snapshot() (r5_rendertarget.cpp) for the
+	//	Vulkan barrier/copy mechanics and why that scope has to close and reopen around it. Gated on
 	//	scope_3D_fake_enabled exactly as R4 gates its own copy.
 	//	The same scope break also takes the SSS24 pre-HUD Position snapshot (rt_Position -> rt_Accumulator)
 	//	when the special-position module is active. prehud_pos pairs the snapshot with the special-position

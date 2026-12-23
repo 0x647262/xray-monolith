@@ -732,6 +732,8 @@ private:
 		//	The upscaler state is sized for the render targets reset_begin deletes. The device is idle here, and
 		//	the libraries stay loaded for the targets built next.
 		r5_upscaler_on_reset();
+		//	Dropped rather than re-created by reset_begin/reset_end: the new mode may have nothing to grade.
+		r5_output_grade_release_scratch();
 
 		if (g_ResourcesR5)
 			g_ResourcesR5->reset_begin();

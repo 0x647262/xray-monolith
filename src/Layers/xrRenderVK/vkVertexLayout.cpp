@@ -426,7 +426,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             //	component of the input's reflected base type at offset 0 of stream 0, the only
             //	stream always bound for a declaration with elements. The input then reads stream 0's
             //	data, not its own; the gap stays counted and logged here and by the caller. With
-            //	robustness the input is left undescribed and reads (0,0,0,1), D3D11's unfed value.
+            //	robustness the input is left undescribed and reads (0,0,0,1). D3D11 has no counterpart: it refuses
+            //	to create an input layout that lacks an element the shader reads.
             if (HWVK.has_vertex_attribute_robustness)
                 continue;
             //  An unplaceable input (location out of range, or stream 0 too narrow) refuses the build.

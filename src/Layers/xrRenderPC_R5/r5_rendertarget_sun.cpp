@@ -734,18 +734,6 @@ void CRenderTarget::sun_accum()
 			    "VK sun accum: setup failed, direct sun lighting disabled");
 		}))
 		return;
-	//	The filtered arm has no target in this renderer: reported once so a frame never silently
-	//	claims the unfiltered picture is that arm's.
-	if (RImplementation.o.sunfilter)
-	{
-		static bool reported = false;
-		if (!reported)
-		{
-			reported = true;
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK sun accum: filtered sun arm unavailable, running the unfiltered elements");
-		}
-	}
 	if (!g_pGamePersistent || !g_pGamePersistent->Environment().CurrentEnv)
 		return;
 

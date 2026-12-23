@@ -23,9 +23,9 @@
 //
 // Lifecycle: the scratch target is sized to HWVK.swapchain_extent and destroyed and recreated whenever that
 // extent stops matching, because name-keyed render-target creation returns the stale entry on a size mismatch;
-// the per-frame size check is the only resize hook. The compiled shader/pipeline state makes no
-// swapchain-format assumption and is created once, lazily, for the process's life. Both are torn down
-// explicitly from r5_output_grade_shutdown() while HWVK.device is valid.
+// a full reset drops it (r5_output_grade_release_scratch), and the per-frame size check covers the rest. The compiled
+// shader/pipeline state makes no swapchain-format assumption and is created once, lazily, for the process's life.
+// Both are torn down explicitly from r5_output_grade_shutdown() while HWVK.device is valid.
 
 #include "stdafx.h"
 #include "r5_output_grade.h"
@@ -356,6 +356,12 @@ void r5_output_grade_apply()
 	// the contract every other fullscreen pass here relies on.
 }
 
+void r5_output_grade_release_scratch()
+{
+	g_tex_list.clear();
+	g_rt_scratch.destroy();
+}
+
 void r5_output_grade_shutdown()
 {
 	//	g_vs is placement-constructed and never destructed, so the helper releases its module and member
@@ -375,8 +381,7 @@ void r5_output_grade_shutdown()
 		g_state->Release();
 		g_state = nullptr;
 	}
-	g_tex_list.clear();
-	g_rt_scratch.destroy();
+	r5_output_grade_release_scratch();
 	g_pipeline_tried = false;
 	g_pipeline_ready = false;
 }

@@ -1189,10 +1189,10 @@ void CRenderTarget::menu_distort_composite()
 	if (!FrameLoopVK.m_frame_valid || !rt_menu_color || !rt_menu_color->pRT)
 		return;
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	//	The frame target opens lazily (VK_FrameLoop::BeginFrame): if nothing has drawn into it its image is still
-	//	UNDEFINED, and the transfer below declares COLOR_ATTACHMENT_OPTIMAL. Open (clear) and close it first.
-	if (FrameLoopVK.OpenPendingFrameScope())
-		RenderScopeVK.End(cmd);
+	//	Back to the frame target first, as the compositor does: RCache still stages the mask, and a later draw that
+	//	re-applies the staged set would land there. This also opens a frame target nothing has drawn into yet, whose
+	//	image is still UNDEFINED while the transfer below declares COLOR_ATTACHMENT_OPTIMAL.
+	RCache.set_RT_present();
 	const VkImageView active_view = FrameLoopVK.ActiveColorView();
 	VkImage active_img = FrameLoopVK.ActiveColorImage();
 	VkImage mc_img = RenderTargetsVK.ImageOf((VkImageView)rt_menu_color->pRT);
@@ -2246,8 +2246,8 @@ void CRenderTarget::phase_combine_final()
 			m_composite_ready = FALSE;
 			RCache.set_RT_present();
 			//	Targets built for an upscaler hold a render-size and an output-size set, and the direct-swapchain composite
-			//	cannot serve that mix. The mode is refused and the whole set rebuilt at the next BeginFrame, as pp_begin does when
-			//	HDR10 setup fails. Nothing left in this frame reads the render size.
+			//	cannot serve that mix. The mode is refused and the whole set rebuilt at the next presenting BeginFrame, as
+			//	pp_begin does when HDR10 setup fails. Nothing left in this frame reads the render size.
 			if (upscaling())
 			{
 				r5_upscaler_refuse("the final combine could not be set up");
@@ -2513,7 +2513,7 @@ BOOL CRenderTarget::pp_begin()
 				//	postprocess.ps is the only place HDR10 is PQ-encoded, so without it the PQ swapchain would receive unencoded scene
 				//	values. HDR10 is decided at swapchain creation and by every target format, so the only clean exit is a full
 				//	rebuild with the request off: a full rebuild re-reads the request, and reset_end re-derives o.dx11_hdr10 from the
-				//	swapchain that comes back. The rebuild runs at the next frame's BeginFrame; this frame is the last unencoded one.
+				//	swapchain that comes back. The rebuild runs at the next presenting BeginFrame.
 				//	The saved r4_hdr10_on setting is left alone (a transient failure must not rewrite user.ltx); the suppression
 				//	lasts until the device is recreated.
 				HWVK.hdr10_suppressed = TRUE;

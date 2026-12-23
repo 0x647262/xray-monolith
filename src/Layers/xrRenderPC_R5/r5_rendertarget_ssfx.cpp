@@ -3177,10 +3177,10 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 	RCache.set_c("m_current", Device.mProject);
 	RCache.set_c("m_previous", m_previous_mblur);
 
-		//	"ssfx_timedelta"/"ssfx_motionblur" are R4 standard-binding globals, not set by R4's
-		//	phase_ssfx_motion_blur; bound explicitly here over the standard binders, as fog
-		//	scattering does for "ssfx_fog". ssfx_timedelta's .y (the frame index) is uploaded as 0.
-	RCache.set_c("ssfx_timedelta", Device.fTimeDelta, 0.f, 0.f, 0.f);
+		//	"ssfx_motionblur" is an R4 standard-binding global, not set by R4's
+		//	phase_ssfx_motion_blur; bound explicitly here over the standard binder, as fog
+		//	scattering does for "ssfx_fog". "ssfx_timedelta" is left to its binder, which also
+		//	supplies the frame index in .y.
 	RCache.set_c("ssfx_motionblur", ps_ssfx_motionblur);
 
 	//	R4's own screen quad in device pixels: the mounted vertex body maps

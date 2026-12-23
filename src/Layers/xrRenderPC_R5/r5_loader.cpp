@@ -650,7 +650,7 @@ static bool r5_build_warm_scopes(CRender& R, R5WarmScopes& s)
 	s.shadow.ok = VK_FORMAT_UNDEFINED != s.shadow.depth;
 
 	//	phase_forward_begin: LDR image at slot 0 (rt_scene when the bloom set is
-	//	alive, else the swapchain - same VkFormat, vkSH_RT's r5_d3dfmt_to_vk),
+	//	alive, else the swapchain; under HDR10 the two differ in format),
 	//	rt_Heat at slot 1 for the forward set (with_heat TRUE; a hole for the
 	//	water draw, fwd_water), rt_MotionVectors at slot 2, a hole at slot 3,
 	//	rt_Depth. Kept in lockstep with phase_forward_begin's own slot ladder:

@@ -1773,9 +1773,11 @@ public:
 	// first: unsafe in either mode while the slot is torn down. FALSE on
 	// swapchain out-of-date, or on a pending recreate left by the previous
 	// EndFrame's vkEndCommandBuffer failure: recreate the swapchain and retry.
-	// m_recreate_pending is a WSI-only concern (a stranded acquire semaphore or
-	// unrebuilt swapchain), so it gates presentation mode only and does not block
-	// an offscreen frame from recording and submitting.
+	// m_recreate_pending gates presentation mode only and does not block an
+	// offscreen frame from recording and submitting. Most causes are WSI damage
+	// such a frame never touches; a rebuild asked for by a setting (see the flag)
+	// waits for the next presenting frame too, so an offscreen frame can still
+	// render on the old targets first.
 	BOOL BeginFrame(float r, float g, float b, VkImageView offscreen_target = VK_NULL_HANDLE);
 	// Blocks until the GPU has finished the submit that last used the slot the
 	// next BeginFrame takes: the wait BeginFrame would otherwise do after the

@@ -394,6 +394,7 @@ void CRender::reset_end()
 	//	The reset bracket's CreateSwapchain re-decided HDR10 (it re-reads r4_hdr10_on on a full rebuild), so re-derive
 	//	o.dx11_hdr10 before the new CRenderTarget reads it: every target format and the hdr10 targets key on it.
 	r5_refresh_hdr10_option();
+	r5_report_unsupported_msaa();
 	//	Two-step as in create(): Create() reads the post-reset Device.dwWidth/dwHeight.
 	r5_refuse_upscaler_without_sss();
 	Target = xr_new<CRenderTarget>();

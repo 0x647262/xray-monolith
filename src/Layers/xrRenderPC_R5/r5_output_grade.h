@@ -8,6 +8,10 @@
 // ramp is also a no-op then) or when the frame never reached a valid BeginFrame.
 void r5_output_grade_apply();
 
+// Destroys the scratch render target alone; the next graded frame creates it again. Called from the reset bracket,
+// with the device idle, because the setting being applied may leave nothing to grade (HDR10, borderless).
+void r5_output_grade_release_scratch();
+
 // Destroys the scratch render target and the lazily built shader/pipeline state. Called from
 // CRenderDeviceRenderR5::OnDeviceDestroy while HWVK.device is still alive: Vulkan objects are not freed
 // by anything else.
