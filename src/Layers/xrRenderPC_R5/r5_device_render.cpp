@@ -113,6 +113,20 @@ static void r5_restore_display_mode()
 	ChangeDisplaySettingsExA(r5_display_name(g_changed_display), nullptr, nullptr, 0, nullptr);
 }
 
+//	The pause and menu cap waits on refresh_rate (seconds per frame). While it is 0 the engine takes the primary
+//	display's rate, which is wrong for a game on another monitor.
+static void r5_store_refresh_rate()
+{
+	char device[CCHDEVICENAME];
+	r5_game_display(device);
+	DEVMODEA dm{};
+	dm.dmSize = sizeof(dm);
+	//	0 and 1 stand for the hardware default, not a rate.
+	const bool known = EnumDisplaySettingsA(r5_display_name(device), ENUM_CURRENT_SETTINGS, &dm) &&
+		dm.dmDisplayFrequency > 1;
+	refresh_rate = 1.f / (known ? float(dm.dmDisplayFrequency) : 60.f);
+}
+
 //	Puts the display in the mode g_screenmode asks for: the requested
 //	resolution/refresh for fullscreen, the desktop's own mode otherwise.
 static void r5_sync_display_mode()
@@ -204,6 +218,8 @@ static void r5_sync_display_mode()
 	}
 	else
 		r5_restore_display_mode();
+
+	r5_store_refresh_rate();
 }
 
 static void UpdateWindowProperties(HWND hWnd)
