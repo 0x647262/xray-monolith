@@ -6,7 +6,8 @@
 // per-draw elision cache (vkDraw.cpp): a dispatch is nowhere near the draw frequency that earns it back.
 //
 // Every texture and sampler binding gets a descriptor: a stand-in view/sampler is used when CTexture has
-// no surface or the blender left the slot unbound, never a skipped write.
+// no surface or the blender left the slot unbound, never a skipped write. An image bound as a target of the
+// open scope reads zero, as D3D11 unbinds its view (null descriptor, else the stand-in).
 //
 // A draw or dispatch with no rendering scope open is dropped: recording outside vkCmdBeginRendering is
 // invalid, and the render-target layer opens a scope for anything other than the swapchain image.
@@ -84,7 +85,7 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 // (a shader bus args lane, r5_bus_buffers.h). A buffer barrier makes the args
 // visible to INDIRECT_COMMAND_READ here, so a compute write or a CPU upload to
 // the buffer needs no extra synchronisation from the caller. A null `args_buf`
-// skips the dispatch (counted in dispatches_skipped).
+// skips the dispatch.
 void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctable,
                                  CTexture* const* textures_cs, CTexture* const* uav_cs,
                                  const vkState* state,

@@ -901,7 +901,8 @@ void CRender::render_scene_forward()
 				RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK hud tex: '%s' slot %u  %ux%u | scope lens %u%s",
 				    t->cName.c_str(), (*P.T)[i].first, t->get_Width(), t->get_Height(),
 				    u32(f.e->flags.iScopeLense),
-				    (512 == t->get_Width() || 0 == t->get_Width()) ? "" : "  <-- not 512, Load will miss");
+				    (512 == t->get_Width() || 0 == t->get_Width() || strstr(t->cName.c_str(), "$user$"))
+				        ? "" : "  <-- not 512, Load will miss");
 			}
 		}
 	}

@@ -96,8 +96,9 @@ void CBackend::CreateQuadIB()
 	constexpr u32 dwTriCount = 4 * (4096 * 8);
 	constexpr u32 dwIdxCount = dwTriCount * 2 * 3;
 
-	if (!QuadIBvk.Create(dwIdxCount * 2, TRUE, "QuadIB", 1))
-		return;
+	//	Fatal, as the R_CHK on the D3D creation: every quad draw indexes through this buffer.
+	const BOOL created = QuadIBvk.Create(dwIdxCount * 2, TRUE, "QuadIB", 1);
+	R_ASSERT2(created, "VK: quad index buffer creation failed");
 	QuadIB = QuadIBvk.Buffer();
 
 	u16* Indices = (u16*)QuadIBvk.MappedAt(0);

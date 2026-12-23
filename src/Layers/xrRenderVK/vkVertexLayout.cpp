@@ -163,7 +163,8 @@ static VkFormat r5_int_format_with_signedness(VkFormat f, bool want_signed)
     }
 }
 
-// The reflected VS input a declaration element feeds: "SEMANTICn", or the bare "SEMANTIC" for index 0.
+// The reflected VS input a declaration element feeds: "SEMANTICn", or the bare "SEMANTIC" for index 0,
+// ignoring case as D3D11 does (the reflected name is spelled as the shader source spells it).
 // nullptr when the element has no HLSL semantic, its stream is out of range, or the VS does not read it.
 // `expected` receives the name tried first, for the log lines.
 static const VK_VertexInput* r5_match_element(const xr_vector<VK_VertexInput>& vs_inputs,
@@ -178,9 +179,9 @@ static const VK_VertexInput* r5_match_element(const xr_vector<VK_VertexInput>& v
     const VK_VertexInput* bare = nullptr;
     for (const VK_VertexInput& in : vs_inputs)
     {
-        if (0 == xr_strcmp(in.semantic.c_str(), expected))
+        if (0 == _stricmp(in.semantic.c_str(), expected))
             return &in;
-        if (!bare && 0 == elem.UsageIndex && 0 == xr_strcmp(in.semantic.c_str(), prefix))
+        if (!bare && 0 == elem.UsageIndex && 0 == _stricmp(in.semantic.c_str(), prefix))
             bare = &in;
     }
     return bare;

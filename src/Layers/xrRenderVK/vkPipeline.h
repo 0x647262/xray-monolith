@@ -59,6 +59,7 @@ struct VK_SamplerBind
 	//	Class-local: (stage, slot) is unique only together with `type`, which picks the backend array. A SAMPLED_IMAGE and a
 	//	STORAGE_IMAGE in one stage may share a slot number and must not share state.
 	u8 slot = 0;        // always < R5_VK_SHIFT_SPAN
+	u8 element = 0;     // descriptor of `binding` the write names, non-zero only inside a resource array
 };
 
 // One buffer resource (StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T>) a constant table declares, resolved
@@ -72,6 +73,7 @@ struct VK_BufferBind
 	u16 index = u16(-1); // engine resource index, as the blender bound it (R_constant::samp.index)
 	u8 stage = 0;       // R5_SamplerStage of that index (vkState.h)
 	u8 slot = 0;        // slot within the stage window, < R5_VK_SHIFT_SPAN
+	u8 element = 0;     // descriptor of `binding` the write names, non-zero only inside a resource array
 	bool uav = false;   // the index sits in the u# window (RWBuffer / RWStructuredBuffer)
 	//	Channels the declaration names (R_constant::components): 1 for a RWBuffer<uint>/<float>, 4 for the 4-wide types; a
 	//	structured buffer reports 1.
@@ -538,9 +540,10 @@ public:
 
 private:
 	//	Canonical identity of one descriptor-set layout: exactly what Vulkan's "identically defined" compatibility rule looks at,
-	//	and nothing about the constant table it was derived from. Every binding has count 1, no immutable samplers and the same
-	//	stage mask (ALL_GRAPHICS for a graphics layout, COMPUTE for a compute one), so (binding, type) per binding plus the
-	//	graphics/compute split is the whole definition. `bindings` is sorted ascending, each element (binding << 16) | VkDescriptorType.
+	//	and nothing about the constant table it was derived from. No binding has immutable samplers and all carry the same stage
+	//	mask (ALL_GRAPHICS for a graphics layout, COMPUTE for a compute one), so (binding, count, type) per binding plus the
+	//	graphics/compute split is the whole definition. `bindings` is sorted ascending, each element
+	//	(binding << 32) | (descriptorCount << 16) | VkDescriptorType.
 	struct SigKey
 	{
 		bool graphics = false;
@@ -682,7 +685,7 @@ private:
 	//	set layout and sampler list. `generation` is a 64-bit content fingerprint of exactly what GetLayoutEntry reads from the
 	//	table (r5_ctable_generation, vkPipeline.cpp): two parses of the same address that differ in any binding differ in it.
 	//	`stages` is part of the layout (every binding's stageFlags), so the same table under two stage masks is two layouts. Push
-	//	vs normal Set 0 needs no field of its own: it is a pure function of the binding count (table + stages) against the fixed
+	//	vs normal Set 0 needs no field of its own: it is a pure function of the descriptor count (table + stages) against the fixed
 	//	device limit (LayoutEntry::set0_allocated).
 	struct LayoutKey
 	{

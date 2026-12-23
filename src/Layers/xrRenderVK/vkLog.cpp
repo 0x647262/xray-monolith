@@ -154,7 +154,9 @@ struct R5_ReportEntry
 	LPCSTR what = nullptr;
 	u32 count = 0;
 };
-static R5_ReportEntry s_reports[32];
+static R5_ReportEntry s_reports[64];
+//	Occurrences of the topics that found the table full.
+static u32 s_report_overflow = 0;
 //	Both dedupe tables are reached from the render thread and from loader and residency workers; find-or-insert
 //	and reset are not atomic on their own. Only diagnostic paths land here, so one uncontended lock suffices.
 static std::mutex s_report_guard;
@@ -178,9 +180,9 @@ bool r5_report_once(LPCSTR what, u32 limit)
 			return true;
 		}
 	}
-	//	The table is full (32 topics is far past what the renderer uses): report rather than drop, since
-	//	silence is the failure this table exists to prevent.
-	return true;
+	//	The table is full: the topics left over share one budget, so the first of them still report (silence is
+	//	the failure this table exists to prevent) and none prints every time.
+	return ++s_report_overflow <= limit;
 }
 
 //	r5_report_once counts occurrences against one key, so a slot that misses every frame would starve the
@@ -222,6 +224,7 @@ void r5_report_reset()
 		e.what = nullptr;
 		e.count = 0;
 	}
+	s_report_overflow = 0;
 	//	The per-slot set is capped; without this reset it fills during the loading screen and goes silent.
 	for (LPCSTR& e : s_slot_seen)
 		e = nullptr;

@@ -14,6 +14,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "vkTexture.h"
 #include "vkSH_Texture.h"
+#include "vkRenderTarget.h"
 #pragma comment(lib, "Synchronization.lib") // WaitOnAddress / WakeByAddressAll
 #include "vkResidency.h" // r5_vk_residency_unload_begin/_end, r5_vk_residency_task_pending, r5_vk_residency_emergency_evicted_this_frame
 #include "vkLog.h"
@@ -613,7 +614,9 @@ void CTexture::desc_update()
 	if (surface)
 	{
 		u32 w = 0, h = 0, m = 0;
-		if (TexturesVK.DescOf(surface, w, h, m))
+		//	A render target's image is registered in the target registry, not the texture one. Each lookup
+		//	releases its own guard before the next, so the two are never held together.
+		if (TexturesVK.DescOf(surface, w, h, m) || RenderTargetsVK.DescOf(surface, w, h, m))
 		{
 			desc.Width = w;
 			desc.Height = h;

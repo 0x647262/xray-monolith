@@ -257,7 +257,7 @@ void _VertexStream::Create()
 	R_ASSERT(pVB);
 
 	mPosition = 0;
-	mDiscardID = 0;
+	mDiscardID++; // offsets handed out for an earlier buffer are gone
 
 	Msg("* DVB created: %dK", mSize / 1024);
 }
@@ -277,7 +277,10 @@ void _VertexStream::Destroy()
 	s_dyn_vb = nullptr;
 	vk.Destroy();
 	pVB = NULL;
+	//	The id outlives the buffer: an offset cached before a device reset must not match one after it.
+	const u32 discard_id = mDiscardID;
 	_clear();
+	mDiscardID = discard_id;
 }
 
 void* _VertexStream::Lock(u32 vl_Count, u32 Stride, u32& vOffset)
@@ -363,7 +366,6 @@ void* _VertexStream::Lock(u32 vl_Count, u32 Stride, u32& vOffset)
 		// FLUSH-LOCK
 		mPosition = 0;
 		vOffset = 0;
-		mDiscardID ++;
 
 		vk_frame_start = FALSE;
 		pData = (BYTE*)vk.MappedAt(0);
@@ -473,7 +475,7 @@ void _IndexStream::Create()
 	R_ASSERT(pIB);
 
 	mPosition = 0;
-	mDiscardID = 0;
+	mDiscardID++; // see _VertexStream::Create
 
 	Msg("* DIB created: %dK", mSize / 1024);
 }
@@ -493,7 +495,10 @@ void _IndexStream::Destroy()
 	s_dyn_ib = nullptr;
 	vk.Destroy();
 	pIB = NULL;
+	//	See _VertexStream::Destroy.
+	const u32 discard_id = mDiscardID;
 	_clear();
+	mDiscardID = discard_id;
 }
 
 u16* _IndexStream::Lock(u32 Count, u32& vOffset)
@@ -560,10 +565,7 @@ u16* _IndexStream::Lock(u32 Count, u32& vOffset)
 	// Mid-frame growth keeps mPosition; only a genuine new frame resets it.
 	BOOL flush_lock = vk_frame_start;
 	if (flush_lock)
-	{
 		mPosition = 0; // clear position
-		mDiscardID ++;
-	}
 	//	mPosition counts indices, not bytes, hence the *2, as in the D3D paths below.
 	vk_frame_start = FALSE;
 	pLockedData = (BYTE*)vk.MappedAt(mPosition * 2);

@@ -1432,7 +1432,7 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 	//	RenderScopeVK.End(cmd) above bypassed RCache, so the staged pRT/pZB bindings are unchanged by
 	//	the set_RT/set_ZB calls below and ApplyRTandZB()'s m_bChangedRTorZB early-out would make
 	//	set_RT_apply() a no-op: no scope reopens, and every later G-buffer draw (the HUD weapon, first
-	//	in line) is skipped as draws_no_scope (gun models vanish with r__3Dfakescope enabled). Arming
+	//	in line) is skipped for having no open scope (gun models vanish with r__3Dfakescope enabled). Arming
 	//	the dirty flag forces ApplyRTandZB through to VK_RenderScope::Set, whose same-set no-op
 	//	requires m_open (Set() in vkRenderTarget.cpp); the scope is closed, so it performs the real
 	//	reopen with LOAD. Same cache-bust idea as set_RT_present's drop-bindings-first

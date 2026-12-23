@@ -4,6 +4,7 @@
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkConstantTable.h"
 #include "vkHW.h"
+#include "vkTexture.h" // R5_VK_DIM_2D_ARRAY
 #include "vkLog.h"
 
 
@@ -349,6 +350,7 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             stage.members.push_back(cm);
 
             // Populate R_constant_table, matching R4's parseConstants path.
+            const bool used = 0 == (m.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
             R_constant* C = r5_find_constant(table, cm.name);
             if (!C)
             {
@@ -356,9 +358,14 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
                 C->name = cm.name;
                 C->type = cm.type;
                 C->destination = dest;
+                C->used = used;
                 table.table.push_back(C);
             }
-            else { C->destination |= dest; }
+            else
+            {
+                C->destination |= dest;
+                C->used |= used;
+            }
 
             R_constant_load& load = C->get_load(stageFlag);
             load.index = cm.offset;
@@ -375,10 +382,10 @@ void VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
 // ---------------------------------------------------------------------------
 // The unbound-slot view type for an image's declared Dim, as R_constant::VK_DIM_*.
 //
-// R_constant::VK_DIM_* names only 2D, cube and 3D, and the texture registry behind it
-// (VK_TextureRegistry::ViewFor) answers 2D (including 2D array, which View() serves) or treats the slot as
-// cube/3D:
-//   2D, 2DArray    -> VK_DIM_2D    (View() covers arrayed 2D images)
+// R_constant::VK_DIM_* names only 2D, cube and 3D; R5_VK_DIM_2D_ARRAY extends it. The texture registry
+// (VK_TextureRegistry::ViewFor) serves these four:
+//   2D             -> VK_DIM_2D
+//   2DArray        -> R5_VK_DIM_2D_ARRAY
 //   Cube           -> VK_DIM_CUBE
 //   3D             -> VK_DIM_3D
 //   CubeArray      -> VK_DIM_CUBE  (nearest; no cube-array view exists)
@@ -403,6 +410,10 @@ static u16 r5_map_image_dim(const SpvReflectDescriptorBinding& b)
         break;
     case SpvDim1D:
         unsupported = arrayed ? "Texture1DArray (bound as 2D)" : "Texture1D (bound as 2D)";
+        break;
+    case SpvDim2D:
+        if (arrayed)
+            dim = R5_VK_DIM_2D_ARRAY;
         break;
     default:
         break;
@@ -479,9 +490,107 @@ BOOL r5_module_capabilities_supported(const SpvReflectShaderModule& module)
 }
 }
 
+// The R_constant of one declared resource, matching R4's parseResources path. `element` is its index in a resource
+// array's binding, 0 outside an array.
+static void r5_add_resource_constant(R_constant_table& table, const VK_ResourceBinding& rb, const shared_str& name,
+    u16 index, u8 element, const R5_ResourceTraits& traits)
+{
+    R_constant* C = r5_find_constant(table, name);
+    if (!C)
+    {
+        C = xr_new<R_constant>();
+        C->name = name;
+        C->destination = RC_dest_sampler;
+        C->type = rb.type;
+        C->samp.index = index;
+        C->samp.cls = rb.type;
+        C->vk_dim = rb.dim;
+        C->dimension = traits.dimension;
+        C->return_type = traits.return_type;
+        C->components = traits.components;
+        C->vk_element = element;
+        table.table.push_back(C);
+    }
+    else if ((C->destination & RC_dest_sampler) &&
+             (C->samp.index != index || C->samp.cls != rb.type))
+    {
+        // One R_constant carries one resource slot (samp), and the index encodes the stage, so a name that two
+        // stages of a pass both declare cannot be held for both. The first declaration keeps the slot: letting
+        // the second overwrite it would bind the first stage's descriptor against the wrong stage's texture.
+        // GetLayoutEntry builds the VkDescriptorSetLayout and the draw-time descriptor writes from the table, so
+        // the ignored stage's binding is neither declared nor written and the pipeline is invalid. R4 enforces
+        // the same contract (R_constant_table::merge: "Can't have samplers or textures with the same name for
+        // PS, VS and GS", then FATALs in get_load on the sampler destination), and no shipped GAMMA VS/PS pair
+        // violates it. So this is reported, not served: rename the resource in one stage.
+        //
+        // A shader-bus resource (`bus_` prefix) is the exception: the bus contract (R_constant_table::merge,
+        // ShaderBus::refuse) is that the first stage keeps the lane and a later stage reads nothing. Its slot is
+        // still recorded so the layout declares it, and it is a diagnostic here, not a failed shader.
+        const bool bus_resource = 0 == strncmp(name.c_str(), "bus_", 4);
+        if (bus_resource)
+            table.vk_keep_unbound({name, index, rb.type, rb.dim, traits.components, element});
+        else
+            r5_note_hard_failure("VK Reflect: resource name shared by two stages with different bindings");
+        static volatile LONG s_reported_shared_resource = 0;
+        static volatile LONG s_reported_shared_bus_resource = 0;
+        if (::InterlockedIncrement(bus_resource ? &s_reported_shared_bus_resource : &s_reported_shared_resource) <= 8)
+            RendererLog(ELogCategory::Resource, bus_resource ? ELogSeverity::Warning : ELogSeverity::Error,
+                ERendererLogVisibility::MainAndDedicated,
+                "VK Reflect: resource '%s' is declared by two stages of one pass with different slots "
+                "(index %u class %u kept, index %u class %u binding %u ignored) - %s",
+                name.c_str(), u32(C->samp.index), u32(C->samp.cls), u32(index), u32(rb.type), rb.binding,
+                bus_resource
+                    ? "shader bus resource: the first stage keeps the lane, the other stage reads an unbound slot"
+                    : "the ignored stage's binding is NOT in the descriptor set layout and will not be written, "
+                      "so the pipeline is invalid; R4 refuses this too - give the stages distinct names");
+    }
+    else
+    {
+        C->destination |= RC_dest_sampler;
+        C->samp.index = index;
+        C->samp.cls = rb.type;
+        C->vk_dim = rb.dim;
+        C->dimension = traits.dimension;
+        C->return_type = traits.return_type;
+        C->components = traits.components;
+        C->vk_element = element;
+    }
+}
+
+// DXC gives a whole resource array one binding and numbers the next resource right after it, while the engine gives
+// element i the slot i places past that binding, as FXC's registers do. An array whose element slots hold another
+// resource, or leave the stage window (`window_end`), cannot be bound.
+static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& bindings,
+    const SpvReflectDescriptorBinding& array, u32 window_end)
+{
+    const u32 end = array.binding + array.count;
+    const SpvReflectDescriptorBinding* other = nullptr;
+    for (const SpvReflectDescriptorBinding* b : bindings)
+        if (b != &array && b->binding >= array.binding && b->binding < end)
+        {
+            other = b;
+            break;
+        }
+    if (!other && end <= window_end)
+        return TRUE;
+
+    r5_note_hard_failure("VK Reflect: resource array does not fit its slots");
+    if (other)
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+            "VK Reflect: resource array '%s' needs bindings [%u,%u) and resource '%s' is on binding %u - the shader "
+            "is refused; declare one of them on registers outside the other",
+            array.name, array.binding, end, other->name ? other->name : "<unnamed>", other->binding);
+    else
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+            "VK Reflect: resource array '%s' needs bindings [%u,%u), past its stage window's end %u - the shader "
+            "is refused",
+            array.name, array.binding, end, window_end);
+    return FALSE;
+}
+
 // ---------------------------------------------------------------------------
-// FALSE means the module cannot be used on this device at all: it declares a SPIR-V capability whose device
-// feature is not enabled (see above), so the shader is refused.
+// FALSE means the module is refused: it declares a SPIR-V capability whose device feature is not enabled (see
+// above), or a resource array that does not fit its slots.
 // ---------------------------------------------------------------------------
 BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
     R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
@@ -620,64 +729,23 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
 
         stage.resources.push_back(rb);
 
-        // Populate R_constant_table, matching R4's parseResources path.
+        // R4 reflects a resource array as one resource per element, "name[i]" on consecutive registers. SPIR-V has
+        // one binding of `count` elements, so each element gets its own constant carrying its index in the binding.
         const R5_ResourceTraits traits = r5_resource_traits(*b);
-        R_constant* C = r5_find_constant(table, rb.name);
-        if (!C)
+        if (0 == b->array.dims_count)
         {
-            C = xr_new<R_constant>();
-            C->name = rb.name;
-            C->destination = RC_dest_sampler;
-            C->type = rb.type;
-            C->samp.index = rb.index;
-            C->samp.cls = rb.type;
-            C->vk_dim = rb.dim;
-            C->dimension = traits.dimension;
-            C->return_type = traits.return_type;
-            C->components = traits.components;
-            table.table.push_back(C);
+            r5_add_resource_constant(table, rb, rb.name, rb.index, 0, traits);
+            continue;
         }
-        else if ((C->destination & RC_dest_sampler) &&
-                 (C->samp.index != rb.index || C->samp.cls != rb.type))
+        if (!r5_array_fits_slots(bindings, *b, bindingBase + R5_VK_RESOURCE_SLOT_COUNT))
+            return FALSE;
+        const u32 first_slot = b->binding - bindingBase;
+        for (u32 element = 0; element < b->count; ++element)
         {
-            // One R_constant carries one resource slot (samp), and the index encodes the stage, so a name that two
-                        // stages of a pass both declare cannot be held for both. The first declaration keeps the slot: letting
-                        // the second overwrite it would bind the first stage's descriptor against the wrong stage's texture.
-                        // GetLayoutEntry builds the VkDescriptorSetLayout and the draw-time descriptor writes from the table's
-                        // one slot per name, so the ignored stage's binding is neither declared nor written and the pipeline
-                        // is invalid. R4 enforces the same contract (R_constant_table::merge: "Can't have samplers or
-                        // textures with the same name for PS, VS and GS", then FATALs in get_load on the sampler
-                        // destination), and no shipped GAMMA VS/PS pair violates it. So this is reported, not served: rename
-                        // the resource in one stage.
-                        //
-                        // A shader-bus resource (`bus_` prefix) is the exception: the bus contract (R_constant_table::merge,
-                        // ShaderBus::refuse) is that the first stage keeps the binding and later stages are skipped with a
-                        // log, so it is a diagnostic here, not a failed shader.
-            const bool bus_resource = 0 == strncmp(rb.name.c_str(), "bus_", 4);
-            if (!bus_resource)
-                r5_note_hard_failure("VK Reflect: resource name shared by two stages with different bindings");
-            static volatile LONG s_reported_shared_resource = 0;
-            static volatile LONG s_reported_shared_bus_resource = 0;
-            if (::InterlockedIncrement(bus_resource ? &s_reported_shared_bus_resource : &s_reported_shared_resource) <= 8)
-                RendererLog(ELogCategory::Resource, bus_resource ? ELogSeverity::Warning : ELogSeverity::Error,
-                    ERendererLogVisibility::MainAndDedicated,
-                    "VK Reflect: resource '%s' is declared by two stages of one pass with different slots "
-                    "(index %u class %u kept, index %u class %u binding %u ignored) - the ignored stage's "
-                    "binding is NOT in the descriptor set layout and will not be written, so the pipeline is "
-                    "invalid; R4 refuses this too - give the stages distinct names%s",
-                    rb.name.c_str(), u32(C->samp.index), u32(C->samp.cls), u32(rb.index), u32(rb.type),
-                    rb.binding,
-                    bus_resource ? " (shader bus resource: the first stage keeps the lane, not counted as a hard failure)" : "");
-        }
-        else
-        {
-            C->destination |= RC_dest_sampler;
-            C->samp.index = rb.index;
-            C->samp.cls = rb.type;
-            C->vk_dim = rb.dim;
-            C->dimension = traits.dimension;
-            C->return_type = traits.return_type;
-            C->components = traits.components;
+            shared_str name;
+            name.printf("%s[%u]", b->name, element);
+            r5_add_resource_constant(table, rb, name,
+                u16(r5_vk_resource_index(resourceClass, stageOrdinal, first_slot + element)), u8(element), traits);
         }
     }
 
@@ -787,17 +855,20 @@ struct r5_parse_undo
         R_constant_load load;   // the one stage slot this parse writes
         R_constant_load samp;
         u16 vk_dim;
-        u8 dimension, return_type, components;
+        u8 dimension, return_type, components, vk_element;
+        bool used;
     };
 
     R_constant_table& table;
     const u32 stageFlag;
     const size_t constants;
     const size_t blocks;
+    const size_t unbound;
     xr_vector<entry> pre;
 
     r5_parse_undo(R_constant_table& t, u32 stage)
-        : table(t), stageFlag(stage), constants(t.table.size()), blocks(t.m_VKBlocks.size())
+        : table(t), stageFlag(stage), constants(t.table.size()), blocks(t.m_VKBlocks.size()),
+          unbound(t.m_VKUnbound.size())
     {
         pre.resize(constants);
         for (size_t i = 0; i < constants; ++i)
@@ -810,6 +881,8 @@ struct r5_parse_undo
             pre[i].dimension = C.dimension;
             pre[i].return_type = C.return_type;
             pre[i].components = C.components;
+            pre[i].vk_element = C.vk_element;
+            pre[i].used = C.used;
         }
     }
 
@@ -825,12 +898,15 @@ struct r5_parse_undo
             C.dimension = pre[i].dimension;
             C.return_type = pre[i].return_type;
             C.components = pre[i].components;
+            C.vk_element = pre[i].vk_element;
+            C.used = pre[i].used;
         }
         //	Constants this call appended are released the way clear() does.
         for (size_t i = constants; i < table.table.size(); ++i)
             table.table[i] = 0;
         table.table.erase(table.table.begin() + ptrdiff_t(constants), table.table.end());
         table.m_VKBlocks.erase(table.m_VKBlocks.begin() + ptrdiff_t(blocks), table.m_VKBlocks.end());
+        table.m_VKUnbound.erase(table.m_VKUnbound.begin() + ptrdiff_t(unbound), table.m_VKUnbound.end());
     }
 };
 }

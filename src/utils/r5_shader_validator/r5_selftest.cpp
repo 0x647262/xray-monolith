@@ -754,6 +754,12 @@ void RunShimCases(Checker& c)
     }
     c.expect(CShaderShimVK::IsDepthOnlyCasterPs("r3/shadow_direct_base_aref.ps"), "IsDepthOnlyCasterPs by name");
     c.expect(!CShaderShimVK::IsDepthOnlyCasterPs("r3/dumb.ps"), "IsDepthOnlyCasterPs rejects other names");
+    c.expect(CShaderShimVK::IsDepthOnlyCasterPs("shadow_direct_base_aref") &&
+                 CShaderShimVK::IsDepthOnlyCasterPs("r3\\shadow_direct_base_aref.ps"),
+             "IsDepthOnlyCasterPs takes the bare engine name and either path separator");
+    c.expect(!CShaderShimVK::IsDepthOnlyCasterPs("r3/my_shadow_direct_base_aref.ps") &&
+                 !CShaderShimVK::IsDepthOnlyCasterPs("r3/shadow_direct_base_aref_x.ps"),
+             "IsDepthOnlyCasterPs compares the whole base name");
     // rule 5 is name-gated: none of the mask shaders may ever land in the gate (it strips SV_Target)
     static const char* const kMaskNames[] = {"r3/bus_mask.ps", "r3/bus_mask_blend.ps", "r3/bus_mask_cutout.ps",
                                              "r3/bus_mask_particle.ps", "r3/bus_mask_particle_add.ps",

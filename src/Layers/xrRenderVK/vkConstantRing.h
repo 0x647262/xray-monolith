@@ -61,6 +61,9 @@ public:
 	//	of a frame; spill_cursor cannot, because it restarts with each buffer.
 	VkDeviceSize spill_used = 0;
 	VkDeviceSize spill_demand = 0;
+	// Smallest request whose spill buffer could not be allocated this frame. One that large is refused without
+	// another vmaCreateBuffer, so a frame out of memory does not retry per draw; the next frame tries afresh.
+	VkDeviceSize spill_fail_need = VK_WHOLE_SIZE;
 
 		// Never-reset run totals for the overflow/spill counters above (which reset every frame in
 		// OnFrameBegin), so a once-a-second heartbeat cannot miss an event that happened and
@@ -139,8 +142,9 @@ private:
 	// Makes sure the spill buffer has at least `need` bytes free from
 	// spill_cursor, creating it on first use or growing it (retiring the
 	// old one against the frame timeline, exactly like Grow() does for the
-	// primary) when what is already there is not enough. Returns FALSE only
-	// on a real allocation failure.
+	// primary) when what is already there is not enough. A refused size is
+	// retried at the request plus headroom. Returns FALSE only on a real
+	// allocation failure.
 	BOOL EnsureSpill(VkDeviceSize need);
 };
 

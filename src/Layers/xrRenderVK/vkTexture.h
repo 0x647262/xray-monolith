@@ -21,6 +21,9 @@
 
 #include "vkHW.h"
 
+// A Texture2DArray slot, in the R_constant::VK_DIM_* value space, which names only 2D, cube and 3D.
+static constexpr u16 R5_VK_DIM_2D_ARRAY = 3;
+
 // ---------------------------------------------------------------------------
 // Who asked for a view, for the one diagnostic that has to name them.
 //
@@ -166,8 +169,10 @@ public:
 	// this registry did not create, VK_RenderTargets::SampledViewTypeOf: Create's targets are 2D and
 	// satisfy neither, Create3D's volumes carry a real 3D sampled view and satisfy a 3D slot); a
 	// mismatch substitutes FallbackViewFor(vk_dim) instead of a view Vulkan rejects at submit time.
-	// VK_DIM_2D rejects only a CUBE, CUBE_ARRAY or 3D image (VUID-vkCmdDrawIndexed-viewType-07752) and
-	// otherwise defers to View(); this registry does not track the 2D/2D_ARRAY distinction.
+	// VK_DIM_2D and R5_VK_DIM_2D_ARRAY reject only a CUBE, CUBE_ARRAY or 3D image
+	// (VUID-vkCmdDrawIndexed-viewType-07752). A registry image whose 2D arrayedness differs from the slot's
+	// is bound through a one-layer view of the slot's type; a 2D render target has no array view, so an
+	// array slot gets the stand-in.
 	// `who` is read only on the mismatch path, where it becomes the record's pass/stage/constant
 	// attribution; null degrades that record to the asset name alone.
 	// `out_type`, when given, receives the VkImageViewType of the view resolved from the registry record
@@ -182,7 +187,8 @@ public:
 	// transparent-black image reproduces the D3D behaviour.
 	VkImageView FallbackView() const { return m_fallback_view; }
 	// The unbound-slot view whose type matches what the shader declared. Vulkan checks the view type
-	// against the OpTypeImage Dim, so a cube slot left unbound needs a cube view, not the flat one.
+	// against the OpTypeImage Dim and Arrayed bit, so a cube slot left unbound needs a cube view, not the
+	// flat one.
 	VkImageView FallbackViewFor(u16 vk_dim) const;
 	// Dedicated stand-in for an unbound VK_DESCRIPTOR_TYPE_STORAGE_IMAGE slot. GENERAL is the only
 	// layout that descriptor type accepts, and one dispatch's descriptor set can legally name an unbound
@@ -190,7 +196,8 @@ public:
 	// satisfy both layouts, so this is a separate 1x1-per-dim image from FallbackViewFor's sampled
 	// stand-ins, STORAGE_BIT usage only, resting in GENERAL permanently (nothing samples it).
 	VkImageView FallbackViewForStorage(u16 vk_dim) const;
-	// Same role for a sampler slot the blender never configured.
+	// Same role for a sampler slot the blender never configured: D3D11's null-sampler state, owned by this
+	// registry.
 	VkSampler FallbackSampler() const { return m_fallback_sampler; }
 
 	// COM-shaped lifetime, as the shared code assumes: surface_set AddRefs the incoming surface and
@@ -373,6 +380,8 @@ private:
 		// VkImageViewCreateInfo that builds `view`. ViewFor() compares it against the shader's declared
 		// Dim before trusting the view; View() ignores it.
 		VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
+		// The same mips seen with the other 2D arrayedness (one layer), made on first use; see SlotView2D.
+		VkImageView alt_view = VK_NULL_HANDLE;
 		// The component mapping `view` was created with (Desc::swizzle; identity for Create2D). Every path
 		// that re-creates the view for the same content (DemoteMips) must reuse it, or an
 		// A8/L8/A8L8/X8R8G8B8 texture reads with the wrong channels after the re-create.
@@ -414,6 +423,9 @@ private:
 	// Makes a contentless image legal to sample. FALSE when the transition could not be recorded or
 	// submitted.
 	BOOL TransitionToShaderRead(Record& rec);
+	// A 2D or 2D-array record's view of type `want` (one of those two). Caller holds m_guard.
+	// VK_NULL_HANDLE when the second view cannot be created.
+	VkImageView SlotView2D(Record& rec, VkImageViewType want);
 	static u64 RecordBytes(const Record& rec);
 	void FreeRecord(Record& rec);
 	// Backs FallbackViewForStorage: a 1x1(x1) storage-capable dummy of the given VkImageType, cleared to
@@ -432,6 +444,8 @@ private:
 	VkImage m_fallback_image = VK_NULL_HANDLE;
 	VmaAllocation m_fallback_alloc = VK_NULL_HANDLE;
 	VkImageView m_fallback_view = VK_NULL_HANDLE;
+	// The same image as a one-layer array; owned by its record.
+	VkImageView m_fallback_array_view = VK_NULL_HANDLE;
 	VkImage m_fallback_cube = VK_NULL_HANDLE;
 	VmaAllocation m_fallback_cube_alloc = VK_NULL_HANDLE;
 	VkImage m_fallback_3d = VK_NULL_HANDLE;
@@ -444,6 +458,7 @@ private:
 	VkImage m_fallback_storage_image = VK_NULL_HANDLE;
 	VmaAllocation m_fallback_storage_alloc = VK_NULL_HANDLE;
 	VkImageView m_fallback_storage_view = VK_NULL_HANDLE;
+	VkImageView m_fallback_storage_array_view = VK_NULL_HANDLE; // over m_fallback_storage_image
 	VkImage m_fallback_storage_cube = VK_NULL_HANDLE;
 	VmaAllocation m_fallback_storage_cube_alloc = VK_NULL_HANDLE;
 	VkImageView m_fallback_storage_cube_view = VK_NULL_HANDLE;

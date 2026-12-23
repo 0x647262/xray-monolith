@@ -252,8 +252,8 @@ void r5_ssfx_copy_blit(STextureList* src)
 //	(unknown view, format/extent mismatch, MSAA, depth, volume); the caller then runs the
 //	draw path above. The raw End + invalidate_RT pair is mandatory: End bypasses RCache,
 //	so without the dirty flag the next set_RT_apply early-outs on its unchanged staged
-//	bindings, never reopens a scope, and every following draw is silently dropped as
-//	draws_no_scope (see gbuffer_prehud_snapshot). CopyColor leaves both targets in
+//	bindings, never reopens a scope, and every following draw is dropped for having no
+//	open scope (see gbuffer_prehud_snapshot). CopyColor leaves both targets in
 //	SHADER_READ_ONLY_OPTIMAL with their records updated, the layout the draw path's next
 //	scope switch would have returned them to.
 BOOL r5_ssfx_copy_direct(const ref_rt& src, const ref_rt& dst)

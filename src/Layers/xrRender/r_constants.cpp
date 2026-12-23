@@ -38,6 +38,7 @@ void R_constant_table::_copy(const R_constant_table& Other)
 	m_CBTable = Other.m_CBTable;
 #elif defined(USE_VK)
 	m_VKBlocks = Other.m_VKBlocks;
+	m_VKUnbound = Other.m_VKUnbound;
 	vk_uid.renew();
 #endif
 }
@@ -247,6 +248,7 @@ void R_constant_table::merge(R_constant_table* T)
 			C->used = src->used;
 #if defined(USE_VK)
 			C->vk_dim = src->vk_dim;
+			C->vk_element = src->vk_element;
 #endif
 			table_tmp.push_back(C);
 		}
@@ -255,6 +257,13 @@ void R_constant_table::merge(R_constant_table* T)
 			// a bus lane keeps the stage merged first and skips a stage that disagrees or reads it as a texture again
 			if (0 == strncmp(C->name.c_str(), "bus_", 4))
 			{
+#if defined(USE_VK)
+				// the skipped stage's module still declares its resource, so the layout needs the slot
+				if ((src->destination & RC_dest_sampler) &&
+					((C->destination & RC_dest_sampler) || C->type != src->type))
+					vk_keep_unbound({src->name, src->samp.index, src->samp.cls, src->vk_dim, src->components,
+					                 src->vk_element});
+#endif
 				if (C->destination & src->destination & RC_dest_sampler)
 				{
 					ShaderBus::refuse(C->name.c_str(), "is read in more than one shader stage of a pass, only the first stage binds it");
@@ -320,6 +329,8 @@ void R_constant_table::merge(R_constant_table* T)
 			vk_uid.renew();
 		}
 	}
+	for (const vk_unbound_record& r : T->m_VKUnbound)
+		vk_keep_unbound(r);
 #endif	//	USE_DX10
 }
 
@@ -333,6 +344,7 @@ void R_constant_table::clear()
 	m_CBTable.clear();
 #elif defined(USE_VK)
 	m_VKBlocks.clear();
+	m_VKUnbound.clear();
 	vk_uid.renew();
 #endif	//	
 }
@@ -345,6 +357,9 @@ BOOL R_constant_table::equal(R_constant_table& C)
 	{
 		if (!table[it]->equal(&*C.table[it])) return FALSE;
 	}
+#if defined(USE_VK)
+	if (m_VKUnbound != C.m_VKUnbound) return FALSE;
+#endif
 
 	return TRUE;
 }

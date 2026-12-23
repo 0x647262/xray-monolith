@@ -67,7 +67,10 @@ public:
 	//	replaces - then the frame-start flag arms for the next Lock.
 	//	NoteFrameHighWater(mPosition) is FIRST: mPosition still reads how
 	//	full last frame's slice got here - after it, that fact is gone.
-	IC void vk_frame_begin() { vk.NoteFrameHighWater(mPosition); mSize = vk.SliceSize(); mPosition = 0; vk_frame_start = TRUE; }
+	//	The discard id moves here, not at the frame's first Lock: callers
+	//	compare it before they lock, to decide whether last frame's offset
+	//	is still theirs.
+	IC void vk_frame_begin() { vk.NoteFrameHighWater(mPosition); mSize = vk.SliceSize(); mPosition = 0; mDiscardID++; vk_frame_start = TRUE; }
 #endif
 
 	void* Lock(u32 vl_Count, u32 Stride, u32& vOffset);
@@ -124,7 +127,7 @@ public:
 	void Flush() { mPosition = mSize; }
 #if defined(USE_VK)
 	//	See _VertexStream::vk_frame_begin.
-	IC void vk_frame_begin() { vk.NoteFrameHighWater(mPosition); mSize = vk.SliceSize(); mPosition = 0; vk_frame_start = TRUE; }
+	IC void vk_frame_begin() { vk.NoteFrameHighWater(mPosition); mSize = vk.SliceSize(); mPosition = 0; mDiscardID++; vk_frame_start = TRUE; }
 #endif
 
 	u16* Lock(u32 Count, u32& vOffset);

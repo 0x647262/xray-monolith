@@ -36,8 +36,8 @@ public:
     // Returns true if at least one transform was applied.
     static bool Apply(LPCSTR shaderName, LPCSTR source, UINT sourceLen, bool topLevel, xr_string& out);
 
-    // True for the shader name whose pixel shader Apply strips of its SV_Target export (rule 5: the
-    // depth-only alpha-tested shadow caster). That module has no colour output, so it is only valid in
+    // True for the shader whose pixel shader Apply strips of its SV_Target export (rule 5: the
+    // depth-only alpha-tested shadow caster), matched on its base name (no directory or extension). That module has no colour output, so it is only valid in
     // a zero-colour-attachment scope; vkPipeline.cpp uses this to flag a colour-attachment bind.
     static bool IsDepthOnlyCasterPs(LPCSTR shaderName);
 

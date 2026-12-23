@@ -6,7 +6,6 @@
 #include "vkBarrier.h"
 #include "vkHash.h"
 #include "vkRenderTarget.h"
-#include "vkSamplerCache.h"
 #include "vkLog.h"
 
 // Content-sniffed PNG payloads decode through Windows Imaging Component directly from the MO2-owned
@@ -391,6 +390,9 @@ BOOL VK_TextureRegistry::Init()
 		xrCriticalSectionGuard guard(m_guard);
 		m_fallback_view = m_records[m_fallback_image].view;
 		m_fallback_alloc = m_records[m_fallback_image].alloc;
+		m_fallback_array_view = SlotView2D(m_records[m_fallback_image], VK_IMAGE_VIEW_TYPE_2D_ARRAY);
+		if (!m_fallback_array_view)
+			return FALSE;
 	}
 
 	// The same stand-in as a cube, for slots the sky shaders declare as TextureCube and leave unbound
@@ -444,6 +446,18 @@ BOOL VK_TextureRegistry::Init()
 	if (!CreateStorageFallback("$fallback_storage$", VK_IMAGE_TYPE_2D, 1, FALSE,
 	                          m_fallback_storage_image, m_fallback_storage_alloc, m_fallback_storage_view))
 		return FALSE;
+	{
+		VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+		vci.image = m_fallback_storage_image;
+		vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+		vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+		vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+		if (VK_SUCCESS != vkCreateImageView(HWVK.device, &vci, nullptr, &m_fallback_storage_array_view))
+		{
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK textures: vkCreateImageView failed for the array storage fallback");
+			return FALSE;
+		}
+	}
 	if (!CreateStorageFallback("$fallback_storage_cube$", VK_IMAGE_TYPE_2D, 6, TRUE,
 	                          m_fallback_storage_cube, m_fallback_storage_cube_alloc, m_fallback_storage_cube_view))
 		return FALSE;
@@ -451,15 +465,26 @@ BOOL VK_TextureRegistry::Init()
 	                          m_fallback_storage_3d, m_fallback_storage_3d_alloc, m_fallback_storage_3d_view))
 		return FALSE;
 
-	// Default sampler for slots the blender left untouched. Trilinear wrap is
-	// what CSimulatorTSS defaults amount to on the D3D paths.
-	VK_SamplerDesc sd;
-	sd.filter = 0x15; // MIN_MAG_MIP_LINEAR
-	sd.addressU = sd.addressV = sd.addressW = 1; // WRAP
-	m_fallback_sampler = SamplerCacheVK.GetOrCreate(sd);
+	// Sampler for slots the blender left untouched: D3D11's null-sampler state, which is what R4 binds there
+	// (linear, clamp, no bias, no anisotropy). Not from SamplerCacheVK: a vkState with an equal desc would share
+	// the handle, and the cache destroys it when a mip bias change supersedes that state's sampler.
+	VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+	sci.magFilter = VK_FILTER_LINEAR;
+	sci.minFilter = VK_FILTER_LINEAR;
+	sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	sci.maxLod = VK_LOD_CLAMP_NONE;
+	if (VK_SUCCESS != vkCreateSampler(HWVK.device, &sci, nullptr, &m_fallback_sampler))
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK textures: vkCreateSampler failed for the unbound-slot sampler");
+		return FALSE;
+	}
+	HWVK.SetObjectName(VK_OBJECT_TYPE_SAMPLER, (u64)m_fallback_sampler, "$fallback_sampler$");
 
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK textures: registry ready (fallback image + sampler)");
-	return VK_NULL_HANDLE != m_fallback_sampler;
+	return TRUE;
 }
 
 // Backs FallbackViewForStorage. Clears to zero then transitions straight to GENERAL and stays there:
@@ -2215,9 +2240,35 @@ VK_TextureRegistry::MemorySnapshot VK_TextureRegistry::SnapshotMemory()
 	return snap;
 }
 
+VkImageView VK_TextureRegistry::SlotView2D(Record& rec, VkImageViewType want)
+{
+	if (rec.view_type == want)
+		return rec.view;
+	if (!rec.alt_view)
+	{
+		//	Layer 0 of an array for a Texture2D slot, or a plain image as a one-layer Texture2DArray.
+		VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+		vci.image = rec.image;
+		vci.viewType = want;
+		vci.format = rec.format;
+		vci.components = rec.swizzle;
+		vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, rec.mips, 0, 1};
+		if (VK_SUCCESS != vkCreateImageView(HWVK.device, &vci, nullptr, &rec.alt_view))
+		{
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			    "VK textures: vkCreateImageView failed for the %s view of '%s'",
+			    VK_IMAGE_VIEW_TYPE_2D_ARRAY == want ? "array" : "single-layer", rec.name.c_str());
+			return VK_NULL_HANDLE;
+		}
+	}
+	return rec.alt_view;
+}
+
 VkImageView VK_TextureRegistry::FallbackViewFor(u16 vk_dim) const
 {
-	//	Cube and 3D slots get a dim-matching stand-in; every other dimension uses the flat one.
+	//	Cube, 3D and array slots get a dim-matching stand-in; every other dimension uses the flat one.
+	if (R5_VK_DIM_2D_ARRAY == vk_dim && m_fallback_array_view)
+		return m_fallback_array_view;
 	if (R_constant::VK_DIM_CUBE == vk_dim && m_fallback_cube_view)
 		return m_fallback_cube_view;
 	if (R_constant::VK_DIM_3D == vk_dim && m_fallback_3d_view)
@@ -2227,6 +2278,8 @@ VkImageView VK_TextureRegistry::FallbackViewFor(u16 vk_dim) const
 
 VkImageView VK_TextureRegistry::FallbackViewForStorage(u16 vk_dim) const
 {
+	if (R5_VK_DIM_2D_ARRAY == vk_dim && m_fallback_storage_array_view)
+		return m_fallback_storage_array_view;
 	if (R_constant::VK_DIM_CUBE == vk_dim && m_fallback_storage_cube_view)
 		return m_fallback_storage_cube_view;
 	if (R_constant::VK_DIM_3D == vk_dim && m_fallback_storage_3d_view)
@@ -2324,7 +2377,8 @@ static void r5_report_view_dim_mismatch(const R5ViewDimFault& fault, const VK_Vi
 		return;
 
 	LPCSTR want_name = (R_constant::VK_DIM_CUBE == fault.wanted_dim) ? "TextureCube"
-		: (R_constant::VK_DIM_3D == fault.wanted_dim) ? "Texture3D" : "Texture2D";
+		: (R_constant::VK_DIM_3D == fault.wanted_dim) ? "Texture3D"
+		: (R5_VK_DIM_2D_ARRAY == fault.wanted_dim) ? "Texture2DArray" : "Texture2D";
 	LPCSTR have_name = (VK_IMAGE_VIEW_TYPE_CUBE == fault.actual) ? "cube"
 		: (VK_IMAGE_VIEW_TYPE_CUBE_ARRAY == fault.actual) ? "cube array"
 		: (VK_IMAGE_VIEW_TYPE_3D == fault.actual) ? "volume" : "flat 2D";
@@ -2349,8 +2403,8 @@ static void r5_report_view_dim_mismatch(const R5ViewDimFault& fault, const VK_Vi
 	    fault.shape ? fault.shape : "shape unavailable", want_name, want_name);
 }
 
-//	A 2D slot takes 2D and 2D_ARRAY views. A cube (plain or array) or a volume bound to one is a
-//	content fault, like a Cube/3D slot's.
+//	A 2D or 2D-array slot takes 2D and 2D_ARRAY images. A cube (plain or array) or a volume bound to one
+//	is a content fault, like a Cube/3D slot's.
 static bool r5_is_2d_slot_fault(VkImageViewType t)
 {
 	return VK_IMAGE_VIEW_TYPE_CUBE == t || VK_IMAGE_VIEW_TYPE_CUBE_ARRAY == t ||
@@ -2363,20 +2417,23 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 	if (out_type)
 		*out_type = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
 
-	//	2D is the overwhelmingly common case. 2D and 2D_ARRAY views are returned as they are; a cube or
-	//	volume is replaced by the 2D stand-in and reported, never handed to a 2D slot where Vulkan rejects
-	//	it at draw (VUID-vkCmdDrawIndexed-viewType-07752). The record probe runs on every call (View()
-	//	makes it anyway); out_type only decides whether the type is handed back to a caller that caches it.
-	if (R_constant::VK_DIM_2D == vk_dim)
+	//	2D is the overwhelmingly common case. A 2D or 2D_ARRAY image is viewed as the slot declares it; a
+	//	cube or volume is replaced by the stand-in and reported, never handed to such a slot where Vulkan
+	//	rejects it at draw (VUID-vkCmdDrawIndexed-viewType-07752). The record probe runs on every call
+	//	(View() makes it anyway); out_type only decides whether the type is handed back to a caller that
+	//	caches it.
+	const bool array_slot = R5_VK_DIM_2D_ARRAY == vk_dim;
+	if (R_constant::VK_DIM_2D == vk_dim || array_slot)
 	{
+		const VkImageViewType slot_type = array_slot ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
 		if (VK_NULL_HANDLE == image)
-			return View(image);
+			return FallbackViewFor(vk_dim);
 		{
 			xrCriticalSectionGuard guard(m_guard);
 			auto it = m_records.find(image);
 			if (it != m_records.end())
 			{
-				const Record& rec = it->second;
+				Record& rec = it->second;
 				if (r5_is_2d_slot_fault(rec.view_type))
 				{
 					string128 shape;
@@ -2392,9 +2449,12 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 					r5_report_view_dim_mismatch(fault, who);
 					return FallbackViewFor(vk_dim);
 				}
+				const VkImageView view = SlotView2D(rec, slot_type);
+				if (!view)
+					return FallbackViewFor(vk_dim);
 				if (out_type)
-					*out_type = rec.view_type;
-				return rec.view;
+					*out_type = slot_type;
+				return view;
 			}
 		}
 
@@ -2402,8 +2462,9 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 		const VkImageView v = View(image);
 		//	An unknown image comes back as the flat stand-in with no type.
 		if (VK_IMAGE_VIEW_TYPE_MAX_ENUM == have || v == m_fallback_view)
-			return v;
-		if (r5_is_2d_slot_fault(have))
+			return FallbackViewFor(vk_dim);
+		//	A target's sampled view is never an array view.
+		if (array_slot || r5_is_2d_slot_fault(have))
 		{
 			//	Same render-target identity as the Cube/3D branch below.
 			const VkExtent2D ext = RenderTargetsVK.ExtentOf(RenderTargetsVK.SampledViewOf(image));
@@ -2953,6 +3014,8 @@ void VK_TextureRegistry::FreeRecord(Record& rec)
 	}
 	if (rec.view)
 		vkDestroyImageView(HWVK.device, rec.view, nullptr);
+	if (rec.alt_view)
+		vkDestroyImageView(HWVK.device, rec.alt_view, nullptr);
 	if (rec.image)
 	{
 		//	Every image destruction funnels through here.
@@ -2979,17 +3042,19 @@ void VK_TextureRegistry::Destroy()
 		FreeRecord(kv.second);
 	m_records.clear();
 	m_video_dirty.clear();
-	//	The 2D, cube and 3D stand-ins were records, freed above; only the handles remain. The sampler is
-	//	SamplerCacheVK's to destroy, so it is dropped here without being freed.
+	//	The 2D, cube and 3D stand-ins were records, freed above; only the handles remain.
 	m_fallback_image = VK_NULL_HANDLE;
 	m_fallback_alloc = VK_NULL_HANDLE;
 	m_fallback_view = VK_NULL_HANDLE;
+	m_fallback_array_view = VK_NULL_HANDLE;
 	m_fallback_cube = VK_NULL_HANDLE;
 	m_fallback_cube_alloc = VK_NULL_HANDLE;
 	m_fallback_cube_view = VK_NULL_HANDLE;
 	m_fallback_3d = VK_NULL_HANDLE;
 	m_fallback_3d_alloc = VK_NULL_HANDLE;
 	m_fallback_3d_view = VK_NULL_HANDLE;
+	if (m_fallback_sampler)
+		vkDestroySampler(HWVK.device, m_fallback_sampler, nullptr);
 	m_fallback_sampler = VK_NULL_HANDLE;
 
 	// Not in m_records (CreateStorageFallback never inserts there), so these need their own teardown.
@@ -3003,6 +3068,9 @@ void VK_TextureRegistry::Destroy()
 		alloc = VK_NULL_HANDLE;
 		view = VK_NULL_HANDLE;
 	};
+	if (m_fallback_storage_array_view)
+		vkDestroyImageView(HWVK.device, m_fallback_storage_array_view, nullptr);
+	m_fallback_storage_array_view = VK_NULL_HANDLE;
 	free_storage_fallback(m_fallback_storage_image, m_fallback_storage_alloc, m_fallback_storage_view);
 	free_storage_fallback(m_fallback_storage_cube, m_fallback_storage_cube_alloc, m_fallback_storage_cube_view);
 	free_storage_fallback(m_fallback_storage_3d, m_fallback_storage_3d_alloc, m_fallback_storage_3d_view);

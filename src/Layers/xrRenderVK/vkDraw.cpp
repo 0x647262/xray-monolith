@@ -298,6 +298,7 @@ struct VK_DrawStateCache
 	//	only taken when it names the same leading run it recorded.
 	u32 desc_buffer_count = 0;
 	u32 desc_binding[R5_MaxDescriptorWrites];
+	u32 desc_element[R5_MaxDescriptorWrites];
 	VkDescriptorType desc_type[R5_MaxDescriptorWrites];
 	VkDescriptorBufferInfo desc_buffer[R5_MaxDescriptorWrites];
 	VkDescriptorImageInfo desc_image[R5_MaxDescriptorWrites];
@@ -400,7 +401,8 @@ struct VK_DrawStateCache
 	//	live one, so a type change must be seen before any payload is read.
 	BOOL SameShape(u32 i, const VkWriteDescriptorSet& w) const
 	{
-		return desc_binding[i] == w.dstBinding && desc_type[i] == w.descriptorType;
+		return desc_binding[i] == w.dstBinding && desc_element[i] == w.dstArrayElement &&
+		       desc_type[i] == w.descriptorType;
 	}
 
 	BOOL SamePayload(u32 i, const VkWriteDescriptorSet& w) const
@@ -427,6 +429,7 @@ struct VK_DrawStateCache
 	void RecordWrite(u32 i, const VkWriteDescriptorSet& w)
 	{
 		desc_binding[i] = w.dstBinding;
+		desc_element[i] = w.dstArrayElement;
 		desc_type[i] = w.descriptorType;
 		if (w.pBufferInfo)
 			desc_buffer[i] = *w.pBufferInfo;
@@ -495,6 +498,7 @@ static bool r5_write_unbound_buffer(const VK_BufferBind& bb, VkDescriptorBufferI
 {
 	w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 	w.dstBinding = bb.binding;
+	w.dstArrayElement = bb.element;
 	w.descriptorCount = 1;
 	w.descriptorType = bb.type;
 	switch (bb.type)
@@ -589,6 +593,7 @@ static bool r5_write_buffer_bind(const VK_BufferBind& bb, const CTexture* bound,
 	{
 		w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 		w.dstBinding = bb.binding;
+		w.dstArrayElement = bb.element;
 		w.descriptorCount = 1;
 		w.descriptorType = bb.type;
 		view_slot = live.view;
@@ -631,15 +636,15 @@ static const VkDescriptorBufferInfo* r5_structured_srv_slice(const VK_BufferBind
 }
 
 // A view type satisfies a slot's declared dim the way TexturesVK.ViewFor does, which lets the descriptor
-// walk use CTexture's resolved-view cache (SH_Texture.h m_vk_view*): 2D takes 2D or 2D_ARRAY, cube and 3D
-// need their own type.
+// walk use CTexture's resolved-view cache (SH_Texture.h m_vk_view*): each dim needs its own view type.
 static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 {
 	switch (dim)
 	{
 	case R_constant::VK_DIM_CUBE: return VK_IMAGE_VIEW_TYPE_CUBE == view_type;
 	case R_constant::VK_DIM_3D: return VK_IMAGE_VIEW_TYPE_3D == view_type;
-	default: return VK_IMAGE_VIEW_TYPE_2D == view_type || VK_IMAGE_VIEW_TYPE_2D_ARRAY == view_type;
+	case R5_VK_DIM_2D_ARRAY: return VK_IMAGE_VIEW_TYPE_2D_ARRAY == view_type;
+	default: return VK_IMAGE_VIEW_TYPE_2D == view_type;
 	}
 }
 
@@ -702,6 +707,8 @@ static u32 s_view_cache_hits = 0;
 //      unchanged. The object itself stays alive because s_named_textures holds it.
 //   9. The live texel-buffer view a Buffer<T> binding resolves to (vk_set_texel_buffer_resolver) and the
 //      slice bound for a StructuredBuffer SRV; see Entry::bind.
+//  10. Whether the open scope has the sampled image bound as a target (VK_RenderScope::BlocksSampling): the
+//      entry then names no image, and it changes with the scope while every dependency above stands still.
 // Not a dependency: dynamic state (VK_DrawStateCache's own slots), vertex/index buffer bindings and the
 // pipeline handle itself; none feed a VkWriteDescriptorSet.
 //
@@ -726,7 +733,7 @@ static u32 s_view_cache_hits = 0;
 // may re-run the real walk into scratch storage and memcmp it against the list about to be reused. Doing
 // that on every such draw would cost what the cache saves, so it is sampled at 1 in 64
 // (R5_DescAuditSampleMask); a systematic fingerprint miss still surfaces within seconds. Compare-only: it
-// changes no CBackend or GPU state. A capture with no `STALE` line is evidence that deps 1-9 are the
+// changes no CBackend or GPU state. A capture with no `STALE` line is evidence that deps 1-10 are the
 // complete list; a `STALE` line means they are not, and that draw is wrong for as long as the bad entry
 // survives.
 //
@@ -828,6 +835,7 @@ struct VK_DescAssemblyCache
 		//	every one moves the token. The token this entry's own view-cache fill produces
 		//	is folded in at build time (AssembleDescriptors), so only a later write mismatches.
 		u32 view_token = 0;
+		bool bound_target = false;        // dependency 10: built while `surface` was a target of the open scope
 		BOOL name_fallback = FALSE;       // dependency 8 fired for this entry (slot was null at build; see below)
 		//	s_resource_manager->TextureRegistryGen() read BEFORE the name lookup that
 		//	produced `texture`/`surface` (only meaningful when name_fallback). The
@@ -1215,8 +1223,7 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 
 	//	A pixel shader the compiler rejected has no module (SPS::vk_compile_failed,
 	//	set through set_PS(ref_ps&)). Without this the null module would build a
-	//	VS-only depth pipeline and draw into the G-buffer. The caller counts the
-	//	skip in draws_skipped.
+	//	VS-only depth pipeline and draw into the G-buffer.
 	if (be.ps_compile_failed)
 	{
 		r5_report_gap("bound pixel shader failed to compile - draw skipped");
@@ -1582,7 +1589,7 @@ void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 		}
 	}
 
-	if (indexed && be.ib)
+	if (indexed)
 	{
 		VkBuffer buf = (VkBuffer)be.ib->handle;
 		VkDeviceSize offset = (be.ib == be.Index.vk.Buffer()) ? be.Index.vk.FrameBase() : 0;
@@ -1943,7 +1950,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 	//	Every binding the layout has must be written or the shader reads
 	//	an unwritten push descriptor, so a missing texture becomes the
 	//	1x1 transparent-black fallback and a missing sampler becomes the
-	//	default trilinear-wrap one, rather than either being skipped.
+	//	registry's null-sampler stand-in, rather than either being skipped.
 	if (pso.samplers)
 	{
 		for (const VK_SamplerBind& s : *pso.samplers)
@@ -1973,6 +1980,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 			bool fp_name_fallback = false;
 			u64 fp_reg_gen = 0;
 			u32 fp_view_token = 0;
+			bool fp_bound_target = false;
 
 			if (VK_DESCRIPTOR_TYPE_SAMPLER == type)
 			{
@@ -2014,7 +2022,21 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 				//	instead. Every pSurface write invalidates the entry (vkSH_Texture.cpp).
 				u64 cached_view = 0;
 				u32 cached_type = 0;
-				if (fp_surface && t->vk_view_try_get((ID3DBaseTexture*)fp_surface, cached_view, cached_type) &&
+				fp_bound_target = 0 != RenderScopeVK.BlocksSampling(fp_surface);
+				if (fp_bound_target)
+				{
+					//	D3D11 has unbound this view, so the shader reads zero.
+					img.imageView = HWVK.has_null_descriptor ? VK_NULL_HANDLE : TexturesVK.FallbackViewFor(s.dim);
+					if (RenderDebug::Enabled() && r5_slot_once(s.name.c_str()))
+						RendererLog(ELogCategory::Descriptor, ELogSeverity::Warning,
+						    ERendererLogVisibility::MainAndDedicated,
+						    "VK slot: '%s' t%u samples '%s', a target of the open scope - reads zero "
+						    "(shader '%s', pass %s)",
+						    s.name.c_str(), s.index, t->cName.c_str(),
+						    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"),
+						    RenderScopeVK.PassName() ? RenderScopeVK.PassName() : "?");
+				}
+				else if (fp_surface && t->vk_view_try_get((ID3DBaseTexture*)fp_surface, cached_view, cached_type) &&
 				    r5_view_type_fits_dim(cached_type, s.dim))
 				{
 					img.imageView = (VkImageView)(uintptr_t)cached_view;
@@ -2076,9 +2098,11 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 					if (published && view_token == fp_view_token)
 						fp_view_token = published_token;
 				}
-				//	The scene depth rests in a read-only depth layout, every other image in the sampled one. A pure
-				//	function of the surface: the assembly cache fingerprints no layout.
-				img.imageLayout = RenderTargetsVK.GraphicsSampleLayout(fp_surface);
+				//	The scene depth rests in a read-only depth layout, every other image (the stand-in included) in the
+				//	sampled one. A pure function of the surface and dependency 10: the assembly cache fingerprints no
+				//	layout.
+				img.imageLayout = fp_bound_target ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+				                                  : RenderTargetsVK.GraphicsSampleLayout(fp_surface);
 				if (VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL != img.imageLayout && RenderDebug::Enabled() && t)
 				{
 					const VkImageLayout tracked = RenderTargetsVK.TrackedLayoutOf(fp_surface);
@@ -2134,6 +2158,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 			VkWriteDescriptorSet& w = out_writes[out_count];
 			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 			w.dstBinding = binding;
+			w.dstArrayElement = s.element;
 			w.descriptorCount = 1;
 			w.descriptorType = type;
 			w.pImageInfo = &img;
@@ -2148,6 +2173,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 				out_entries[out_count].texture = fp_texture;
 				out_entries[out_count].surface = fp_surface;
 				out_entries[out_count].view_token = fp_view_token;
+				out_entries[out_count].bound_target = fp_bound_target;
 				out_entries[out_count].name_fallback = fp_name_fallback;
 				out_entries[out_count].name_fallback_reg_gen = fp_reg_gen;
 			}
@@ -2319,7 +2345,8 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 			if (!stale && t)
 			{
 				const VkImage new_surface = (VkImage)t->surface_get_for_bind();
-				if (new_surface != e.surface || t->vk_view_token() != e.view_token)
+				if (new_surface != e.surface || t->vk_view_token() != e.view_token ||
+				    e.bound_target != (0 != RenderScopeVK.BlocksSampling(new_surface)))
 					stale = true;
 				else
 				{
@@ -2812,6 +2839,15 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	{
 		~R5_SkinPendingGuard() { vk_skin_clear_pending(); }
 	} skin_pending_guard;
+
+	//	A buffer that failed to create leaves a null binding, and the command buffer would still hold the previous
+	//	draw's: skip, as D3D11 draws nothing. A VS without vertex inputs (SV_VertexID) needs no vertex buffer.
+	const bool procedural = m_pVSSignature && m_pVSSignature->empty();
+	if ((!vb && !procedural) || (indexed && !ib))
+	{
+		r5_report_gap("draw with a null vertex or index buffer - skipped");
+		return FALSE;
+	}
 
 	R5_DrawPrep dp{*this, s_draw_cache, VK_NULL_HANDLE, 0, {}, false};
 
@@ -3317,6 +3353,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 			VkWriteDescriptorSet& w = writes[write_count];
 			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 			w.dstBinding = s.binding;
+			w.dstArrayElement = s.element;
 			w.descriptorCount = 1;
 			w.descriptorType = s.type;
 			w.pImageInfo = &img;

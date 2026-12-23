@@ -1523,7 +1523,7 @@ void r5_crash_handler_remove();
 // Allocated-set fallback for the per-draw set. The "Set0" names mean the
 // per-draw set, which is set 1 of a graphics pipeline layout (set 0 holds the
 // canonical samplers) and set 0 of a compute one (vkConstantTable.h, R5_SET_*).
-// A shader whose per-draw binding count exceeds maxPushDescriptors cannot use a
+// A shader whose per-draw descriptor count exceeds maxPushDescriptors cannot use a
 // push descriptor layout, so its set is a normal layout and each draw/dispatch
 // takes a set from the current frame slot's resettable pools
 // (VK_FrameLoop::AllocSet0). This is the per-layout description those pools are

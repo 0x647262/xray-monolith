@@ -160,8 +160,8 @@ static bool r5_resource_stage(u16 index, u8& out_stage, u8& out_slot)
 // ---------------------------------------------------------------------------
 // Table generation. R_constant_table carries no parse counter and is rewritten in place by parse_vk/merge/_copy/clear
 // (vkConstantTable.cpp and friends), so the manager derives its generation from content: a 64-bit FNV-1a over precisely the
-// fields GetLayoutEntry consumes, in walk order (every sampler-destination constant's destination/index/class/dim/name, then
-// every constant block's key/size). Same address + same fingerprint = same layout by construction; a re-parse or a free+reuse
+// fields GetLayoutEntry consumes, in walk order (every sampler-destination constant's destination/index/class/dim/element/name,
+// then every unbound slot, then every constant block's key/size). Same address + same fingerprint = same layout by construction; a re-parse or a free+reuse
 // that changed any of them gives a new generation, so a stale layout is never returned. 0 for a null table.
 // ---------------------------------------------------------------------------
 static u64 r5_ctable_generation(const R_constant_table* t)
@@ -182,11 +182,23 @@ static u64 r5_ctable_generation(const R_constant_table* t)
 		mix(C->samp.index);
 		mix(C->samp.cls);
 		mix(C->vk_dim);
+		mix(C->vk_element);
 		mix(C->components);
 		LPCSTR name = C->name.c_str();
 		if (name)
 			h = vk_hash::Fnv1a64(name, strlen(name), h);
 		mix(0xFFFFull);   // name terminator, so adjacent names cannot merge
+	}
+	mix(t->m_VKUnbound.size());
+	for (const R_constant_table::vk_unbound_record& r : t->m_VKUnbound)
+	{
+		mix(r.index);
+		mix(r.cls);
+		mix(r.dim);
+		mix(r.element);
+		mix(r.components);
+		h = vk_hash::Fnv1a64(r.name.c_str(), r.name.size(), h);
+		mix(0xFFFFull);
 	}
 	mix(t->m_VKBlocks.size());
 	for (const R_constant_table::vk_block_record& b : t->m_VKBlocks)
@@ -229,11 +241,13 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 	const VkShaderStageFlags layout_stages =
 		graphics ? VK_SHADER_STAGE_ALL_GRAPHICS : VK_SHADER_STAGE_COMPUTE_BIT;
 
-	auto add = [&bindings, layout_stages](u32 binding, VkDescriptorType type)
+	auto add = [&bindings, layout_stages](u32 binding, VkDescriptorType type, u32 count)
 	{
 		for (VkDescriptorSetLayoutBinding& b : bindings)
 			if (b.binding == binding)
 			{
+				//	The elements of a resource array arrive one at a time; the highest one reflected sizes the binding.
+				b.descriptorCount = std::max<u32>(b.descriptorCount, count);
 				//	Every (class, stage) pair owns a disjoint binding window, so a duplicate binding is either the same name declared in the
 				//	same stage by both modules of a pass (the ordinary case, one layout entry) or two resources the compiler put on one register.
 				if (b.descriptorType != type)
@@ -248,7 +262,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 		VkDescriptorSetLayoutBinding b{};
 		b.binding = binding;
 		b.descriptorType = type;
-		b.descriptorCount = 1;
+		b.descriptorCount = count;
 		//	Widened to every stage of the pipeline kind rather than tracked per stage: R_constant merges the stages of a name into one
 		//	record, so the per-stage detail is gone by the time the layout is built. A layout may name more stages than a shader uses;
 		//	the reverse is what Vulkan rejects.
@@ -256,91 +270,103 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 		bindings.push_back(b);
 	};
 
+	//	One declared resource: a constant's, or a slot no constant names (R_constant_table::m_VKUnbound).
+	auto add_resource = [&](const shared_str& name, u16 index, u16 cls, u16 dim, u8 components, u8 element)
+	{
+		u32 binding;
+		VkDescriptorType type;
+		if (!r5_resource_binding(index, cls, binding, type))
+			return;
+		//	A resource array is one binding; its elements sit on consecutive slots from the binding's own.
+		binding -= element;
+
+		//	StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T>. r5_resource_binding only knows image descriptors, so the
+		//	layout takes the buffer's descriptor type from vk_dim (r5_vk_dim_buffer). It must be declared or the pipeline layout would
+		//	lack a binding the shader uses. It stays out of entry.samplers: the draw paths write the VK_BufferBind list below instead
+		//	(a live shader bus texel buffer view when the registered resolver has one, else a null descriptor (robustness2) or the
+		//	dummy buffer, never an unwritten descriptor).
+		if (r5_vk_dim_is_buffer(dim))
+		{
+			const VkDescriptorType buffer_type = VkDescriptorType(r5_vk_dim_buffer_descriptor_type(dim));
+			add(binding, buffer_type, element + 1u);
+			//	One entry per distinct descriptor, like add(): two names on one register need one descriptor, not two writes.
+			bool have_bind = false;
+			for (const VK_BufferBind& bb : entry.buffer_binds)
+				if (bb.binding == binding && bb.element == element)
+				{
+					have_bind = true;
+					break;
+				}
+			if (!have_bind)
+			{
+				VK_BufferBind& bb = entry.buffer_binds.emplace_back();
+				bb.name = name;
+				bb.index = index;
+				bb.uav = r5_vk_resource_index_is_uav(index);
+				bb.components = components;
+				bb.element = element;
+				if (!r5_resource_stage(index, bb.stage, bb.slot))
+					bb.stage = bb.slot = 0; // unreachable: r5_resource_binding accepted this index above
+				bb.binding = binding;
+				bb.type = buffer_type;
+				bb.elem = u8(r5_vk_dim_buffer_elem(dim));
+			}
+			static volatile LONG s_reported_buffer_resource = 0;
+			if (::InterlockedIncrement(&s_reported_buffer_resource) <= 4)
+				RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+				    "VK layout: '%s' is a buffer resource (descriptor type %u) - declared in the layout; "
+				    "the draw path binds a live shader bus buffer when one resolves, else a null descriptor or a dummy zeroed buffer",
+				    name.c_str(), r5_vk_dim_buffer_descriptor_type(dim));
+			return;
+		}
+		//	A name in the canonical table is a sampler of a graphics module that VK_HW::CreateShaderModule left in set 0 at its table
+		//	binding (every other resource moved to the per-draw set 1): it is neither declared in the per-draw set nor pushed. The
+		//	module remap keys on the same two facts (the name and "not compute"), so both sides agree on which samplers are canonical.
+		if (graphics && VK_DESCRIPTOR_TYPE_SAMPLER == type)
+		{
+			const int set1_binding = r5_canon_sampler_binding(name.c_str());
+			if (set1_binding >= 0)
+			{
+				VK_SamplerBind& s1 = entry.canon_samplers.emplace_back();
+				s1.name = name;
+				s1.binding = u32(set1_binding);
+				s1.type = type;
+				s1.index = index;
+				s1.dim = dim;
+				if (!r5_resource_stage(index, s1.stage, s1.slot))
+					entry.canon_samplers.pop_back();
+				return;
+			}
+		}
+		add(binding, type, element + 1u);
+
+		//	The draw path's copy of this walk, resolved. add() dedupes by binding because a layout may not declare one twice; this list
+		//	does not, because the descriptor push tolerates it: two constants on one binding push two writes, the last one winning.
+		VK_SamplerBind& s = entry.samplers.emplace_back();
+		s.name = name;
+		s.binding = binding;
+		s.type = type;
+		s.index = index;
+		s.dim = dim;
+		s.element = element;
+		if (!r5_resource_stage(index, s.stage, s.slot))
+			entry.samplers.pop_back();
+	};
+
 	if (ctable)
 	{
 		for (const ref_constant& rc : ctable->table)
 		{
 			const R_constant* C = &*rc;
-			if (!C || 0 == (C->destination & RC_dest_sampler))
-				continue;
-
-			u32 binding;
-			VkDescriptorType type;
-			if (!r5_resource_binding(C->samp.index, C->samp.cls, binding, type))
-				continue;
-
-			//	StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T>. r5_resource_binding only knows image descriptors, so the
-			//	layout takes the buffer's descriptor type from vk_dim (r5_vk_dim_buffer). It must be declared or the pipeline layout would
-			//	lack a binding the shader uses. It stays out of entry.samplers: the draw paths write the VK_BufferBind list below instead
-			//	(a live shader bus texel buffer view when the registered resolver has one, else a null descriptor (robustness2) or the
-			//	dummy buffer, never an unwritten descriptor).
-			if (r5_vk_dim_is_buffer(C->vk_dim))
-			{
-				const VkDescriptorType buffer_type = VkDescriptorType(r5_vk_dim_buffer_descriptor_type(C->vk_dim));
-				add(binding, buffer_type);
-				//	One entry per distinct binding, like add(): two names on one register need one descriptor, not two writes.
-				bool have_bind = false;
-				for (const VK_BufferBind& bb : entry.buffer_binds)
-					if (bb.binding == binding)
-					{
-						have_bind = true;
-						break;
-					}
-				if (!have_bind)
-				{
-					VK_BufferBind& bb = entry.buffer_binds.emplace_back();
-					bb.name = C->name;
-					bb.index = C->samp.index;
-					bb.uav = r5_vk_resource_index_is_uav(C->samp.index);
-					bb.components = C->components;
-					if (!r5_resource_stage(C->samp.index, bb.stage, bb.slot))
-						bb.stage = bb.slot = 0; // unreachable: r5_resource_binding accepted this index above
-					bb.binding = binding;
-					bb.type = buffer_type;
-					bb.elem = u8(r5_vk_dim_buffer_elem(C->vk_dim));
-				}
-				static volatile LONG s_reported_buffer_resource = 0;
-				if (::InterlockedIncrement(&s_reported_buffer_resource) <= 4)
-					RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-					    "VK layout: '%s' is a buffer resource (descriptor type %u) - declared in the layout; "
-					    "the draw path binds a live shader bus buffer when one resolves, else a null descriptor or a dummy zeroed buffer",
-					    C->name.c_str(), r5_vk_dim_buffer_descriptor_type(C->vk_dim));
-				continue;
-			}
-			//	A name in the canonical table is a sampler of a graphics module that VK_HW::CreateShaderModule left in set 0 at its table
-			//	binding (every other resource moved to the per-draw set 1): it is neither declared in the per-draw set nor pushed. The
-			//	module remap keys on the same two facts (the name and "not compute"), so both sides agree on which samplers are canonical.
-			if (graphics && VK_DESCRIPTOR_TYPE_SAMPLER == type)
-			{
-				const int set1_binding = r5_canon_sampler_binding(C->name.c_str());
-				if (set1_binding >= 0)
-				{
-					VK_SamplerBind& s1 = entry.canon_samplers.emplace_back();
-					s1.name = C->name;
-					s1.binding = u32(set1_binding);
-					s1.type = type;
-					s1.index = C->samp.index;
-					s1.dim = C->vk_dim;
-					if (!r5_resource_stage(C->samp.index, s1.stage, s1.slot))
-						entry.canon_samplers.pop_back();
-					continue;
-				}
-			}
-			add(binding, type);
-
-			//	The draw path's copy of this walk, resolved. add() dedupes by binding because a layout may not declare one twice; this list
-			//	does not, because the descriptor push tolerates it: two constants on one binding push two writes, the last one winning.
-			VK_SamplerBind& s = entry.samplers.emplace_back();
-			s.name = C->name;
-			s.binding = binding;
-			s.type = type;
-			s.index = C->samp.index;
-			s.dim = C->vk_dim;
-			if (!r5_resource_stage(C->samp.index, s.stage, s.slot))
-            {
-                entry.samplers.pop_back();
-                continue;
-            }
+			if (C && 0 != (C->destination & RC_dest_sampler))
+				add_resource(C->name, C->samp.index, C->samp.cls, C->vk_dim, C->components, C->vk_element);
+		}
+		for (const R_constant_table::vk_unbound_record& r : ctable->m_VKUnbound)
+		{
+			//	A spelling no draw-time lookup resolves: this stage reads zero, not the lane the first stage binds.
+			shared_str name;
+			name.printf("%s (other stage)", r.name.c_str());
+			add_resource(name, r.index, r.cls, r.dim, r.components, r.element);
 		}
 
 		//	Constant blocks, plain UNIFORM_BUFFERs in the per-draw set: the ring slice is named by the VkDescriptorBufferInfo offset of
@@ -351,7 +377,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 		for (const R_constant_table::vk_block_record& b : ctable->m_VKBlocks)
 		{
 			if (b.size)
-				add((b.key & CB_BufferIndexMask) + r5_vk_b_base(b.key & CB_BufferTypeMask), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+				add((b.key & CB_BufferIndexMask) + r5_vk_b_base(b.key & CB_BufferTypeMask), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1);
 		}
 	}
 
@@ -388,41 +414,43 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 	sig_key.graphics = graphics;
 	sig_key.bindings.reserve(bindings.size());
 	for (const VkDescriptorSetLayoutBinding& b : bindings)
-		sig_key.bindings.push_back((u64(b.binding) << 16) | u64(b.descriptorType));
+		sig_key.bindings.push_back((u64(b.binding) << 32) | (u64(b.descriptorCount) << 16) | u64(b.descriptorType));
 
 	auto found = m_sig_layouts.find(sig_key);
 	if (found != m_sig_layouts.end())
 		return &found->second;
 
-	//	Push vs allocated Set 0: a pure function of the signature (binding count) against the device limit, so every table of one
+	//	Push vs allocated Set 0: a pure function of the signature (descriptor count) against the device limit, so every table of one
 	//	signature agrees. <= limit: the push layout. > limit: a normal layout whose sets VK_FrameLoop::AllocSet0 hands out per
 	//	draw; its descriptor needs are recorded per type so the pools can be sized exactly.
-	const bool push_layout = bindings.size() <= HWVK.max_push_descriptors;
+	u32 descriptors = 0;
+	u32 per_type[R5_SET0_MAX_DESC_TYPES] = {};
+	bool type_ok = true;
+	for (const VkDescriptorSetLayoutBinding& b : bindings)
+	{
+		descriptors += b.descriptorCount;
+		if (u32(b.descriptorType) >= R5_SET0_MAX_DESC_TYPES)
+			type_ok = false;
+		else
+			per_type[b.descriptorType] += b.descriptorCount;
+	}
+	const bool push_layout = descriptors <= HWVK.max_push_descriptors;
+	if (descriptors > R5_MaxDescriptorWrites || (!push_layout && !type_ok))
+	{
+		//	The draw path assembles into R5_MaxDescriptorWrites-sized arrays, so a wider set could never be fully written; refuse it
+		//	loudly instead of drawing with unwritten descriptors.
+		r5_note_hard_failure("VK layout: too many set-0 descriptors");
+		static volatile LONG s_reported_push_desc = 0;
+		if (0 == ::InterlockedExchange(&s_reported_push_desc, 1))
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			    "VK layout: %u set-0 descriptors needed, a draw writes at most %u "
+			    "(or a descriptor type the allocated-set fallback cannot pool) - pipeline skipped",
+			    descriptors, u32(R5_MaxDescriptorWrites));
+		return nullptr;
+	}
 	SigLayout sig;
 	if (!push_layout)
 	{
-		u32 per_type[R5_SET0_MAX_DESC_TYPES] = {};
-		bool type_ok = true;
-		for (const VkDescriptorSetLayoutBinding& b : bindings)
-		{
-			if (u32(b.descriptorType) >= R5_SET0_MAX_DESC_TYPES)
-				type_ok = false;
-			else
-				++per_type[b.descriptorType];
-		}
-		if (bindings.size() > R5_MaxDescriptorWrites || !type_ok)
-		{
-			//	The draw path assembles into R5_MaxDescriptorWrites-sized arrays, so a wider set could never be fully written; refuse it
-			//	loudly instead of drawing with unwritten descriptors.
-			r5_note_hard_failure("VK layout: too many set-0 descriptors");
-			static volatile LONG s_reported_push_desc = 0;
-			if (0 == ::InterlockedExchange(&s_reported_push_desc, 1))
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK layout: %u set-0 descriptors needed, the allocated-set fallback takes at most %u "
-				    "(or a descriptor type it cannot pool) - pipeline skipped",
-				    u32(bindings.size()), u32(R5_MaxDescriptorWrites));
-			return nullptr;
-		}
 		for (u32 t = 0; t < R5_SET0_MAX_DESC_TYPES; ++t)
 			if (per_type[t])
 			{
@@ -434,7 +462,7 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 		if (::InterlockedIncrement(&s_reported_set0_fallback) <= 8)
 			RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 			    "VK layout: %u set-0 descriptors exceed the %u pushable - allocated-set fallback (%s)",
-			    u32(bindings.size()), HWVK.max_push_descriptors, graphics ? "graphics" : "compute");
+			    descriptors, HWVK.max_push_descriptors, graphics ? "graphics" : "compute");
 	}
 
 	VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};

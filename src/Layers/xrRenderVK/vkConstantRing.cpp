@@ -100,6 +100,7 @@ void VK_ConstantRing::Destroy()
 	spill_cursor = 0;
 	spill_used = 0;
 	spill_demand = 0;
+	spill_fail_need = VK_WHOLE_SIZE;
 	frame_peak = 0;
 }
 
@@ -111,6 +112,7 @@ void VK_ConstantRing::OnFrameBegin(u32 frame_index)
 	const VkDeviceSize last_spill_bytes = spill_used;
 	spill_demand = last_spill_bytes;
 	spill_used = 0;
+	spill_fail_need = VK_WHOLE_SIZE;
 
 		// Capture the true high-water BEFORE cursor resets below: the heartbeat's u32(cursor / 1024)
 		// samples whatever cursor is at print time, not the frame's actual peak use.
@@ -226,6 +228,8 @@ BOOL VK_ConstantRing::EnsureSpill(VkDeviceSize need)
 {
 	if (spill_buffer && spill_cursor + need <= spill_size)
 		return TRUE;
+	if (need >= spill_fail_need)
+		return FALSE;
 
 		//	Size for headroom, not exactly `need`: once the primary slice is short in a frame, more
 		//	than one draw tends to miss it, so a burst of overflow allocations should not create one
@@ -236,10 +240,11 @@ BOOL VK_ConstantRing::EnsureSpill(VkDeviceSize need)
 		//	starts from what the last frame spilled: a frame that spills several MB then gets one
 		//	buffer instead of a doubling chain of seven.
 	constexpr VkDeviceSize headroom = 64ull * 1024;
+	const VkDeviceSize least = (need + headroom + alignment - 1) & ~(alignment - 1);
 	VkDeviceSize want = spill_buffer ? spill_size * 2 : spill_demand + headroom;
-	if (want < need + headroom)
-		want = need + headroom;
 	want = (want + alignment - 1) & ~(alignment - 1);
+	if (want < least)
+		want = least;
 
 	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	bci.size = want;
@@ -252,10 +257,15 @@ BOOL VK_ConstantRing::EnsureSpill(VkDeviceSize need)
 	VkBuffer new_buffer = VK_NULL_HANDLE;
 	VmaAllocation new_allocation = VK_NULL_HANDLE;
 	VmaAllocationInfo ai;
-	if (vmaCreateBuffer(HWVK.vma_allocator, &bci, &aci, &new_buffer, &new_allocation, &ai) != VK_SUCCESS)
+	while (vmaCreateBuffer(HWVK.vma_allocator, &bci, &aci, &new_buffer, &new_allocation, &ai) != VK_SUCCESS)
 	{
 		RendererLog(ELogCategory::Memory, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK_ConstantRing: spill vmaCreateBuffer failed (%llu B requested)", want);
-		return FALSE;
+		if (want == least)
+		{
+			spill_fail_need = need;
+			return FALSE;
+		}
+		want = bci.size = least;
 	}
 
 		//	Retire, not free: draws already recorded earlier THIS frame may name the old spill buffer
@@ -315,14 +325,14 @@ void* VK_ConstantRing::Alloc(VkDeviceSize bytes, u32& out_offset, VkBuffer& out_
 	if (!EnsureSpill(aligned))
 	{
 				//	The spill itself could not be allocated (out of device memory); no further recovery
-				//	exists, the draw really is lost. Un-throttled (not r5_report_gap, which caps total
-				//	prints) because a dropped draw must never go quiet: if this recurs every frame, the
-				//	log says so every frame.
-		++overflows;
+				//	exists, the draw really is lost. The first loss of every frame is logged (not
+				//	r5_report_gap, which caps total prints) because a dropped draw must never go quiet;
+				//	OnFrameBegin reports the frame's count.
 		++overflows_total;
-		RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK_ConstantRing: draw lost - %llu B requested, primary slice %llu KB full and the spill allocation failed",
-		    (unsigned long long)bytes, slice_size / 1024);
+		if (1 == ++overflows)
+			RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			    "VK_ConstantRing: draw lost - %llu B requested, primary slice %llu KB full and the spill allocation failed",
+			    (unsigned long long)bytes, slice_size / 1024);
 		return nullptr;
 	}
 

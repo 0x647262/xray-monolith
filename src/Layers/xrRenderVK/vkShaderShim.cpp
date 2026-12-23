@@ -11,6 +11,7 @@
 
 #include "stdafx.h"
 #include <algorithm>
+#include <string_view>
 #include "vkShaderShim.h"
 
 // The validator has no SPIR-V cache and no generated hash header, and never
@@ -1273,7 +1274,13 @@ static bool apply_strip_ps_target(R5_ShimSource& ss, LPCSTR entryPoint, LPCSTR s
 // ---------------------------------------------------------------------------
 bool CShaderShimVK::IsDepthOnlyCasterPs(LPCSTR shaderName)
 {
-    return shaderName && strstr(shaderName, "shadow_direct_base_aref") != nullptr;
+    if (!shaderName)
+        return false;
+    // The base name alone is compared: the engine passes a bare name, the offline validator a path with
+    // directory and extension.
+    std::string_view name(shaderName);
+    name.remove_prefix(name.find_last_of("/\\") + 1); // npos + 1 == 0
+    return name.substr(0, name.find_first_of(".(")) == "shadow_direct_base_aref";
 }
 
 // ---------------------------------------------------------------------------
@@ -1611,6 +1618,11 @@ static bool apply_rwbuffer_format(R5_ShimSource& ss)
 // operations in FXC's order, so Vulkan runs DX11's own maths on every vendor.
 // Every shader, includes too (gbuffer_stage.h owns the call every G-buffer PS
 // makes). The overloads apply the scalar expansion per component.
+// Matrices with two or more rows and columns, 2x2 aside, need their own
+// overload: without one DXC converts the argument to the scalar overload and
+// computes one element. 1xN, Nx1 and 2x2 convert to the vector overload of the
+// same element count, and an overload of their own would make vector calls
+// ambiguous.
 // Only the identifier is replaced, so the arguments (nested calls, several calls
 // per line) are untouched. Left alone: `atan` (one argument), identifiers that
 // merely contain atan2, a member `.atan2`, anything in comments or strings, and
@@ -1644,6 +1656,14 @@ static const char r5_atan2_helper[] =
     "float2 r5_atan2_fxc(float2 r5_y, float2 r5_x) { return float2(r5_atan2_fxc(r5_y.x, r5_x.x), r5_atan2_fxc(r5_y.y, r5_x.y)); }\n"
     "float3 r5_atan2_fxc(float3 r5_y, float3 r5_x) { return float3(r5_atan2_fxc(r5_y.x, r5_x.x), r5_atan2_fxc(r5_y.y, r5_x.y), r5_atan2_fxc(r5_y.z, r5_x.z)); }\n"
     "float4 r5_atan2_fxc(float4 r5_y, float4 r5_x) { return float4(r5_atan2_fxc(r5_y.x, r5_x.x), r5_atan2_fxc(r5_y.y, r5_x.y), r5_atan2_fxc(r5_y.z, r5_x.z), r5_atan2_fxc(r5_y.w, r5_x.w)); }\n"
+    "float2x3 r5_atan2_fxc(float2x3 r5_y, float2x3 r5_x) { return float2x3(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1])); }\n"
+    "float2x4 r5_atan2_fxc(float2x4 r5_y, float2x4 r5_x) { return float2x4(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1])); }\n"
+    "float3x2 r5_atan2_fxc(float3x2 r5_y, float3x2 r5_x) { return float3x2(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1]), r5_atan2_fxc(r5_y[2], r5_x[2])); }\n"
+    "float3x3 r5_atan2_fxc(float3x3 r5_y, float3x3 r5_x) { return float3x3(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1]), r5_atan2_fxc(r5_y[2], r5_x[2])); }\n"
+    "float3x4 r5_atan2_fxc(float3x4 r5_y, float3x4 r5_x) { return float3x4(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1]), r5_atan2_fxc(r5_y[2], r5_x[2])); }\n"
+    "float4x2 r5_atan2_fxc(float4x2 r5_y, float4x2 r5_x) { return float4x2(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1]), r5_atan2_fxc(r5_y[2], r5_x[2]), r5_atan2_fxc(r5_y[3], r5_x[3])); }\n"
+    "float4x3 r5_atan2_fxc(float4x3 r5_y, float4x3 r5_x) { return float4x3(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1]), r5_atan2_fxc(r5_y[2], r5_x[2]), r5_atan2_fxc(r5_y[3], r5_x[3])); }\n"
+    "float4x4 r5_atan2_fxc(float4x4 r5_y, float4x4 r5_x) { return float4x4(r5_atan2_fxc(r5_y[0], r5_x[0]), r5_atan2_fxc(r5_y[1], r5_x[1]), r5_atan2_fxc(r5_y[2], r5_x[2]), r5_atan2_fxc(r5_y[3], r5_x[3])); }\n"
     "#endif\n"
     "#line 1\n";
 

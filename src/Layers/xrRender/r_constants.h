@@ -131,7 +131,7 @@ struct ECORE_API R_constant : public xr_resource
 	u8 dimension = 0;
 	u8 return_type = 0;
 	u8 components = 0;
-	// false while no stage reads the constant, which only DX10 and DX11 reflection reports
+	// false while no stage reads the constant; D3D9 reflection leaves it true
 	bool used = true;
 
 	R_constant_load ps;
@@ -152,6 +152,8 @@ struct ECORE_API R_constant : public xr_resource
 	//	the sky shaders (s_env0/s_env1) hit it on every frame.
 	enum { VK_DIM_2D = 0, VK_DIM_CUBE = 1, VK_DIM_3D = 2 };
 	u16 vk_dim = VK_DIM_2D;
+	// element i of a resource array, named "name[i]" as D3D reflects it: descriptor i of the array's one binding
+	u8 vk_element = 0;
 #endif
 	R_constant_setup* handler;
 
@@ -192,7 +194,7 @@ struct ECORE_API R_constant : public xr_resource
 		//	take part: two shaders whose s_env0 differs only in dimension, or
 		//	two constants that differ only in their gs/hs/ds/cs slot, would
 		//	otherwise collapse onto whichever loaded first.
-		if (vk_dim != C.vk_dim)
+		if (vk_dim != C.vk_dim || vk_element != C.vk_element)
 			return FALSE;
 		if (!gs.equal(C.gs) || !hs.equal(C.hs) || !ds.equal(C.ds) || !cs.equal(C.cs))
 			return FALSE;
@@ -254,6 +256,34 @@ public:
 		                                 // parse_vk/merge builds the record.
 	};
 	xr_vector<vk_block_record> m_VKBlocks;
+
+	// A bus_ resource binds in one stage of a pass, its constant holding that stage's slot. A later stage's slot is
+	// kept here with no constant naming it: the layout still declares it and the draw writes it unbound.
+	struct vk_unbound_record
+	{
+		shared_str name;
+		u16 index; // that stage's engine resource index
+		u16 cls;
+		u16 dim;
+		u8 components;
+		u8 element;
+
+		bool operator==(const vk_unbound_record& o) const
+		{
+			return name.equal(o.name) && index == o.index && cls == o.cls && dim == o.dim &&
+				components == o.components && element == o.element;
+		}
+	};
+	xr_vector<vk_unbound_record> m_VKUnbound;
+
+	// One record per slot; a sampler and a texture may share an index.
+	void vk_keep_unbound(const vk_unbound_record& r)
+	{
+		for (const vk_unbound_record& mine : m_VKUnbound)
+			if (mine.index == r.index && mine.cls == r.cls)
+				return;
+		m_VKUnbound.push_back(r);
+	}
 
 	// Identity the descriptor assembly cache keys on (vkDraw.cpp). The table's
 	// address is not one: a freed table's address is reused, and a table that

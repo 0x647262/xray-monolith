@@ -74,7 +74,8 @@ void VkLogWriteDeviceContext();
 // TexturesVK.ResetProbes().
 //
 // r5_report_once answers "should I emit now?" and leaves the message to the caller (text with runtime
-// content). r5_report_gap takes a constant message and emits it itself as "~ VK: %s".
+// content). r5_report_gap takes a constant message and emits it itself as "~ VK: %s", only while
+// VkLogSinkEnabled(): the skipped draws it reports are silent without -dxdebug / -vkdebug.
 // ---------------------------------------------------------------------------
 bool r5_report_once(LPCSTR what, u32 limit = 1);
 void r5_report_gap(LPCSTR what);
