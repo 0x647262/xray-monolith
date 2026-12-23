@@ -21,14 +21,78 @@ int r__vk_depth_ro = 1;
 
 namespace
 {
-//	Integer diagnostic that is never written to user.ltx.
-class CCC_IntegerNoSave : public CCC_Integer
+//	A variable cfg_save never writes into user.ltx.
+template <class Command>
+class CCC_NoUserLtx : public Command
 {
 public:
-	CCC_IntegerNoSave(LPCSTR N, int* V, int _min = 0, int _max = 999) :
-		CCC_Integer(N, V, _min, _max) { ; }
-	virtual void Save(IWriter* F) { ; }
+	using Command::Command;
+	virtual void Save(IWriter*) {}
 };
+
+//	CMD4 pastes the class name into an identifier, so it takes no template-ids: hence these aliases.
+using CCC_IntegerNoSave = CCC_NoUserLtx<CCC_Integer>;
+
+//	The r__vk_* settings have their own file under $app_data_root$: DX executables share user.ltx and drop
+//	the lines of commands they do not register.
+constexpr LPCSTR k_vk_settings_file = "user_r5.ltx";
+xr_vector<IConsole_Command*> s_vk_settings;
+
+template <class Command>
+class CCC_VK_Setting : public CCC_NoUserLtx<Command>
+{
+public:
+	template <class... Args>
+	CCC_VK_Setting(Args... args) : CCC_NoUserLtx<Command>(args...)
+	{
+		s_vk_settings.push_back(this);
+	}
+};
+using CCC_VK_Integer = CCC_VK_Setting<CCC_Integer>;
+using CCC_VK_Float = CCC_VK_Setting<CCC_Float>;
+
+void r5_vk_settings_path(string_path& path)
+{
+	FS.update_path(path, "$app_data_root$", k_vk_settings_file);
+}
+
+void r5_save_vk_settings()
+{
+	string_path path;
+	r5_vk_settings_path(path);
+	//	A read-only file is the user pinning the values.
+	const DWORD attributes = GetFileAttributesA(path);
+	if (INVALID_FILE_ATTRIBUTES != attributes && (attributes & FILE_ATTRIBUTE_READONLY))
+		return;
+
+	IWriter* F = FS.w_open(path);
+	for (IConsole_Command* command : s_vk_settings)
+	{
+		IConsole_Command::TStatus status;
+		command->Status(status);
+		F->w_printf("%s %s\r\n", command->Name(), status);
+	}
+	FS.w_close(F);
+}
+
+//	Runs before the engine executes user.ltx, so a r__vk_* line still in that file wins over this one.
+void r5_load_vk_settings()
+{
+	string_path path;
+	r5_vk_settings_path(path);
+	if (!FS.exist(path))
+		return;
+	IReader* F = FS.r_open(path);
+	if (!F)
+		return;
+	string1024 line;
+	while (!F->eof())
+	{
+		F->r_string(line, sizeof(line));
+		Console->Execute(line);
+	}
+	FS.r_close(F);
+}
 
 //	vk_residency <texture_name> <skip>   - request an exact resident top-mip skip
 //	vk_residency status <texture_name>   - report requested/wanted/resident/pending/state
@@ -39,6 +103,9 @@ class CCC_VK_Residency : public IConsole_Command
 {
 public:
 	CCC_VK_Residency(LPCSTR N) : IConsole_Command(N) {};
+
+	//	Has no value to keep in user.ltx; its turn in cfg_save writes the settings file.
+	virtual void Save(IWriter*) { r5_save_vk_settings(); }
 
 	virtual void Execute(LPCSTR args)
 	{
@@ -92,10 +159,11 @@ void r5_register_console()
 {
 	CMD4(CCC_IntegerNoSave, "r__vkdebug_gbuffer", &r__vkdebug_gbuffer, 0, 11);
 	CMD1(CCC_VK_Residency, "vk_residency");
-	CMD4(CCC_Integer, "r__vk_grade_windowed", &r__vk_grade_windowed, 0, 1);
-	CMD4(CCC_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f);
-	CMD4(CCC_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000);
-	CMD4(CCC_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536);
-	CMD4(CCC_Integer, "r__vk_spot_atlas_pack", &r__vk_spot_atlas_pack, 0, 1);
-	CMD4(CCC_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 2);
+	CMD4(CCC_VK_Integer, "r__vk_grade_windowed", &r__vk_grade_windowed, 0, 1);
+	CMD4(CCC_VK_Float, "r__vk_streaming_budget", &r__vk_streaming_budget, 0.10f, 1.00f);
+	CMD4(CCC_VK_Integer, "r__vk_prewarm_ms", &r__vk_prewarm_ms, 0, 10000);
+	CMD4(CCC_VK_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536);
+	CMD4(CCC_VK_Integer, "r__vk_spot_atlas_pack", &r__vk_spot_atlas_pack, 0, 1);
+	CMD4(CCC_VK_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 2);
+	r5_load_vk_settings();
 }

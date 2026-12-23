@@ -1,8 +1,8 @@
 #pragma once
 //	The console variables and commands only the Vulkan renderer has. The ones every renderer registers are in
-//	xrRender_console.cpp.
+//	xrRender_console.cpp. The r__vk_* values below persist in $app_data_root$\user_r5.ltx, not in user.ltx.
 
-//	Registers them. Called once, right after r5_initconsole has registered the shared set.
+//	Registers them and reads that file. Called once, right after r5_initconsole has registered the shared set.
 void r5_register_console();
 
 //	Buffer visualiser mode read by the composite pass; 0 shows the lit scene. Modes 1-11 each pick a buffer.
