@@ -66,6 +66,15 @@ void CObject::cNameSect_set(shared_str N)
 	NameSection = N;
 }
 
+// Marks on a model point at it and at the object's transform, and net_Destroy removes only those of the visual
+// the object has by then. An object that is not net-ready has none, and the level's wallmarks may not exist.
+static void remove_visual_wallmarks(const CObject& object, IRenderVisual* visual)
+{
+	IKinematics* K = visual && object.getReady() ? visual->dcast_PKinematics() : nullptr;
+	if (K)
+		::Render->remove_SkeletonWallmarksFromObject(K);
+}
+
 //#include "SkeletonCustom.h"
 void CObject::cNameVisual_set(shared_str N)
 {
@@ -106,6 +115,7 @@ void CObject::cNameVisual_set(shared_str N)
 		}
 
         OnChangeVisual();
+		remove_visual_wallmarks(*this, old_v);
 		::Render->model_Delete(old_v);
 	}
 	else
@@ -125,6 +135,7 @@ void CObject::cNameVisual_set(shared_str N)
         renderable.visual = nullptr;
         NameVisual = 0;
         OnChangeVisual();
+		remove_visual_wallmarks(*this, old_v);
 		::Render->model_Delete(old_v);
 	}
 }

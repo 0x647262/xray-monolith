@@ -344,9 +344,9 @@ void CWallmarksEngine::AddSkeletonWallmark(const Fmatrix* xf, CKinematics* obj, 
         return;
 
 	VERIFY(obj&&xf&&(size>EPS_L));
-	lock.Enter();
+	// Not under this engine's lock: AddWallmark only touches the model and takes the model lock, and
+	// CalculateWallmarks holds that lock while it takes this one.
 	obj->AddWallmark(xf, start, dir, sh, size, ttl);
-	lock.Leave();
 }
 
 void CWallmarksEngine::AddSkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm)
@@ -394,6 +394,10 @@ ICF void FlushStream(ref_geom hGeom, ref_shader shader, u32& w_offset, FVF::LIT*
 
 void CWallmarksEngine::RemoveSkeletonWallmarksFromObject(CKinematics* obj)
 {
+    // Marks still in the model's own list would be handed over by its next CalculateWallmarks.
+    // Cleared before taking the lock: CalculateWallmarks holds the model lock while it takes this one.
+    obj->ClearWallmarks();
+
     xrCriticalSectionGuard g(lock);
     for (wm_slot* slot : marks)
     {

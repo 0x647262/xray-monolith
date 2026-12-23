@@ -88,15 +88,21 @@ dxRender_Visual* CModelPool::Instance_Create(u32 type)
 	return V;
 }
 
-dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V)
+dxRender_Visual* CModelPool::Instance_Copy(dxRender_Visual* V)
 {
 	R_ASSERT(V);
 	dxRender_Visual* N = Instance_Create(V->Type);
 	N->Copy(V);
 	N->Spawn();
+	return N;
+}
+
+dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V)
+{
+	dxRender_Visual* N = Instance_Copy(V);
 	{
-		// inc ref counter
-		xrSRWLockGuard g(ModelsLock, true);
+		// inc ref counter; exclusive, because models are also created on the prefetch thread
+		xrSRWLockGuard g(ModelsLock);
 		auto it = std::lower_bound(Models.begin(), Models.end(), V, std::less<>{});
 		if (it != Models.end() && it->model == V)
 		{
@@ -175,35 +181,45 @@ dxRender_Visual* CModelPool::Instance_Load(LPCSTR name, IReader* data, BOOL allo
 
 dxRender_Visual* CModelPool::Instance_Register(LPCSTR N, dxRender_Visual* V)
 {
-	// Registration
+	// Registration. The returned base carries one reference for the caller's instance.
 	shared_str S(N);
-	xrSRWLockGuard g(ModelsLock);
+	dxRender_Visual* existing = Instance_Acquire(S, V);
+	if (existing == V)
+		return V;
 
-	// Double-check for duplicate model
+	// Another thread registered this name first: destroy the redundant one we just loaded, outside
+	// ModelsLock, because a hierarchical model deletes its children through PoolLock and Discard
+	// takes PoolLock before ModelsLock.
+	V->Release();
+	xr_delete(V);
+	return existing;
+}
+
+// Takes a reference on the base registered as N and returns it; registers loaded (if any) when there
+// is none. Lookup and count share one hold of ModelsLock, so Discard cannot free the base in between.
+dxRender_Visual* CModelPool::Instance_Acquire(const shared_str& N, dxRender_Visual* loaded)
+{
+	xrSRWLockGuard g(ModelsLock);
 	for (auto& M : Models)
 	{
-		if (M.name == S)
+		if (M.name == N)
 		{
-			// Increment the reference count
 			M.refs++;
-
-			// Destroy the redundant one we just loaded
-			V->Release();
-			xr_delete(V);
-
-			// Return the existing model
 			return M.model;
 		}
 	}
 
-	ModelDef M;
-	M.name = S;
-	M.model = V;
+	if (loaded)
+	{
+		ModelDef M;
+		M.name = N;
+		M.model = loaded;
+		M.refs = 1;
 
-	auto it = std::lower_bound(Models.begin(), Models.end(), V, std::less<>{});
-	Models.insert(it, std::move(M));
-
-	return V;
+		auto it = std::lower_bound(Models.begin(), Models.end(), loaded, std::less<>{});
+		Models.insert(it, std::move(M));
+	}
+	return loaded;
 }
 
 
@@ -303,8 +319,9 @@ dxRender_Visual* CModelPool::Create(const char* name, IReader* data, bool assert
 	}
 	else
 	{
-		// 1. Search for already loaded model (reference, base model)
-		dxRender_Visual* Base = Instance_Find(low_name);
+		// 1. Search for already loaded model (reference, base model). Either way the base arrives
+		// with the reference of the instance copied from it below.
+		dxRender_Visual* Base = Instance_Acquire(low_name, nullptr);
 
 		if (0 == Base)
 		{
@@ -323,7 +340,7 @@ dxRender_Visual* CModelPool::Create(const char* name, IReader* data, bool assert
 #endif
 		}
 		// 3. If found - return (cloned) reference
-		dxRender_Visual* Model = Instance_Duplicate(Base);
+		dxRender_Visual* Model = Instance_Copy(Base);
 		{
 			xrCriticalSectionGuard pool_guard(&PoolLock);
 			Registry.insert(mk_pair(Model, low_name));
@@ -340,8 +357,12 @@ dxRender_Visual* CModelPool::CreateChild(LPCSTR name, IReader* data)
 	strlwr(low_name);
 	if (strext(low_name)) *strext(low_name) = 0;
 
-	// 1. Search for already loaded model
-	dxRender_Visual* Base = Instance_Find(low_name);
+	// 1. Search for already loaded model. A child that is copied from its base is counted on it under
+	// the same lock that finds it, so Discard cannot free the base before the copy is made. Inside
+	// Create the child is handed to the model being loaded, which releases and deletes it, so it is
+	// loaded anew even when its name (a skeleton's LOD file) is registered: that base is Models' own.
+	const BOOL duplicate = t_allow_children_duplicate;
+	dxRender_Visual* Base = duplicate ? Instance_Acquire(low_name, nullptr) : nullptr;
 	//.	if (0==Base) Base	 	= Instance_Load(name,data,FALSE);
 	if (0 == Base)
 	{
@@ -349,7 +370,7 @@ dxRender_Visual* CModelPool::CreateChild(LPCSTR name, IReader* data)
 		else Base = Instance_Load(low_name,FALSE);
 	}
 
-	dxRender_Visual* Model = t_allow_children_duplicate ? Instance_Duplicate(Base) : Base;
+	dxRender_Visual* Model = duplicate ? Instance_Copy(Base) : Base;
 	return Model;
 }
 

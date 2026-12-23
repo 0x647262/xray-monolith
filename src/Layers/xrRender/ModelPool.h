@@ -58,6 +58,8 @@ private:
 	xrCriticalSection PoolLock; // guards Pool, Registry and ModelsToDelete
 
 	void Destroy();
+	dxRender_Visual* Instance_Acquire(const shared_str& N, dxRender_Visual* loaded);
+	dxRender_Visual* Instance_Copy(dxRender_Visual* V);
 public:
 	CModelPool();
 	virtual ~CModelPool();

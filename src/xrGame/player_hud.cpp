@@ -901,8 +901,6 @@ void IKHandCallback(CBoneInstance* B)
 	B->mTransform = pair->first;
 }
 
-bool force_hands_bone_parts = false;
-
 void player_hud::load(const shared_str& player_hud_sect, bool force)
 {
 	if (!force && player_hud_sect == m_sect_name) return;
@@ -929,7 +927,7 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
 
 	const shared_str& model_name = pSettings->r_string(player_hud_sect, "visual");
 	IRender_interface::HudLoadingSet(true);
-	force_hands_bone_parts = true;
+	IRender_interface::HandsBonePartsSet(true);
 	m_model = smart_cast<IKinematicsAnimated*>(::Render->model_Create(model_name.c_str()));
 	m_model_2 = smart_cast<IKinematicsAnimated*>(::Render->model_Create(pSettings->line_exist(player_hud_sect, "visual_2") ? pSettings->r_string(player_hud_sect, "visual_2") : model_name.c_str()));
 
@@ -953,7 +951,7 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
     }
 
 	bool b_reload = (m_attached_items[0] != nullptr || m_attached_items[1] != nullptr);
-	force_hands_bone_parts = false;
+	IRender_interface::HandsBonePartsSet(false);
 	IRender_interface::HudLoadingSet(false);
 	setup_hands(player_hud_sect, b_reload);
 	notify_hands_changed(prev_sect);
@@ -1131,10 +1129,10 @@ bool player_hud::set_hands_visuals(LPCSTR right_visual, LPCSTR left_visual)
 	}
 
 	IRender_interface::HudLoadingSet(true);
-	force_hands_bone_parts = true;
+	IRender_interface::HandsBonePartsSet(true);
 	IRenderVisual* visual = ::Render->model_Create(right_visual);
 	IRenderVisual* visual_2 = ::Render->model_Create(left_visual);
-	force_hands_bone_parts = false;
+	IRender_interface::HandsBonePartsSet(false);
 	IRender_interface::HudLoadingSet(false);
 
 	IKinematicsAnimated* model = smart_cast<IKinematicsAnimated*>(visual);

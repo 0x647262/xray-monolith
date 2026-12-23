@@ -198,7 +198,7 @@ u16 CKinematicsAnimated::LL_PartID(LPCSTR B)
 	if (0 == m_Partition) return BI_NONE;
 	for (u16 id = 0; id < MAX_PARTS; id++)
 	{
-		CPartDef* P = (*m_Partition)[id];
+		const CPartDef* P = m_Partition->part(id);
 		if (nullptr == P) continue;
 		if (0 == stricmp(B, *P->Name)) return id;
 	}
@@ -332,7 +332,7 @@ void CKinematicsAnimated::LL_CloseCycle(u16 part, u8 mask_channel /*= (1<<0)*/)
 		//B.blend = CBlend::eFREE_SLOT;
 		B.set_free_state();
 
-		CPartDef* P = (*m_Partition)[B.bone_or_part];
+		const CPartDef* P = m_Partition->part(B.bone_or_part);
 		if (nullptr == P) return;
 		for (u32 i = 0; i < P->bones.size(); i++)
 			Bone_Motion_Stop_IM((*bones)[P->bones[i]], *I);
@@ -452,7 +452,7 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 		if (bMixing) LL_FadeCycle(part, blendFalloff, 1 << channel);
 		else LL_CloseCycle(part, 1 << channel);
 	}
-	CPartDef* P = (*m_Partition)[part];
+	const CPartDef* P = m_Partition->part(part);
 	CBlend* B = IBlend_Create();
 	if (!B) return 0;
 
@@ -850,19 +850,18 @@ void CKinematicsAnimated::Load(const char* N, IReader* data, u32 dwFlags)
 
 		// Check compatibility
 		m_Motions.push_back(SMotionsSlot());
-		bool create_res = true;
-		if (!g_pMotionsContainer->has(_path)) //optimize fs operations
+		shared_motions& motions = m_Motions.back().motions;
+		if (!motions.create(_path, NULL, bones)) //optimize fs operations
 		{
+			// Another thread may insert it meanwhile; the data is then ignored
 			IReader* MS = FS.r_open(fn);
-			create_res = m_Motions.back().motions.create(_path, MS, bones);
+			const bool create_res = motions.create(_path, MS, bones);
 			FS.r_close(MS);
-		}
-		if (create_res)
-			m_Motions.back().motions.create(_path, NULL, bones);
-		else
-		{
-			m_Motions.pop_back();
-			Msg("! error in model [%s]. Unable to load motion file '%s', section '%s'.", N, _path, current_player_hud_sect.c_str());
+			if (!create_res)
+			{
+				m_Motions.pop_back();
+				Msg("! error in model [%s]. Unable to load motion file '%s', section '%s'.", N, _path, current_player_hud_sect.c_str());
+			}
 		}
 	};
 

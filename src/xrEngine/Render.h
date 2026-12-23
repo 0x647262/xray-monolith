@@ -321,6 +321,12 @@ public:
 	static bool HudLoadingGet();
 	static void HudLoadingSet(bool value);
 
+	// Set while the CALLING THREAD loads hands visuals: their motion partitions
+	// then come from the shared hands bone_parts.ltx instead of the model's own
+	// file. Per thread for the same reason as the HUD loading flag.
+	static bool HandsBonePartsGet();
+	static void HandsBonePartsSet(bool value);
+
 	// Sets the flag for the lifetime of the scope and restores the previous
 	// value, so nested loads cannot leak HUD state.
 	struct HudLoadingScope

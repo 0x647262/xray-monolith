@@ -8,6 +8,7 @@ IRender_interface::~IRender_interface()
 namespace
 {
 	thread_local bool t_hud_loading = false;
+	thread_local bool t_hands_bone_parts = false;
 }
 
 bool IRender_interface::HudLoadingGet()
@@ -18,6 +19,16 @@ bool IRender_interface::HudLoadingGet()
 void IRender_interface::HudLoadingSet(bool value)
 {
 	t_hud_loading = value;
+}
+
+bool IRender_interface::HandsBonePartsGet()
+{
+	return t_hands_bone_parts;
+}
+
+void IRender_interface::HandsBonePartsSet(bool value)
+{
+	t_hands_bone_parts = value;
 }
 
 //ENGINE_API IRender_interface* Render = NULL;

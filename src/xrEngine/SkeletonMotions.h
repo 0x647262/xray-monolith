@@ -181,36 +181,42 @@ public:
 	{
 	};
 
-	u32 mem_usage() { return sizeof(*this) + bones.size() * sizeof(u32) + sizeof(Name); }
+	u32 mem_usage() const { return sizeof(*this) + bones.size() * sizeof(u32) + sizeof(Name); }
 };
 
+// Models sharing a motion file share its partition, and loading one can replace a part while other threads
+// animate from it. Readers take no lock: a published part is never modified, and a replaced one lives as long
+// as the partition.
 class ENGINE_API CPartition
 {
-	xr_vector<CPartDef*> P;
+	std::atomic<CPartDef*> P[MAX_PARTS]{}; // the first count() are set
+	std::atomic<u8> part_count{0};
+	xr_vector<CPartDef*> retired;
 public:
-	IC CPartDef* operator[](u16 id) { return P.size() > id ? P.at(id) : nullptr; }
-	IC const CPartDef* part(u16 id) const { return P.size() > id ? P.at(id) : nullptr; }
-	CPartDef* create()
-	{
-		if (P.size() > MAX_PARTS) return nullptr;
-		P.emplace_back(xr_new<CPartDef>());
-		return P.back();
-	}
+	IC const CPartDef* part(u16 id) const { return id < MAX_PARTS ? P[id].load(std::memory_order_acquire) : nullptr; }
+	// Missing parts below id are added empty. Calls on one partition must not overlap.
+	void publish(u16 id, CPartDef&& def);
 	u16 part_id(const shared_str& name) const;
-	u32 mem_usage() { return P[0]->mem_usage() * P.size(); }
+
+	u32 mem_usage() const
+	{
+		const CPartDef* first = part(0);
+		return first ? first->mem_usage() * count() : 0;
+	}
+
 	void load(IKinematics* V, LPCSTR model_name);
 
-	u8 count() const { return P.size(); };
-
-	CPartition()
-	{
-		P.reserve(MAX_PARTS);
-	}
+	u8 count() const { return part_count.load(std::memory_order_acquire); }
 
 	~CPartition()
 	{
-		for (auto& PartDef : P)
-			xr_delete(PartDef);
+		for (auto& slot : P)
+		{
+			CPartDef* def = slot.load(std::memory_order_relaxed);
+			xr_delete(def);
+		}
+		for (CPartDef*& def : retired)
+			xr_delete(def);
 	}
 };
 
@@ -221,7 +227,7 @@ struct ENGINE_API motions_value
 	accel_map m_cycle; // motion data itself (shared)
 	accel_map m_fx; // motion data itself (shared)
 	CPartition m_partition; // partition
-	u32 m_dwReference;
+	xr_atomic_u32 m_dwReference;
 	BoneMotionMap m_motions;
 	MotionDefVec m_mdefs;
 
@@ -247,10 +253,13 @@ class ENGINE_API motions_container
 {
 	DEFINE_MAP(shared_str, motions_value*, SharedMotionsMap, SharedMotionsMapIt);
 	SharedMotionsMap container;
+	// Models load on the main thread and on the prefetch thread.
+	xrSRWLock container_lock;
 public:
 	motions_container();
 	~motions_container();
-	bool has(shared_str key);
+	// Returns the entry with one reference already taken for the caller, so clean() cannot delete it in between.
+	// An absent entry is loaded from data; returns NULL when data is NULL or the load fails.
 	motions_value* dock(shared_str key, IReader* data, vecBones* bones);
 	void dump();
 	void clean(bool force_destroy);
@@ -267,15 +276,14 @@ protected:
 	void destroy()
 	{
 		if (0 == p_) return;
+		// clean() may delete the value as soon as the count is zero, so do not touch it after this
 		p_->m_dwReference--;
-		if (0 == p_->m_dwReference) p_ = 0;
+		p_ = 0;
 	}
 
 public:
 	bool create(shared_str key, IReader* data, vecBones* bones);
-	//{ motions_value* v = g_pMotionsContainer->dock(key,data,bones); if (0!=v) v->m_dwReference++; destroy(); p_ = v; }
 	bool create(shared_motions const& rhs);
-	// { motions_value* v = rhs.p_; if (0!=v) v->m_dwReference++; destroy(); p_ = v; }
 public:
 	// construction
 	shared_motions() { p_ = 0; }

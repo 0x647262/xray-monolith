@@ -7,6 +7,7 @@
 #include "Fmesh.h"
 #include "motion.h"
 #include "..\Include\xrRender\Kinematics.h"
+#include "Render.h"
 
 motions_container* g_pMotionsContainer = 0;
 
@@ -22,14 +23,29 @@ u16 CPartition::part_id(const shared_str& name) const
 	return u16(-1);
 }
 
-extern bool force_hands_bone_parts;
+void CPartition::publish(u16 id, CPartDef&& def)
+{
+	VERIFY(id < MAX_PARTS);
+	CPartDef* old = P[id].load(std::memory_order_relaxed);
+	if (old && old->Name == def.Name && old->bones == def.bones)
+		return;
+
+	for (u8 i = count(); i < id; ++i)
+		P[i].store(xr_new<CPartDef>(), std::memory_order_release);
+	P[id].store(xr_new<CPartDef>(std::move(def)), std::memory_order_release);
+
+	if (old)
+		retired.push_back(old);
+	else
+		part_count.store(u8(id + 1), std::memory_order_release);
+}
 
 void CPartition::load(IKinematics* V, LPCSTR model_name)
 {
 	string_path fn, fn_full;
 
 	// Force engine to load anomaly hands bone_parts.ltx instead of individual wpn_hand_xx.ltx to enable 5 partitions for all hand meshes
-	if (force_hands_bone_parts)
+	if (IRender_interface::HandsBonePartsGet())
 	{
 		FS.update_path(fn_full, "$game_meshes$", "anomaly_weapons\\hands\\bone_parts.ltx");
 	}
@@ -47,6 +63,10 @@ void CPartition::load(IKinematics* V, LPCSTR model_name)
 
 	if (ini.sections().size() == 0) return;
 	shared_str part_name = "partition_name";
+
+	// Two threads may be loading models that share a partition
+	static xrSRWLock partition_lock;
+	xrSRWLockGuard guard(partition_lock);
 	for (u32 i = 0; i < MAX_PARTS; ++i)
 	{
 		string64 buff;
@@ -60,22 +80,26 @@ void CPartition::load(IKinematics* V, LPCSTR model_name)
 
 		if (!S.Data.size()) continue;
 
-		while (!P[i]) create();
-		P[i]->bones.clear_not_free();
+		// a section without partition_name keeps the current name
+		CPartDef def;
+		if (const CPartDef* current = part(u16(i)))
+			def.Name = current->Name;
+		def.bones.reserve(S.Data.size());
 
 		for (; it != it_e; ++it)
 		{
 			const CInifile::Item& I = *it;
 			if (I.first == part_name)
 			{
-				P[i]->Name = I.second;
+				def.Name = I.second;
 			}
 			else
 			{
 				u32 bid = V->LL_BoneID(I.first.c_str());
-				P[i]->bones.push_back(bid);
+				def.bones.push_back(bid);
 			}
 		}
+		publish(u16(i), std::move(def));
 	}
 }
 
@@ -105,16 +129,17 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 
 		// partitions
 		u16 part_count = MP->r_u16();
+		if (part_count > MAX_PARTS)
+			Msg("! [%s] has %d partitions, only the first %d can be played", N, part_count, MAX_PARTS);
 
 		for (u16 part_i = 0; part_i < part_count; part_i++)
 		{
-			CPartDef* PART = m_partition[part_i];
-			while (!PART) PART = m_partition.create();
+			CPartDef PART;
 			MP->r_stringZ(buf, sizeof(buf));
-			PART->Name = _strlwr(buf);
-			PART->bones.resize(MP->r_u16());
+			PART.Name = _strlwr(buf);
+			PART.bones.resize(MP->r_u16());
 
-			for (xr_vector<u32>::iterator b_it = PART->bones.begin(); b_it < PART->bones.end(); b_it++)
+			for (xr_vector<u32>::iterator b_it = PART.bones.begin(); b_it < PART.bones.end(); b_it++)
 			{
 				MP->r_stringZ(buf, sizeof(buf));
 				u16 m_idx = u16(MP->r_u32());
@@ -136,7 +161,10 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 #endif
 				if (bRes) rm_bones[m_idx] = u16(*b_it);
 			}
-			part_bone_cnt = u16(part_bone_cnt + (u16)PART->bones.size());
+			part_bone_cnt = u16(part_bone_cnt + (u16)PART.bones.size());
+			// the bones of an unplayable part still belong to the count and the remap table
+			if (part_i < MAX_PARTS)
+				m_partition.publish(part_i, std::move(PART));
 		}
 
 #ifdef _EDITOR
@@ -288,20 +316,17 @@ motions_container::~motions_container()
 	//s_bones_array_const = 0;
 }
 
-bool motions_container::has(shared_str key)
-{
-	return (container.find(key) != container.end());
-}
-
 motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* bones)
 {
+	// Held across the load so that a key is loaded once
+	xrSRWLockGuard guard(container_lock);
+
 	motions_value* result = 0;
 	SharedMotionsMapIt I = container.find(key);
 	if (I != container.end()) result = I->second;
-	if (0 == result)
+	if (0 == result && data)
 	{
 		// loading motions
-		VERIFY(data);
 		result = xr_new<motions_value>();
 		result->m_dwReference = 0;
 		BOOL bres = result->load(key.c_str(), data, bones);
@@ -310,11 +335,14 @@ motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* 
 		else
 			xr_delete(result);
 	}
+	if (result)
+		result->m_dwReference++;
 	return result;
 }
 
 void motions_container::clean(bool force_destroy)
 {
+	xrSRWLockGuard guard(container_lock);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	if (force_destroy)
@@ -349,6 +377,7 @@ void motions_container::clean(bool force_destroy)
 
 void motions_container::dump()
 {
+	xrSRWLockGuard guard(container_lock, true);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	Log("--- motion container --- begin:");
@@ -356,7 +385,7 @@ void motions_container::dump()
 	for (u32 k = 0; it != _E; k++, it++)
 	{
 		sz += it->second->mem_usage();
-		Msg("#%3d: [%3d/%5d Kb] - %s", k, it->second->m_dwReference, it->second->mem_usage() / 1024, it->first.c_str());
+		Msg("#%3d: [%3d/%5d Kb] - %s", k, it->second->m_dwReference.load(), it->second->mem_usage() / 1024, it->first.c_str());
 	}
 	Msg("--- items: %d, mem usage: %d Kb ", container.size(), sz / 1024);
 	Log("--- motion container --- end.");
@@ -397,8 +426,6 @@ bool CMotionDef::StopAtEnd()
 bool shared_motions::create(shared_str key, IReader* data, vecBones* bones)
 {
 	motions_value* v = g_pMotionsContainer->dock(key, data, bones);
-	if (0 != v)
-		v->m_dwReference++;
 	destroy();
 	p_ = v;
 	return (0 != v);
