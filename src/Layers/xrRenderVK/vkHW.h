@@ -604,6 +604,10 @@ public:
 	[[nodiscard]] BOOL AllocateUploadCmd(VkCommandBuffer& out_cmd);
 	[[nodiscard]] BOOL SubmitUploadCmd(VkCommandBuffer cmd, u64& out_value);
 	[[nodiscard]] BOOL WaitUploadCmd(u64 value);
+	// Holds every loader thread out of the upload command pool: none allocates, records or frees a command buffer
+	// between the two. The same thread must unlock, and must not take queue_guard in between.
+	void LockUploadRecording() { m_upload_batch_guard.Enter(); }
+	void UnlockUploadRecording() { m_upload_batch_guard.Leave(); }
 	// Closes the open batch (if any) and submits every closed batch in value
 	// order. Cheap (two atomic loads) when nothing is pending; never waits for
 	// the GPU; safe with or without queue_guard held.

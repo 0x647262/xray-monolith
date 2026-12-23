@@ -6,7 +6,7 @@ each. Keep this file in step with xrRender_R5.vcxproj when a source is added to
 or removed from either renderer.
 
 Compared: ClCompile items of src/Layers/xrRenderPC_R4/xrRender_R4.vcxproj (232)
-against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (197). 138 R4 sources are
+against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (199). 138 R4 sources are
 not in R5; the other 94 are compiled by both. R5 compiles shared files
 only where they are API neutral or carry a USE_VK arm.
 

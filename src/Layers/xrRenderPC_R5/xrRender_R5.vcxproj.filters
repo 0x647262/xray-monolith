@@ -225,6 +225,9 @@
     <ClInclude Include="r5_rt_ops.h">
       <Filter>R5</Filter>
     </ClInclude>
+    <ClInclude Include="r5_reshade.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="r5_ssfx_scope.h">
       <Filter>R5</Filter>
     </ClInclude>
@@ -426,6 +429,9 @@
     <ClInclude Include="..\xrRenderVK\vkRenderScope.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkReShade.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -615,6 +621,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkRenderScope.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkReShade.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkRenderTarget.cpp">
@@ -936,6 +945,9 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_rt_ops.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_reshade.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_ssfx_scope.cpp">

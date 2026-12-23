@@ -17,5 +17,8 @@
     <ClInclude Include="stdafx.h">
       <Filter>addon</Filter>
     </ClInclude>
+    <ClInclude Include="reshade_compat.h">
+      <Filter>addon</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

@@ -61,6 +61,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "r5_debug_render.h"
 #include "r5_output_grade.h"
+#include "r5_reshade.h"
 #include "../xrRender/xrRender_console.h"
 #include "../xrRender/DetailManager.h"
 
@@ -1104,6 +1105,7 @@ public:
 			                         : why.c_str());
 		}
 		R_ASSERT(FrameLoopVK.Create());
+		r5_reshade_attach();
 		//	16 MB per frame in flight to start. A single $Globals block is ~7.6 KB and a frame issues thousands of
 		//	draws, so a slice sized for the menu runs dry mid-frame on a real level. Draws past the end of the slice
 		//	then go through the ring's emergency spill buffer until it grows at the next frame boundary.

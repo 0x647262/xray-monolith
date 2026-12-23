@@ -123,6 +123,7 @@
     <ClInclude Include="r5_bus_passes.h" />
     <ClInclude Include="r5_bus_mask.h" />
     <ClInclude Include="r5_rt_ops.h" />
+    <ClInclude Include="r5_reshade.h" />
     <ClInclude Include="r5_ssfx_scope.h" />
     <ClInclude Include="r5_ui3d_atlas.h" />
     <ClInclude Include="r5_upscaler.h" />
@@ -191,6 +192,7 @@
     <ClInclude Include="..\xrRenderVK\vkResidency_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h" />
     <ClInclude Include="..\xrRenderVK\vkRenderScope.h" />
+    <ClInclude Include="..\xrRenderVK\vkReShade.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
@@ -263,6 +265,7 @@
     <ClCompile Include="..\xrRenderVK\vkTextureStats.cpp" />
     <ClCompile Include="..\xrRenderVK\vkRenderTarget.cpp" />
     <ClCompile Include="..\xrRenderVK\vkRenderScope.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkReShade.cpp" />
     <ClCompile Include="..\xrRenderVK\vkBufferUtils.cpp" />
     <ClCompile Include="..\xrRenderVK\vkSH_Texture.cpp" />
     <ClCompile Include="..\xrRenderVK\vkResidency.cpp" />
@@ -373,6 +376,7 @@
     <ClCompile Include="r5_bus_passes.cpp" />
     <ClCompile Include="r5_bus_mask.cpp" />
     <ClCompile Include="r5_rt_ops.cpp" />
+    <ClCompile Include="r5_reshade.cpp" />
     <ClCompile Include="r5_ssfx_scope.cpp" />
     <ClCompile Include="r5_ui3d_atlas.cpp" />
     <ClCompile Include="r5_upscaler.cpp" />
