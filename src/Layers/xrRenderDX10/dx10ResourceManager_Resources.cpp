@@ -676,11 +676,30 @@ void CResourceManager::DeleteGeom(const SGeometry* Geom)
 
 //--------------------------------------------------------------------------------------------------------------
 xr_task_group textures_load_tasks;
-CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
+CTexture* CResourceManager::_RegisterTexture(LPCSTR Name)
+{
+	CTexture* T = xr_new<CTexture>();
+	T->dwFlags |= xr_resource_flagged::RF_REGISTERED;
+	m_textures.insert(mk_pair(T->set_name(Name), T));
+	T->Preload();
+	if (Device.b_is_Ready)
+	{
+		static DWORD this_thread_id = 0;
+		this_thread_id = GetCurrentThreadId();
+		textures_load_tasks.run([=]()
+		{
+			if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread"); }
+			T->Load();
+		});
+	}
+	return T;
+}
+
+ref_texture CResourceManager::_CreateTexture(LPCSTR _Name)
 {
 	PROF_EVENT("_CreateTexture", PROF_CAT(Streaming));
 	// DBG_VerifyTextures	();
-	if (0 == xr_strcmp(_Name, "null")) return 0;
+	if (0 == xr_strcmp(_Name, "null")) return ref_texture();
 	//Msg("texture %s", _Name);
 	R_ASSERT(_Name && _Name[0]);
 	string_path Name;
@@ -688,27 +707,21 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 	xrCriticalSectionGuard guard(creationGuard);
 	fix_texture_name(Name);
 	// ***** first pass - search already loaded texture
-	LPSTR N = LPSTR(Name);
-	map_TextureIt I = m_textures.find(N);
-	if (I != m_textures.end()) return I->second;
-	else
-	{
-		CTexture* T = xr_new<CTexture>();
-		T->dwFlags |= xr_resource_flagged::RF_REGISTERED;
-		m_textures.insert(mk_pair(T->set_name(Name), T));
-		T->Preload();
-		if (Device.b_is_Ready)
-		{
-			static DWORD this_thread_id = 0;
-			this_thread_id = GetCurrentThreadId();
-			textures_load_tasks.run([=]()
-			{
-				if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread"); }
-				T->Load();
-			});
-		}
-		return T;
-	}
+	if (ref_texture found = resource_factory::ClaimTexture(m_textures, Name)) return found;
+	return ref_texture(_RegisterTexture(Name));
+}
+
+void CResourceManager::_PrefetchTexture(LPCSTR _Name)
+{
+	PROF_EVENT("_PrefetchTexture", PROF_CAT(Streaming));
+	if (0 == xr_strcmp(_Name, "null")) return;
+	R_ASSERT(_Name && _Name[0]);
+	string_path Name;
+	xr_strcpy(Name, _Name);
+	xrCriticalSectionGuard guard(creationGuard);
+	fix_texture_name(Name);
+	if (!resource_factory::HasTexture(m_textures, Name))
+		_RegisterTexture(Name)->dwFlags |= CTexture::RF_UNCLAIMED;
 }
 
 void CResourceManager::_DeleteTexture(const CTexture* T)
@@ -717,9 +730,9 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 	resource_factory::DeleteRegistered<FactoryLog>(m_textures, creationGuard, T, "texture surface");
 }
 
-CTexture* CResourceManager::_FindTexture(LPCSTR _Name)
+bool CResourceManager::_FindTexture(LPCSTR _Name, Fvector2* size)
 {
-	return resource_factory::FindTexture(m_textures, creationGuard, _Name);
+	return resource_factory::FindTexture(m_textures, creationGuard, _Name, size);
 }
 
 #ifdef DEBUG

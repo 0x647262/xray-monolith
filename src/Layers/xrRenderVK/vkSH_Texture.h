@@ -16,7 +16,7 @@
 // r5_texture_task_admit_load is the ONE admission path for independently scheduled loads:
 // resptrcode_texture::create calls it only after `_set` acquires the caller's reference for a first
 // load, and CTexture::apply_load uses it for an evicted-texture reload. Deferred folder/config prefetch
-// differs: _CreateTexture only registers and preloads those zero-reference cache entries, then shared
+// differs: _CreateTexture only registers and preloads those cache entries (pinned below), then shared
 // CResourceManager::DeferredUpload performs the bulk Load() pass, matching R4. Each asynchronous
 // admission owns one strong `ref_texture` in the pending map while its PPL callable captures only the
 // stable raw key, so queued or running work cannot outlive the caller-owned texture.
@@ -99,11 +99,11 @@ inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame = Device.dwFrame
 void r5_texture_admit_reload_if_due(CTexture* t);
 
 // Shader bus texture lane lookup (r5_bus_textures.h owns the aliases): the registered `$user$<name>`
-// texture for a shader resource declared `bus_<id>`, nullptr for any other name or when no alias exists.
+// texture for a shader resource declared `bus_<id>`, empty for any other name or when no alias exists.
 // Find-only: never creates or loads. The draw paths' name-driven fallback calls it for a slot a
 // hand-built pipeline (one no CBlender_Compile bound, so SetMapping never added the alias to a texture
 // list) declares as a bus lane.
-CTexture* r5_bus_alias_texture(LPCSTR hlsl_name);
+ref_texture r5_bus_alias_texture(LPCSTR hlsl_name);
 
 // Residency promotion (vkResidency.cpp): reopens the ORIGINAL content payload at an explicit
 // operator-chosen skip, bypassing both skip terms of r5_load_dds (r5_texture_content_skip with its

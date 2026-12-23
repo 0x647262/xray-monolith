@@ -28,6 +28,24 @@ public:
 		rstInvalid = rstCompute + 256
 	};
 
+	//	dwFlags bit, guarded by CResourceManager::creationGuard: a registered texture that no owner has
+	//	referenced yet. Without it a zero count in the registry means the destructor is running.
+	enum { RF_UNCLAIMED = 1 << 1 };
+
+	// Takes a reference only if the count is still non-zero. A plain
+	// "load != 0, then fetch_add" lets 1 -> 0 -> 1 resurrect an object whose
+	// last owner already released it (and is deleting it).
+	bool try_add_ref()
+	{
+		u32 n = dwReference.load(std::memory_order_relaxed);
+		while (0 != n)
+		{
+			if (dwReference.compare_exchange_weak(n, n + 1, std::memory_order_acq_rel, std::memory_order_relaxed))
+				return true;
+		}
+		return false;
+	}
+
 public:
 	void __stdcall apply_load(u32 stage);
 	void __stdcall apply_theora(u32 stage);
@@ -330,23 +348,6 @@ public:
 
 private:
 	IC void wait_for_loading() const { while (flags.bLoading){SwitchToThread();} }
-#if defined(USE_VK)
-public:
-	// Takes a reference only if the count is still non-zero. A plain
-	// "load != 0, then fetch_add" lets 1 -> 0 -> 1 resurrect an object whose
-	// last owner already released it (and is deleting it).
-	bool vk_try_add_ref()
-	{
-		u32 n = dwReference.load(std::memory_order_relaxed);
-		while (0 != n)
-		{
-			if (dwReference.compare_exchange_weak(n, n + 1, std::memory_order_acq_rel, std::memory_order_relaxed))
-				return true;
-		}
-		return false;
-	}
-private:
-#endif
 	IC BOOL desc_valid() { wait_for_loading(); return pSurface==desc_cache; }
 	IC void desc_enshure() { wait_for_loading(); if (!desc_valid()) desc_update(); }
 	void desc_update();

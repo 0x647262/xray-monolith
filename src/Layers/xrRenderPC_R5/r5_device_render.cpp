@@ -1140,10 +1140,10 @@ public:
 	virtual void ResourcesDumpMemoryUsage() { g_ResourcesR5->_DumpMemoryUsage(); }
 	virtual void ResourcesPrefetchCreateTexture(LPCSTR name)
 	{
-		CTexture* texture = g_ResourcesR5->_CreateTexture(name);
+		const ref_texture texture = g_ResourcesR5->_CreateTexture(name);
 		if (!texture)
 			return;
-		r5_texture_prefetch_pin(texture);
+		r5_texture_prefetch_pin(texture._get());
 		// Initial folder/config prefetch runs with DeferredLoad(TRUE) and is loaded by the later bulk DeferredUpload
 		// pass. Outside that bracket, match R4's synchronous prefetch load; the pin owns the texture.
 		if (Device.b_is_Ready && !g_ResourcesR5->bDeferredLoad)

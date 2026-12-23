@@ -2651,7 +2651,7 @@ BOOL r5_vk_residency_request(LPCSTR texture_name, u32 skip)
 	xr_strcpy(name, texture_name);
 	fix_texture_name(name);
 
-	CTexture* t = DEV->FindTexture(name);
+	const ref_texture t = DEV->FindTexture(name);
 	if (!t)
 	{
 		Msg("! vk_residency: unknown texture '%s'", name);
@@ -2659,7 +2659,7 @@ BOOL r5_vk_residency_request(LPCSTR texture_name, u32 skip)
 	}
 	// wanted_to_record == skip: a manual request's wanted mirrors its own requested skip, single-shot
 	// (see r5_vk_residency_admit for why the automatic controller passes a different value).
-	const EAdmitResult r = r5_vk_residency_admit(t, name, skip, skip, /*is_manual*/TRUE);
+	const EAdmitResult r = r5_vk_residency_admit(t._get(), name, skip, skip, /*is_manual*/TRUE);
 	return EAdmitResult::Rejected != r; // TRUE for Admitted or the already-at-skip no-op
 }
 
@@ -2779,13 +2779,13 @@ BOOL r5_vk_residency_snapshot(LPCSTR texture_name, VK_ResidencySnapshot& out)
 	xr_strcpy(name, texture_name);
 	fix_texture_name(name);
 
-	CTexture* t = DEV->FindTexture(name);
+	const ref_texture t = DEV->FindTexture(name);
 	if (!t)
 		return FALSE;
 
 	// Residency never admits these categories (see r5_vk_residency_admit), so the snapshot refuses
 	// them the same way instead of reading a cached record never legitimately populated for them.
-	if (r5_residency_owner_managed(t))
+	if (r5_residency_owner_managed(t._get()))
 		return FALSE;
 	if (t->pTheora || t->pAVI || t->is_seq() || t->is_gif())
 		return FALSE;
@@ -2797,7 +2797,7 @@ BOOL r5_vk_residency_snapshot(LPCSTR texture_name, VK_ResidencySnapshot& out)
 	static const LPCSTR state_names[] = {"idle", "building", "failed", "unloading"};
 	xrCriticalSectionGuard guard(s_vk_residency_guard);
 	if (has_surface && CTexture::SVkResidency::Unloading != t->vk_residency.state)
-		refresh_resident_state(t, name, mips);
+		refresh_resident_state(t._get(), name, mips);
 	// The refresh above is the only thing that can retire the zero sentinel for a texture no normal
 	// load has bookkept, so a still-zero original_mips means no residency record to report (see
 	// vkResidency.h for why that must not be answered with the struct's all-zero Idle default).
@@ -2831,7 +2831,7 @@ BOOL r5_vk_residency_status(LPCSTR texture_name, LPSTR out, size_t out_size)
 		// widening the snapshot's return. Message-only and console-only: a name that resolves here but
 		// not inside the snapshot (or the reverse) costs only wording. FindTexture is a registry lookup
 		// and touches no texture or residency state.
-		CTexture* t = DEV->FindTexture(name);
+		const ref_texture t = DEV->FindTexture(name);
 		if (!t)
 			xr_sprintf(out, out_size, "'%s': unknown texture", name);
 		else if (t->flags.bUser)

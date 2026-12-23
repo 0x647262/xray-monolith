@@ -44,6 +44,7 @@ void vk_unbind_structured_srv();
 
 // The resource manager PrepareDrawVK resolves unbound texture slots through (name lookup, registry
 // generation). Owned by the renderer layer above: set once it exists, nullptr before it is destroyed.
+// Either call releases the textures the name lookup holds, so make it while TexturesVK is alive.
 void VK_SetResourceManager(CResourceManager* rm);
 
 // n >= 1 indexed TRIANGLELIST draws that share one (SPass*, SGeometry*) and

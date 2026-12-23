@@ -68,37 +68,106 @@ Item* CreateRegistered(Registry& registry, xrCriticalSection& creationGuard, LPC
 }
 
 //	on_erased runs under creationGuard right after the entry leaves the registry.
+//	Only the entry that is this very object is removed: another one may hold its name by now.
 template <class Log, class Registry, class Item, class OnErased = NoOp>
 void DeleteRegistered(Registry& registry, xrCriticalSection& creationGuard, const Item* item, const char* kind,
 	OnErased on_erased = OnErased())
 {
-	if (0 == (item->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	xrCriticalSectionGuard guard(creationGuard);
+	//	Read under the guard: DropDyingTexture clears it from another thread.
+	if (0 == (item->dwFlags & xr_resource_flagged::RF_REGISTERED)) return;
 	auto I = registry.find(*item->cName);
-	if (I != registry.end())
+	if (I == registry.end())
 	{
-		registry.erase(I);
-		on_erased();
+		Log::NotFound(kind, *item->cName);
 		return;
 	}
-	Log::NotFound(kind, *item->cName);
+	if (I->second != item) return;
+	registry.erase(I);
+	on_erased();
+}
+
+//	creationGuard held. A texture whose last reference is gone cannot be handed out: its destructor has
+//	not unregistered it yet, so unregister it here and let a fresh one take the name.
+template <class Textures>
+void DropDyingTexture(Textures& textures, typename Textures::iterator I)
+{
+	I->second->dwFlags &= ~xr_resource_flagged::RF_REGISTERED;
+	textures.erase(I);
+}
+
+//	creationGuard held. A new reference to the texture registered under Name, or an empty one when the
+//	name is free to register.
+template <class Textures>
+ref_texture ClaimTexture(Textures& textures, LPCSTR Name)
+{
+	auto I = textures.find(Name);
+	if (I == textures.end()) return ref_texture();
+
+	CTexture* T = I->second;
+	const bool unclaimed = 0 != (T->dwFlags & CTexture::RF_UNCLAIMED);
+	T->dwFlags &= ~CTexture::RF_UNCLAIMED;
+	if (T->try_add_ref()) return ref_texture(T, false);
+	if (unclaimed) return ref_texture(T);
+	DropDyingTexture(textures, I);
+	return ref_texture();
+}
+
+//	creationGuard held. ClaimTexture's lookup for a caller that takes no reference.
+template <class Textures>
+bool HasTexture(Textures& textures, LPCSTR Name)
+{
+	auto I = textures.find(Name);
+	if (I == textures.end()) return false;
+
+	const CTexture* T = I->second;
+	if ((T->dwFlags & CTexture::RF_UNCLAIMED) || 0 != T->dwReference.load(std::memory_order_relaxed)) return true;
+	DropDyingTexture(textures, I);
+	return false;
+}
+
+//	Leaves size alone unless the texture is loaded and has dimensions.
+inline void ReadTextureSize(CTexture& T, Fvector2& size)
+{
+	if (!T.flags.bLoaded) return;
+	const u32 w = T.get_Width();
+	const u32 h = T.get_Height();
+	if (w && h) size.set(float(w), float(h));
 }
 
 //	Lookup only: never registers or loads. The name is normalised as
-//	_CreateTexture normalises its key. The result is borrowed, unreferenced.
+//	_CreateTexture normalises its key. True when a live texture is registered
+//	under it; size, when given, then receives its dimensions.
 template <class Registry>
-CTexture* FindTexture(Registry& textures, xrCriticalSection& creationGuard, LPCSTR _Name)
+bool FindTexture(Registry& textures, xrCriticalSection& creationGuard, LPCSTR _Name, Fvector2* size)
 {
-	if (!_Name || !_Name[0]) return nullptr;
-	if (0 == xr_strcmp(_Name, "null")) return nullptr;
+	if (!_Name || !_Name[0]) return false;
+	if (0 == xr_strcmp(_Name, "null")) return false;
 
 	string_path Name;
 	xr_strcpy(Name, _Name);
 	fix_texture_name(Name);
 
-	xrCriticalSectionGuard guard(creationGuard);
-	auto I = textures.find(Name);
-	return I != textures.end() ? I->second : nullptr;
+	//	Outlives the guard: dropping the last reference runs the texture's destructor.
+	ref_texture pin;
+	{
+		xrCriticalSectionGuard guard(creationGuard);
+		auto I = textures.find(Name);
+		if (I == textures.end()) return false;
+
+		CTexture* T = I->second;
+		if (!T->try_add_ref())
+		{
+			if (0 == (T->dwFlags & CTexture::RF_UNCLAIMED)) return false;
+			//	There is no reference to take, so read under the guard: only a claim, which needs
+			//	it, can lead to destruction. A load in progress is not waited for while it is held.
+			if (size && !T->flags.bLoading) ReadTextureSize(*T, *size);
+			return true;
+		}
+		pin = ref_texture(T, false);
+	}
+	if (size) ReadTextureSize(*pin, *size);
+	return true;
 }
 
 template <class Textures>

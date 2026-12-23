@@ -131,8 +131,20 @@ public:
 #endif
 
 	// Low level resource creation
-	CTexture* _CreateTexture(LPCSTR Name);
-	CTexture* _FindTexture(LPCSTR Name);
+	//	The reference is taken under creationGuard, so the texture cannot die between lookup and owner.
+	ref_texture _CreateTexture(LPCSTR Name);
+#if !defined(USE_VK)
+	//	Registers and loads Name without an owner: the entry stays at zero references until
+	//	_CreateTexture claims it.
+	void _PrefetchTexture(LPCSTR Name);
+private:
+	//	creationGuard held, Name normalised and not registered.
+	CTexture* _RegisterTexture(LPCSTR Name);
+public:
+#endif
+	//	Lookup only. True when a live texture is registered under Name; size, when given, receives its
+	//	dimensions if it is loaded and is left alone otherwise.
+	bool _FindTexture(LPCSTR Name, Fvector2* size = nullptr);
 	void _DeleteTexture(const CTexture* T);
 
 #if defined(USE_VK)
@@ -141,8 +153,10 @@ public:
 	//	declares but the blender's texture list never bound - registered
 	//	$user$ targets (sky2's s_tonemap -> "$user$luminance_cur" was the
 	//	black-sky-dome case) resolve exactly as they do on DX11, and a
-	//	draw-time miss stays a miss.
-	CTexture* FindTexture(LPCSTR Name)
+	//	draw-time miss stays a miss. The reference is taken under creationGuard
+	//	and a texture at zero references (its destructor is running) is not
+	//	handed out. The caller drops it outside the guard: it may be the last one.
+	ref_texture FindTexture(LPCSTR Name)
 	{
 		//	creationGuard: _CreateTexture inserts and _DeleteTexture erases under it, so
 		//	an unguarded find raced them (std::map find during an insert/erase). The
@@ -158,21 +172,26 @@ public:
 		//	names, so lowercasing either side of this lookup silently
 		//	defaults their material to 1.0f. Matches HEAD (ff2f98643514).
 		map_TextureIt I = m_textures.find(Name);
-		return (I == m_textures.end()) ? nullptr : I->second;
+		if (I == m_textures.end() || !I->second->try_add_ref()) return ref_texture();
+		return ref_texture(I->second, false);
 	}
 
 	//	Acquire-load of m_texture_registry_gen. A caller that caches a FindTexture
 	//	result must read this BEFORE the lookup and store that value with the
 	//	result: an insert/erase landing between the two then leaves the cached
 	//	generation behind the live one, and the cached result fails its next check.
+	//	The generation moves only after a dying texture's Unload(), so it is no
+	//	lifetime guarantee: a cached texture needs a reference held on it.
 	u64 TextureRegistryGen() const { return m_texture_registry_gen.load(std::memory_order_acquire); }
 
 	//	Automatic residency controller (USE_VK): a bounded,
 	//	cursor-resumed batch of STRONG refs into `out`, snapshotted under
 	//	creationGuard exactly like EvictStalledTextures' own cursor/batch
 	//	walk (ResourceManager.cpp) - held only long enough to copy pointers
-	//	and AddRef them (ref_texture's constructor), never across whatever
-	//	the caller does with the batch afterward. This is deliberately NOT
+	//	and AddRef them (CTexture::try_add_ref), never across whatever
+	//	the caller does with the batch afterward. Textures at a zero count
+	//	are skipped, so a batch can hold fewer than batch_size entries, even
+	//	none, before the walk has reached the end. This is deliberately NOT
 	//	EvictStalledTextures' pattern of holding the lock across real work
 	//	(Unload() calls): the automatic controller's per-texture policy
 	//	reads and its residency admission (its own lock, its own PPL task

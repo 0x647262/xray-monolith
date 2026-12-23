@@ -1202,10 +1202,10 @@ void r5_texture_prefetch_release_all()
 	// _DeleteTexture (creationGuard), none of which may nest under it.
 }
 
-CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
+ref_texture CResourceManager::_CreateTexture(LPCSTR _Name)
 {
 	PROF_EVENT("_CreateTexture");
-	if (0 == xr_strcmp(_Name, "null")) return 0;
+	if (0 == xr_strcmp(_Name, "null")) return ref_texture();
 	R_ASSERT(_Name && _Name[0]);
 	string_path Name;
 	xr_strcpy(Name, _Name);
@@ -1218,30 +1218,25 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 		//	_ParseList lowercases shader-declared names, so a mixed-case spelling of one asset can
 		//	register a duplicate CTexture; fix that without rewriting the stored key.
 	// ***** first pass - search already loaded texture
-	LPSTR N = LPSTR(Name);
 	//	The HUD-loading flag is per thread, read on the creating thread: a texture created
 	//	for a HUD model loads its image with the load (CTexture::m_vk_eager).
 	const bool hud = IRender_interface::HudLoadingGet();
-	map_TextureIt I = m_textures.find(N);
-	if (I != m_textures.end())
+	if (ref_texture found = resource_factory::ClaimTexture(m_textures, Name))
 	{
-		CTexture* T = I->second;
-		if (hud && !T->m_vk_eager.load(std::memory_order_relaxed))
-			T->m_vk_eager.store(true, std::memory_order_relaxed);
-		return T;
+		if (hud && !found->m_vk_eager.load(std::memory_order_relaxed))
+			found->m_vk_eager.store(true, std::memory_order_relaxed);
+		return found;
 	}
-	else
-	{
-		CTexture* T = xr_new<CTexture>();
-		//	Before the insert: a loader that finds the texture in the map sees the flag.
-		if (hud)
-			T->m_vk_eager.store(true, std::memory_order_relaxed);
-		T->dwFlags |= xr_resource_flagged::RF_REGISTERED;
-		m_textures.insert(mk_pair(T->set_name(Name), T));
-		m_texture_registry_gen.fetch_add(1, std::memory_order_release);
-		T->Preload();
-		return T;
-	}
+
+	CTexture* T = xr_new<CTexture>();
+	//	Before the insert: a loader that finds the texture in the map sees the flag.
+	if (hud)
+		T->m_vk_eager.store(true, std::memory_order_relaxed);
+	T->dwFlags |= xr_resource_flagged::RF_REGISTERED;
+	m_textures.insert(mk_pair(T->set_name(Name), T));
+	m_texture_registry_gen.fetch_add(1, std::memory_order_release);
+	T->Preload();
+	return ref_texture(T);
 }
 
 void CResourceManager::_DeleteTexture(const CTexture* T)
@@ -1250,9 +1245,9 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 		[this] { m_texture_registry_gen.fetch_add(1, std::memory_order_release); });
 }
 
-CTexture* CResourceManager::_FindTexture(LPCSTR _Name)
+bool CResourceManager::_FindTexture(LPCSTR _Name, Fvector2* size)
 {
-	return resource_factory::FindTexture(m_textures, creationGuard, _Name);
+	return resource_factory::FindTexture(m_textures, creationGuard, _Name, size);
 }
 
 #ifdef DEBUG

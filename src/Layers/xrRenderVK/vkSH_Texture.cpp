@@ -560,15 +560,15 @@ void r5_texture_admit_reload_if_due(CTexture* t)
 		(void)r5_texture_task_admit_load(t);
 }
 
-CTexture* r5_bus_alias_texture(LPCSTR hlsl_name)
+ref_texture r5_bus_alias_texture(LPCSTR hlsl_name)
 {
 	if (!hlsl_name || 0 != strncmp(hlsl_name, "bus_", 4))
-		return nullptr;
+		return ref_texture();
 	string256 alias;
 	xr_sprintf(alias, "$user$%s", hlsl_name); // the name CBlender_Compile::SetMapping binds
 	//	DEV is null once device teardown has released the resource manager.
 	CResourceManager* rm = DEV;
-	return rm ? rm->FindTexture(alias) : nullptr;
+	return rm ? rm->FindTexture(alias) : ref_texture();
 }
 
 void CTexture::vk_wait_for_load_to_settle()
@@ -585,7 +585,7 @@ ID3DBaseTexture* CTexture::surface_get()
 	//	The pin is taken with a CAS that refuses 0 -> 1: a last owner dropping the count concurrently is
 	//	already deleting the object, and a plain load-then-fetch_add would hand it a second, dangling
 	//	reference.
-	ref_texture pin(vk_try_add_ref() ? this : nullptr, false);
+	ref_texture pin(try_add_ref() ? this : nullptr, false);
 
 	r5_texture_wait_loading(this);
 

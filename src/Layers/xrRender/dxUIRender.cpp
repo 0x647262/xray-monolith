@@ -187,16 +187,8 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 bool dxUIRender::GetTextureResolution(LPCSTR name, Fvector2& res)
 {
 	res.set(0.f, 0.f);
-
-	CTexture* T = DEV->_FindTexture(name);
-	if (!T || !T->flags.bLoaded) return false;
-
-	u32 w = T->get_Width();
-	u32 h = T->get_Height();
-	if (!w || !h) return false;
-
-	res.set(float(w), float(h));
-	return true;
+	DEV->_FindTexture(name, &res);
+	return res.x > 0.f;
 }
 
 LPCSTR dxUIRender::UpdateShaderName(LPCSTR tex_name, LPCSTR sh_name)

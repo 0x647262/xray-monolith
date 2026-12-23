@@ -38,9 +38,37 @@ VK_DrawStats DrawStatsVK;
 
 static CResourceManager* s_resource_manager = nullptr;
 
+//	Every texture the name lookup has returned, held until the resource manager changes: cached
+//	descriptor ways keep the bare CTexture* across draws, and another thread may drop the last
+//	other reference at any time. Render thread only.
+static xr_vector<ref_texture> s_named_textures;
+static void r5_desc_ways_invalidate();
+
 void VK_SetResourceManager(CResourceManager* rm)
 {
+	r5_desc_ways_invalidate();
+	s_named_textures.clear();
 	s_resource_manager = rm;
+}
+
+//	Find-only resolution of a shader-declared texture name, then, for a sampled image, of the
+//	shader bus alias behind a `bus_<id>` name.
+static CTexture* r5_find_named_texture(LPCSTR name, bool sampled)
+{
+	ref_texture found;
+	if (s_resource_manager)
+		found = s_resource_manager->FindTexture(name);
+	//	A shader-bus lane declared `Texture2D bus_<id>` that no blender list bound reads its
+	//	`$user$bus_<id>` alias.
+	if (!found && sampled)
+		found = r5_bus_alias_texture(name);
+	if (!found)
+		return nullptr;
+	for (const ref_texture& held : s_named_textures)
+		if (held == found)
+			return found._get();
+	s_named_textures.push_back(found);
+	return found._get();
 }
 
 
@@ -664,14 +692,14 @@ static u32 s_view_cache_hits = 0;
 //      ctable and samplers (both imply it, as GetLayout builds all three from the same ctable). That a
 //      pipeline bind drops the push memo is VK_DrawStateCache::desc_valid's rule above; this cache only
 //      has to agree with it.
-//   8. The name-driven fallback (s_resource_manager->FindTexture): when find_texture returns null the
-//      walk falls back to FindTexture(s.name), which consults the resource manager's registry. A texture
+//   8. The name-driven fallback (r5_find_named_texture): when find_texture returns null the walk falls
+//      back to a lookup of s.name in the resource manager's registry. A texture
 //      can register under a watched name between two draws while the CBackend slot stays null, so the
 //      registry carries a generation (CResourceManager::TextureRegistryGen, bumped under creationGuard
 //      on every insert and erase). An entry that took this path is marked `name_fallback` with the
 //      generation read before its lookup; the cached result (a texture or null) stays valid only while
 //      the slot is still null, the generation is unchanged and the resolved texture's surface is
-//      unchanged.
+//      unchanged. The object itself stays alive because s_named_textures holds it.
 //   9. The live texel-buffer view a Buffer<T> binding resolves to (vk_set_texel_buffer_resolver) and the
 //      slice bound for a StructuredBuffer SRV; see Entry::bind.
 // Not a dependency: dynamic state (VK_DrawStateCache's own slots), vertex/index buffer bindings and the
@@ -1966,14 +1994,8 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, VkDescriptorBufferI
 					//	the two leaves fp_reg_gen behind the live value, so the cached
 					//	result fails its next check instead of being trusted.
 					if (s_resource_manager)
-					{
 						fp_reg_gen = s_resource_manager->TextureRegistryGen();
-						t = s_resource_manager->FindTexture(s.name.c_str());
-					}
-					//	A shader-bus lane declared `Texture2D bus_<id>` that no
-					//	blender list bound reads its `$user$bus_<id>` alias.
-					if (!t)
-						t = r5_bus_alias_texture(s.name.c_str());
+					t = r5_find_named_texture(s.name.c_str(), true);
 				}
 				fp_texture = t;
 				//	Token before the surface read: a surface write landing after it leaves
@@ -3220,10 +3242,8 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 				CTexture* const* const from =
 					(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type) ? uav_cs : textures_cs;
 				CTexture* t = (s.slot < CBackend::mtMaxPixelShaderTextures) ? from[s.slot] : nullptr;
-				if (!t && s_resource_manager)
-					t = s_resource_manager->FindTexture(s.name.c_str());
-				if (!t && VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type)
-					t = r5_bus_alias_texture(s.name.c_str());
+				if (!t)
+					t = r5_find_named_texture(s.name.c_str(), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type);
 				if (t)
 					MarkUsedThisFrame(t); // evaluated for this dispatch's descriptors - see vkSH_Texture.h
 				VkImage surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
