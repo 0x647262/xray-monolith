@@ -737,8 +737,8 @@
     <ClCompile Include="..\xrRenderPC_R4\blender_deffer_aref.cpp">
       <Filter>Shading templates</Filter>
     </ClCompile>
-    <ClCompile Include="r5_blenders.cpp">
-      <Filter>R5</Filter>
+    <ClCompile Include="..\xrRender\r2_blenders.cpp">
+      <Filter>Shading templates</Filter>
     </ClCompile>
     <ClCompile Include="r5_loader.cpp">
       <Filter>R5</Filter>

@@ -302,7 +302,9 @@
     <ClCompile Include="..\xrRenderPC_R4\blender_deffer_flat.cpp" />
     <ClCompile Include="..\xrRenderPC_R4\blender_deffer_model.cpp" />
     <ClCompile Include="..\xrRenderPC_R4\blender_deffer_aref.cpp" />
-    <ClCompile Include="r5_blenders.cpp" />
+    <ClCompile Include="..\xrRender\r2_blenders.cpp">
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\xrRenderPC_R4</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="r5_loader.cpp" />
     <ClCompile Include="r5_sectors.cpp" />
     <ClCompile Include="r5_fluid.cpp" />

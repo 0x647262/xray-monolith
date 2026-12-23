@@ -21,7 +21,6 @@
 #include "../xrRenderDX10/dx10ConstantBuffer.h"
 
 #include "../xrRender/ShaderResourceTraits.h"
-#include "../../xrEngine/shader_bus.h"
 
 #ifdef USE_DX11
 SHS* CResourceManager::_CreateHS(LPCSTR Name)
@@ -82,18 +81,7 @@ SState* CResourceManager::_CreateState(SimulatorStates& state_code)
 	v_states.back()->state			= state_code.record();
 #endif	//	USE_DX10
 	v_states.back()->state_code = state_code;
-	const bool blend = state_code.get_RS(D3DRS_ALPHABLENDENABLE, FALSE) != FALSE;
-	const u32 dst = state_code.get_RS(D3DRS_DESTBLEND, D3DBLEND_ZERO);
-	v_states.back()->bus_additive = blend && dst == D3DBLEND_ONE;
-	const u32 src = state_code.get_RS(D3DRS_SRCBLEND, D3DBLEND_ONE);
-	if (v_states.back()->bus_additive && src == D3DBLEND_ONE)
-		v_states.back()->bus_add_source = SState::bus_add_one;
-	else if (v_states.back()->bus_additive && src == D3DBLEND_SRCALPHA)
-		v_states.back()->bus_add_source = SState::bus_add_alpha;
-	v_states.back()->bus_alpha_blend = blend && dst == D3DBLEND_INVSRCALPHA;
-	v_states.back()->bus_zwrite = state_code.get_RS(D3DRS_ZENABLE, TRUE) != FALSE
-		&& state_code.get_RS(D3DRS_ZFUNC, D3DCMP_LESSEQUAL) != D3DCMP_ALWAYS
-		&& state_code.get_RS(D3DRS_ZWRITEENABLE, TRUE) != FALSE;
+	resource_factory::ClassifyBusState(*v_states.back(), state_code);
 	return v_states.back();
 }
 
@@ -105,17 +93,7 @@ void CResourceManager::_DeleteState(const SState* state)
 	Msg("! ERROR: Failed to find compiled stateblock");
 }
 
-bool bus_slot_fits(u32 slot);
-
-// counts the engine bus textures a pass samples, so their targets live while the pass does
-static void bus_count_pass_textures(const SPass* P, bool live)
-{
-	if (!P->constants._get())
-		return;
-	for (const ref_constant& C : P->constants->table)
-		if (C->type == RC_dx10texture && 0 == strncmp(C->name.c_str(), "bus_engine_", 11) && bus_slot_fits(C->samp.index))
-			ShaderBus::count_pass_texture(C->name.c_str(), live);
-}
+using resource_factory::bus_count_pass_textures;
 
 //--------------------------------------------------------------------------------------------------------------
 SPass* CResourceManager::_CreatePass(const SPass& proto)
@@ -168,14 +146,8 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 	PROF_EVENT("CResourceManager::_CreateVS", PROF_CAT(Streaming));
 	// compile under compileGuard only, so creationGuard users (render thread) don't wait for D3DCompile
 	xrCriticalSectionGuard compile_guard(compileGuard);
-	xr_string res_name = _name;
-
 	const int m_skinning = Engine.External.GetSkinningMode();
-	// SKIN_0 has a different vertex layout from SKIN_NONE (-1).
-	if (m_skinning >= 0)
-	{
-		res_name += "_" + xr_string::ToString(m_skinning);
-	}
+	const xr_string res_name = resource_factory::SkinnedShaderName(_name, m_skinning);
 
 	LPCSTR name = res_name.c_str();
 	LPSTR N = LPSTR(name);
@@ -235,21 +207,12 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 		FS.r_close(file);
 
 		// Select target
+		const resource_factory::ShaderEntry found = resource_factory::FindVSEntry(data);
 		LPCSTR c_target = "vs_2_0";
-		LPCSTR c_entry = "main";
+		LPCSTR c_entry = found.entry;
 		if (HW.Caps.geometry_major >= 2) c_target = "vs_2_0";
 		else c_target = "vs_1_1";
-
-		if (strstr(data, "main_vs_1_1"))
-		{
-			c_target = "vs_1_1";
-			c_entry = "main_vs_1_1";
-		}
-		if (strstr(data, "main_vs_2_0"))
-		{
-			c_target = "vs_2_0";
-			c_entry = "main_vs_2_0";
-		}
+		if (found.target) c_target = found.target;
 
 		HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
 		                                             D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_vs);
@@ -364,33 +327,9 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 		FS.r_close(file);
 
 		// Select target
-		LPCSTR c_target = "ps_2_0";
-		LPCSTR c_entry = "main";
-		if (strstr(data, "main_ps_1_1"))
-		{
-			c_target = "ps_1_1";
-			c_entry = "main_ps_1_1";
-		}
-		if (strstr(data, "main_ps_1_2"))
-		{
-			c_target = "ps_1_2";
-			c_entry = "main_ps_1_2";
-		}
-		if (strstr(data, "main_ps_1_3"))
-		{
-			c_target = "ps_1_3";
-			c_entry = "main_ps_1_3";
-		}
-		if (strstr(data, "main_ps_1_4"))
-		{
-			c_target = "ps_1_4";
-			c_entry = "main_ps_1_4";
-		}
-		if (strstr(data, "main_ps_2_0"))
-		{
-			c_target = "ps_2_0";
-			c_entry = "main_ps_2_0";
-		}
+		const resource_factory::ShaderEntry found = resource_factory::FindPSEntry(data);
+		LPCSTR c_target = found.target ? found.target : "ps_2_0";
+		LPCSTR c_entry = found.entry;
 
 		HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
 		                                             D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_ps);

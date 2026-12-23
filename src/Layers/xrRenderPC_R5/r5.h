@@ -1392,8 +1392,8 @@ public:
 	}
 	void clearAllShaderOptions() { xr_vector<std::pair<shared_str, shared_str>>().swap(m_ShaderOptions); }
 
-	// The CLSID switch from r2_blenders.cpp, reachable as RImplementation.blender_create as the shared palette code spells it.
-	// Defined in r5_blenders.cpp; r2_blenders.cpp is not compiled because it defines these as members of R4's CRender.
+	// The binary-blender CLSID factory, reachable as RImplementation.blender_create as the shared palette code spells it.
+	// Defined in the shared xrRender/r2_blenders.cpp.
 	virtual IBlender* blender_create(CLASS_ID cls);
 	virtual void blender_destroy(IBlender*& B);
 

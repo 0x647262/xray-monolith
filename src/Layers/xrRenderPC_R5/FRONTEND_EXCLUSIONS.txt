@@ -6,8 +6,8 @@ each. Keep this file in step with xrRender_R5.vcxproj when a source is added to
 or removed from either renderer.
 
 Compared: ClCompile items of src/Layers/xrRenderPC_R4/xrRender_R4.vcxproj (232)
-against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (166). 139 R4 sources are
-not in R5; the other 93 are compiled by both. R5 compiles shared files
+against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (171). 138 R4 sources are
+not in R5; the other 94 are compiled by both. R5 compiles shared files
 only where they are API neutral or carry a USE_VK arm.
 
 Why R5 excludes them, in short
@@ -20,9 +20,9 @@ Why R5 excludes them, in short
 2. R4's device, resource and state classes are D3D11 objects (ID3D11*, HW,
    dx10StateManager). R5 has the same-named interfaces implemented on Vulkan
    in src/Layers/xrRenderVK/.
-3. R4's render-target phases are CRenderTarget members. R5 declares its own
-   CRenderTarget (r5_rendertarget.h) and expresses the passes through the
-   shader bus.
+3. R4's render-target phases are CRenderTarget members issuing D3D11 draws.
+   R5 declares its own CRenderTarget (r5_rendertarget.h) whose phases record
+   the same passes on Vulkan.
 
 Pure math that was copied rather than shared is being moved into headers both
 renderers include. Done so far: R_sun_fit.h (sun cascade fit),
@@ -68,8 +68,6 @@ R_sun_support.cpp          One-line TU for the header-only R_sun_support.h; R5
 R_calculate.cpp            Per-frame ssa/LOD constants (g_fSCREEN). R5: CRender::
                            Calculate in r5.cpp.
 r__pixel_calculator.cpp    No callers in the game renderers.
-r2_blenders.cpp            Blender CLSID factory naming R4-only blenders.
-                           R5: r5_blenders.cpp.
 
 B. Device, debug, output (xrRender/)
 ------------------------------------
@@ -108,7 +106,7 @@ rendertarget_phase_gasmask_drops.cpp}  CRenderTarget members issuing R4 draws.
 rendertarget_phase_gasmask_dudv.cpp }  R5: the same passes in
 rendertarget_phase_lut.cpp          }  r5_rendertarget_pp.cpp and
 rendertarget_phase_nightvision.cpp  }  r5_rendertarget_ssfx.cpp, scheduled
-rendertarget_phase_pp_bloom.cpp     }  through r5_bus_passes.cpp.
+rendertarget_phase_pp_bloom.cpp     }  by CRender::Render (r5_scene.cpp).
 rendertarget_phase_smaa.cpp         }
 rendertarget_phase_sunshafts.cpp    }
 
@@ -129,14 +127,14 @@ dx10GpuProfiler.cpp, dx10GpuTimeline.cpp
 dx10DetailManager_VS.cpp   R5: r5_detail_manager_vs.cpp.
 3DFluid/*                  R5: r5_fluid.cpp, r5_fluid_sim.cpp.
 DX10 Rain/dx10RainBlender.cpp  R5: rain accumulation in r5_rendertarget_accum.cpp.
-MSAA/dx10MSAABlender.cpp   R5: MSAA targets and variants in r5_rendertarget.cpp.
+MSAA/dx10MSAABlender.cpp   R5 has no MSAA (r5_shader_options.cpp pins it off).
 
 E. R4 renderer proper (xrRenderPC_R4/)
 --------------------------------------
 r4.cpp, r4_loader.cpp, r4_R_render.cpp, r4_R_rain.cpp, r2_test_hw.cpp,
 stdafx.cpp, xrRender_R4.cpp
-                           r5.cpp, r5_loader.cpp, r5_scene.cpp (+ render entry in
-                           r5.cpp), r5_smap.cpp (render_rain_smap),
+                           r5.cpp, r5_loader.cpp, r5_scene.cpp (CRender::Render),
+                           r5_smap.cpp (render_rain_smap),
                            vkDeviceInit.cpp (test_hw), stdafx.cpp, xrRender_R5.cpp.
 r4_rendertarget*.cpp, r4_rendertarget_accum_*.cpp, r4_rendertarget_phase_*.cpp,
 r4_rendertarget_create_minmaxSM.cpp, _draw_*.cpp, _enable_scissor.cpp,
@@ -146,7 +144,7 @@ _mark_msaa_edges.cpp, dx11HDAOCSBlender.cpp, dx11MinMaxSMBlender.cpp
                            r5_rt_ops.cpp.
 blender_*.cpp (bloom, blur, combine, dof, gasmask, hdr10, light_*, luminance,
 lut, nightvision, pp_bloom, smaa, ss_sunshafts, ssao)
-                           Per-pass blenders. R5: r5_blenders.cpp builds the
+                           Per-pass blenders. R5: r2_blenders.cpp builds the
                            blender table; pass bodies in the r5_rendertarget*
                            files. blender_deffer_{flat,model,aref}.cpp are
                            compiled by both.

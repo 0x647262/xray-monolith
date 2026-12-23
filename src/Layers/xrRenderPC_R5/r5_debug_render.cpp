@@ -159,7 +159,7 @@ bool R5DebugRender::EnsurePipeline()
 	m_pipeline_tried = true;
 
 	//	R4's dxRenderDeviceRender::OnDeviceCreate pair. The blenders behind these two names (registered in
-	//	r5_blenders.cpp) select the mounted editor.vs + simple_color.ps off $game_shaders$, record the pass
+	//	xrRender/r2_blenders.cpp) select the mounted editor.vs + simple_color.ps off $game_shaders$, record the pass
 	//	state and attach the standard constant binders (m_WVP, tfactor, and the hdr10_parameters* set
 	//	simple_color.ps reads for its display transform); no part of the debug pass is authored in this file.
 	m_wire.create("editor\\wire");

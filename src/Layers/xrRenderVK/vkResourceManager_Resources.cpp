@@ -4,8 +4,8 @@
 // xrRender/ResourceManager_Resources.cpp and neither builds into R5).
 //
 // The API-neutral factories (matrices, constants, the texture/matrix/constant lists, texture
-// lookup and removal) are shared with the D3D files through
-// xrRender/ResourceManagerFactories.h; what is left here is VK-specific.
+// lookup and removal) and the pure parts of the shader, state and pass factories are shared
+// with the D3D files through xrRender/ResourceManagerFactories.h.
 //
 // Differences from the dx10 file, all forced:
 //  - the D3DX9 declaration helpers (D3DXGetDeclLength / GetDeclVertexSize /
@@ -29,7 +29,6 @@
 #include "vkResidency.h" // r5_vk_residency_below_content
 #include "vkVertexDecl.h" // r5_decl_length / r5_decl_vertex_size defaults and R5_DECL_CAPACITY
 #include "../../xrEngine/x_ray.h"
-#include "../../xrEngine/shader_bus.h" // ShaderBus::count_pass_texture
 
 void fix_texture_name(LPSTR fn);
 
@@ -141,19 +140,7 @@ SState* CResourceManager::_CreateState(SimulatorStates& state_code)
 	// its uid, so the dedup above keeps one pipeline set per distinct state.
 	v_states.back()->state = ID3DState::Create(state_code);
 	v_states.back()->state_code = state_code;
-	// Shader bus object-mask classification; mirrors dx10ResourceManager_Resources.cpp.
-	const bool blend = state_code.get_RS(D3DRS_ALPHABLENDENABLE, FALSE) != FALSE;
-	const u32 dst = state_code.get_RS(D3DRS_DESTBLEND, D3DBLEND_ZERO);
-	v_states.back()->bus_additive = blend && dst == D3DBLEND_ONE;
-	const u32 src = state_code.get_RS(D3DRS_SRCBLEND, D3DBLEND_ONE);
-	if (v_states.back()->bus_additive && src == D3DBLEND_ONE)
-		v_states.back()->bus_add_source = SState::bus_add_one;
-	else if (v_states.back()->bus_additive && src == D3DBLEND_SRCALPHA)
-		v_states.back()->bus_add_source = SState::bus_add_alpha;
-	v_states.back()->bus_alpha_blend = blend && dst == D3DBLEND_INVSRCALPHA;
-	v_states.back()->bus_zwrite = state_code.get_RS(D3DRS_ZENABLE, TRUE) != FALSE
-		&& state_code.get_RS(D3DRS_ZFUNC, D3DCMP_LESSEQUAL) != D3DCMP_ALWAYS
-		&& state_code.get_RS(D3DRS_ZWRITEENABLE, TRUE) != FALSE;
+	resource_factory::ClassifyBusState(*v_states.back(), state_code);
 	return v_states.back();
 }
 
@@ -166,18 +153,7 @@ void CResourceManager::_DeleteState(const SState* state)
 		"ERROR: Failed to find compiled stateblock");
 }
 
-bool bus_slot_fits(u32 slot);
-
-// Counts the engine bus textures a pass samples, so their targets live while the
-// pass does (ShaderBus::samples_* stay false without it and no target is created).
-static void bus_count_pass_textures(const SPass* P, bool live)
-{
-	if (!P->constants._get())
-		return;
-	for (const ref_constant& C : P->constants->table)
-		if (C->type == RC_dx10texture && 0 == strncmp(C->name.c_str(), "bus_engine_", 11) && bus_slot_fits(C->samp.index))
-			ShaderBus::count_pass_texture(C->name.c_str(), live);
-}
+using resource_factory::bus_count_pass_textures;
 
 //--------------------------------------------------------------------------------------------------------------
 SPass* CResourceManager::_CreatePass(const SPass& proto)
@@ -236,14 +212,8 @@ void CResourceManager::_DeletePass(const SPass* P)
 // the first lock.
 SVS* CResourceManager::_CreateVS(LPCSTR _name)
 {
-	xr_string res_name = _name;
-
 	const int m_skinning = Engine.External.GetSkinningMode();
-	// SKIN_0 has a different vertex layout from SKIN_NONE (-1).
-	if (m_skinning >= 0)
-	{
-		res_name += "_" + xr_string::ToString(m_skinning);
-	}
+	const xr_string res_name = resource_factory::SkinnedShaderName(_name, m_skinning);
 
 	LPCSTR name = res_name.c_str();
 	LPSTR N = LPSTR(name);
@@ -293,15 +263,8 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 	data[size] = 0;
 	FS.r_close(file);
 
-		// Entry point only, exactly as the DX11 loader sniffs it: legacy shaders name it
-		// main_vs_1_1 / main_vs_2_0 instead of main (the later match wins). There is no D3D9-era
-		// TARGET sniffing: R5's shader_compile keys on target[0] only and always compiles vs_5_0
-		// through DXC.
-	LPCSTR c_entry = "main";
-	if (strstr(data, "main_vs_1_1"))
-		c_entry = "main_vs_1_1";
-	if (strstr(data, "main_vs_2_0"))
-		c_entry = "main_vs_2_0";
+	//	Only the entry point of a legacy source is used; the target is always vs_5_0.
+	LPCSTR const c_entry = resource_factory::FindVSEntry(data).entry;
 	HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, "vs_5_0",
 	                                             0, (void*&)_vs);
 
@@ -323,8 +286,8 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 			return _vs;
 		}
 	}
-	// Lost the race: not registered, so ~SVS skips _DeleteVS and only retires
-	// its own module.
+	// Lost the race: not registered, so _DeleteVS ignores it and ~SVS only
+	// retires its own module.
 	xr_delete(_vs);
 	return winner;
 }
@@ -352,14 +315,6 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 {
 	string_path name;
 	xr_strcpy(name, _name);
-	if (0 == ::Render->m_MSAASample) xr_strcat(name, "_0");
-	if (1 == ::Render->m_MSAASample) xr_strcat(name, "_1");
-	if (2 == ::Render->m_MSAASample) xr_strcat(name, "_2");
-	if (3 == ::Render->m_MSAASample) xr_strcat(name, "_3");
-	if (4 == ::Render->m_MSAASample) xr_strcat(name, "_4");
-	if (5 == ::Render->m_MSAASample) xr_strcat(name, "_5");
-	if (6 == ::Render->m_MSAASample) xr_strcat(name, "_6");
-	if (7 == ::Render->m_MSAASample) xr_strcat(name, "_7");
 	LPSTR N = LPSTR(name);
 	{
 		xrCriticalSectionGuard guard(creationGuard);
@@ -405,22 +360,11 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 	data[size] = 0;
 	FS.r_close(file);
 
-	// Legacy entry names, same order and precedence as the DX11 loader.
-	LPCSTR c_entry = "main";
-	if (strstr(data, "main_ps_1_1"))
-		c_entry = "main_ps_1_1";
-	if (strstr(data, "main_ps_1_2"))
-		c_entry = "main_ps_1_2";
-	if (strstr(data, "main_ps_1_3"))
-		c_entry = "main_ps_1_3";
-	if (strstr(data, "main_ps_1_4"))
-		c_entry = "main_ps_1_4";
-	if (strstr(data, "main_ps_2_0"))
-		c_entry = "main_ps_2_0";
+	LPCSTR const c_entry = resource_factory::FindPSEntry(data).entry;
 	HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, "ps_5_0",
 	                                             0, (void*&)_ps);
 
-	//	A rejected pixel shader is not fatal (unlike the VS below). Leaving the
+	//	A rejected pixel shader is not fatal (a rejected VS is). Leaving the
 	//	module null would make PrepareDrawVK build a VS-only depth pipeline and
 	//	draw undefined colour into the G-buffer, so the object is kept registered
 	//	with the flag set and PrepareDrawVK skips every draw that binds it.
@@ -802,15 +746,15 @@ void CResourceManager::DeleteGeom(const SGeometry* Geom)
 
 //--------------------------------------------------------------------------------------------------------------
 // Texture load/reload task admission - see vkSH_Texture.h for the full
-// contract (r5_texture_task_admit_load/_resume/_stop_and_wait/_pending).
-// Everything below is this file's private implementation contract;
-// vkSH_Texture.cpp's resptrcode_texture::create/CTexture::apply_load are
-// the only admission callers.
+// contract (r5_texture_task_admit_load/_pending,
+// r5_texture_tasks_resume/_stop_and_wait). Loads are admitted by
+// vkSH_Texture.cpp and by _CreateTextureList below.
 xr_task_group textures_load_tasks;
 
 namespace
 {
-		// Dedicated admission lock, never creationGuard. Guards all three fields below AND the
+		// Dedicated admission lock, never creationGuard. Guards the flag, the epoch, the pending
+		// map and the inline-load count below AND the
 		// decision-plus-enqueue sequence in r5_texture_task_admit_load, so a `stop_and_wait` that
 		// has not yet flipped s_texture_tasks_admitted never observes a later admission, and one
 		// that already flipped it is never raced by an admission still reading the old value: the
@@ -829,7 +773,7 @@ namespace
 	//                       Load itself (r5_texture_task_steal); the queued
 	//                       task is now a no-op
 	// The thread that moved the entry out of Queued is the only one that ever
-	// erases it, after Load() returned.
+	// erases it, once it is done with Load().
 	enum class TaskState : u8 { Queued, Running, Inline };
 
 	struct PendingTask
@@ -1033,8 +977,8 @@ bool r5_texture_task_admit_load(CTexture* t, [[maybe_unused]] bool evicted_reloa
 	if (t->flags.bLoaded || t->flags.bLoading)
 		return true;
 
-	// Constructed before the guard so every submission-failure unwind unlocks
-	// before this last local owner can destroy the texture.
+	// Declared before the guard, so the reference it holds is dropped after the
+	// lock is released: dropping the last one destroys the texture.
 	ref_texture pending_owner(t);
 	xrCriticalSectionGuard guard(s_texture_task_guard);
 	if (!s_texture_tasks_admitted)
@@ -1055,8 +999,7 @@ bool r5_texture_task_admit_load(CTexture* t, [[maybe_unused]] bool evicted_reloa
 		//	The callable names no admission: if a waiting thread already ran this texture's Load
 		//	(r5_texture_task_steal), it finds no Queued entry and returns. Should the texture have
 		//	been admitted again meanwhile, the entry it finds is Queued too and running that one is
-		//	equally correct: each entry is claimed by exactly one of its task, a thief and nobody
-		//	else.
+		//	equally correct: each entry is claimed exactly once, by a task or by a thief.
 	textures_load_tasks.run([t, this_thread_id]()
 	{
 		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread"); }
@@ -1289,7 +1232,7 @@ STextureList* CResourceManager::_CreateTextureList(STextureList& L)
 
 	//	A HUD model's textures (m_vk_eager, set by _CreateTexture) are loaded now,
 	//	on a loader worker, so their images exist before the first draw. Nothing
-	//	else admits them: blenders build the list from plain ref_texture(
+	//	else admits them before their first bind: blenders build the list from plain ref_texture(
 	//	_CreateTexture(..)), which only registers. Outside creationGuard, so the
 	//	only lock order is s_texture_task_guard alone. `L` is the caller's list
 	//	and holds a strong reference per entry for the whole call, which is what

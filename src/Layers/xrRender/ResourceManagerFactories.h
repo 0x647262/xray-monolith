@@ -1,6 +1,7 @@
 // ResourceManagerFactories.h : the API-neutral half of CResourceManager's
 // resource factories (matrices, constants, the texture/matrix/constant lists,
-// texture lookup and removal).
+// texture lookup and removal), plus the pure parts of the R3/R4/R5 shader, state
+// and pass factories (registry name, legacy entry point, shader bus traits).
 //
 // CResourceManager's registries are private, and each renderer family compiles
 // its own copy of the factory file (xrRender/ResourceManager_Resources.cpp for
@@ -17,6 +18,12 @@
 #include "ResourceManager.h"
 
 void fix_texture_name(LPSTR fn);
+
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+#include "../../xrEngine/shader_bus.h"
+
+bool bus_slot_fits(u32 slot);
+#endif
 
 namespace resource_factory
 {
@@ -232,6 +239,71 @@ void DeleteList(xr_vector<List*>& lists, xrCriticalSection& creationGuard, const
 	if (reclaim(lists, L)) return;
 	Log::NotFound(kind);
 }
+
+//	Registry name of a vertex shader. Each skinning mode has its own vertex layout,
+//	SKIN_0 included, so all of them are suffixed; SKIN_NONE (-1) keeps the plain name.
+inline xr_string SkinnedShaderName(LPCSTR name, int skinning)
+{
+	xr_string res_name = name;
+	if (skinning >= 0)
+		res_name += "_" + xr_string::ToString(skinning);
+	return res_name;
+}
+
+//	A D3D9-era source names its entry point main_<model> instead of main. target is
+//	that model, null for main. Of several names in one source the highest model wins.
+struct ShaderEntry
+{
+	LPCSTR entry;
+	LPCSTR target;
+};
+
+inline ShaderEntry FindVSEntry(LPCSTR source)
+{
+	if (strstr(source, "main_vs_2_0")) return {"main_vs_2_0", "vs_2_0"};
+	if (strstr(source, "main_vs_1_1")) return {"main_vs_1_1", "vs_1_1"};
+	return {"main", nullptr};
+}
+
+inline ShaderEntry FindPSEntry(LPCSTR source)
+{
+	if (strstr(source, "main_ps_2_0")) return {"main_ps_2_0", "ps_2_0"};
+	if (strstr(source, "main_ps_1_4")) return {"main_ps_1_4", "ps_1_4"};
+	if (strstr(source, "main_ps_1_3")) return {"main_ps_1_3", "ps_1_3"};
+	if (strstr(source, "main_ps_1_2")) return {"main_ps_1_2", "ps_1_2"};
+	if (strstr(source, "main_ps_1_1")) return {"main_ps_1_1", "ps_1_1"};
+	return {"main", nullptr};
+}
+
+//	The blend and depth traits of a state that the shader bus object mask reads.
+inline void ClassifyBusState(SState& state, const SimulatorStates& code)
+{
+	const bool blend = code.get_RS(D3DRS_ALPHABLENDENABLE, FALSE) != FALSE;
+	const u32 dst = code.get_RS(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+	state.bus_additive = blend && dst == D3DBLEND_ONE;
+	const u32 src = code.get_RS(D3DRS_SRCBLEND, D3DBLEND_ONE);
+	if (state.bus_additive && src == D3DBLEND_ONE)
+		state.bus_add_source = SState::bus_add_one;
+	else if (state.bus_additive && src == D3DBLEND_SRCALPHA)
+		state.bus_add_source = SState::bus_add_alpha;
+	state.bus_alpha_blend = blend && dst == D3DBLEND_INVSRCALPHA;
+	state.bus_zwrite = code.get_RS(D3DRS_ZENABLE, TRUE) != FALSE
+		&& code.get_RS(D3DRS_ZFUNC, D3DCMP_LESSEQUAL) != D3DCMP_ALWAYS
+		&& code.get_RS(D3DRS_ZWRITEENABLE, TRUE) != FALSE;
+}
+
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+//	Counts the engine bus textures a pass samples, so their targets live while the
+//	pass does (ShaderBus::samples_* stay false without it and no target is created).
+inline void bus_count_pass_textures(const SPass* P, bool live)
+{
+	if (!P->constants._get())
+		return;
+	for (const ref_constant& C : P->constants->table)
+		if (C->type == RC_dx10texture && 0 == strncmp(C->name.c_str(), "bus_engine_", 11) && bus_slot_fits(C->samp.index))
+			ShaderBus::count_pass_texture(C->name.c_str(), live);
+}
+#endif
 } // namespace resource_factory
 
 #endif
