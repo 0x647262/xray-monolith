@@ -21,6 +21,7 @@ int r__vk_prewarm_ms = 3000;
 int r__vk_spot_atlas_pack = 1;
 int r__vk_depth_ro = 1;
 int r__vk_fsr_version = 3;
+int r__vk_low_latency = 1;
 int r__vk_fsr_debug_view = 0;
 
 namespace
@@ -186,6 +187,7 @@ void r5_register_console()
 	CMD4(CCC_VK_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536);
 	CMD4(CCC_VK_Integer, "r__vk_spot_atlas_pack", &r__vk_spot_atlas_pack, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 2);
+	CMD4(CCC_VK_Integer, "r__vk_low_latency", &r__vk_low_latency, 0, 1);
 	CMD4(CCC_FsrVersion, "r__vk_fsr_version", &r__vk_fsr_version, 3, 4);
 	CMD4(CCC_FsrDebugView, "r__vk_fsr_debug_view", &r__vk_fsr_debug_view, 0, 1);
 	r5_load_vk_settings();

@@ -1,7 +1,9 @@
-//	r5_latency.cpp - r5_latency.h: the engine's latency hooks, forwarded to the Streamline calls in vkStreamline.h.
+//	r5_latency.cpp - r5_latency.h: the engine's latency hooks, forwarded to the Streamline calls in vkStreamline.h
+//	and to the frame loop.
 
 #include "stdafx.h"
 #include "r5_latency.h"
+#include "r5_console.h" // r__vk_low_latency
 #include "../xrRender/xrRender_console.h"
 #include "../xrRenderVK/vkStreamline.h"
 
@@ -51,6 +53,12 @@ void r5_latency_marker(u32 pcl_marker)
 bool r5_latency_is_ping_message(u32 message)
 {
 	return vk_sl_is_ping_message(message);
+}
+
+void r5_latency_wait_for_next_frame()
+{
+	if (r__vk_low_latency)
+		FrameLoopVK.WaitNextSlot();
 }
 
 //	Reflex belongs to NVIDIA Streamline, so it exists only where Streamline is active.

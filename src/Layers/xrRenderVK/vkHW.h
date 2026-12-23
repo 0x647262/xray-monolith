@@ -1621,8 +1621,11 @@ public:
 	// costs milliseconds
 	// regardless of what was recorded is otherwise indistinguishable from an
 	// expensive post-process chain inside CRender::Render.
-	// edge_submit is the frame's submit time (one submit per frame).
+	// edge_submit is the frame's submit time (one submit per frame). edge_wait is
+	// both slot waits: WaitNextSlot's (early_wait, handed to the BeginFrame after
+	// it) and BeginFrame's own.
 	u64 edge_wait = 0, edge_acquire = 0, edge_submit = 0, edge_present = 0;
+	u64 early_wait = 0;
 	// Async present (default; -vksyncpresent opts out): vkQueuePresentKHR runs on a dedicated thread instead of at the
 	// end of EndFrame (see PostAsyncPresent). The worker's state lives in vkFrameLoop.cpp.
 	// Design after DXVK (https://github.com/doitsujin/dxvk, zlib/libpng license): dxvk_queue.cpp presents from its own
@@ -1774,6 +1777,12 @@ public:
 	// unrebuilt swapchain), so it gates presentation mode only and does not block
 	// an offscreen frame from recording and submitting.
 	BOOL BeginFrame(float r, float g, float b, VkImageView offscreen_target = VK_NULL_HANDLE);
+	// Blocks until the GPU has finished the submit that last used the slot the
+	// next BeginFrame takes: the wait BeginFrame would otherwise do after the
+	// frame has read its input. Only a head start. BeginFrame still waits, because
+	// it resets the slot's pools and not every frame comes through here. Render
+	// thread, outside BeginFrame/EndFrame.
+	void WaitNextSlot();
 	// Closes the rendering scope; submits with sync2 and signals the frame
 	// timeline in both modes. Presentation mode additionally waits the acquire
 	// semaphore, signals render_done and presents, all skipped in offscreen mode

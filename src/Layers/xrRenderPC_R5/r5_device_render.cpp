@@ -1649,6 +1649,7 @@ public:
 	virtual void LatencyFrameBegin() { r5_latency_frame_begin(); }
 	virtual void LatencySleep() { r5_latency_sleep(); }
 	virtual void LatencyMarker(u32 pcl_marker) { r5_latency_marker(pcl_marker); }
+	virtual void LatencyWaitForNextFrame() { r5_latency_wait_for_next_frame(); }
 	virtual bool LatencyIsPingMessage(u32 message) { return r5_latency_is_ping_message(message); }
 
 	//	The base IRenderDeviceRender returns false silently, so a "vid_monitor" pick would only produce the engine's

@@ -576,10 +576,14 @@ void CRenderDevice::on_idle()
 	Statistic->RenderTOTAL.accum = Statistic->RenderTOTAL_Real.accum;
 
     SetStreamlineMarker(sl::PCLMarker::eRenderSubmitEnd);
+
+	// Ahead of the cap, so that the time spent here counts towards the capped interval
+	m_pRender->LatencyWaitForNextFrame();
 #endif
 
 	// The cap waits here, after the frame's end and before the next frame reads input, so it adds no input delay.
-	// isRendering stays set until it is over, because the parallel Lua GC works for as long as it is.
+	// isRendering stays set until both waits are over: the parallel Lua GC starts when the game thread's task ends and
+	// steps while the flag is set, at least once and at most psLua_ParallelGC_CallAmount times.
 	if (record)
 		frame_record.cap[0] = CPU::QPC();
 #ifdef ECO_RENDER

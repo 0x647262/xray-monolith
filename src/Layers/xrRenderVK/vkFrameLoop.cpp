@@ -666,6 +666,45 @@ void VK_FrameLoop::Destroy()
 	DestroyResources();
 }
 
+//	Waits until `timeline` reaches `value`. VK_TIMEOUT is a legal return even at UINT64_MAX (the spec permits an
+//	implementation-defined internal wait granularity), so it is retried with the same request rather than treated as
+//	a failure: the submission is then neither proven complete nor proven lost.
+static VkResult r5_wait_timeline(VkSemaphore timeline, u64 value)
+{
+	VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+	wi.semaphoreCount = 1;
+	wi.pSemaphores = &timeline;
+	wi.pValues = &value;
+	VkResult res;
+	do
+	{
+		res = vkWaitSemaphores(HWVK.device, &wi, UINT64_MAX);
+	} while (VK_TIMEOUT == res);
+	return res;
+}
+
+void VK_FrameLoop::WaitNextSlot()
+{
+	//	EndFrame has already advanced frame_index. 0 means the slot has not been submitted since Create().
+	if (!m_ready || 0 == current().timeline_value)
+		return;
+
+	PROF_EVENT("VK::WaitNextSlot", PROF_CAT(Wait));
+	const bool record_wait = Device.frame_record_on;
+	const bool time_wait = record_wait || RenderDebug::Enabled() || xrProfiler::IsConnected();
+	const u64 t_wait = time_wait ? CPU::QPC() : 0;
+	//	The result is dropped on purpose: BeginFrame repeats the wait before it touches the slot, and handles a
+	//	lost device there.
+	Device.Statistic->RenderDUMP_Wait.Begin();
+	r5_wait_timeline(timeline, current().timeline_value);
+	Device.Statistic->RenderDUMP_Wait.End();
+	if (!time_wait)
+		return;
+	early_wait = CPU::QPC() - t_wait;
+	if (record_wait)
+		Device.frame_record.wait += early_wait;
+}
+
 BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_target)
 {
 	//	Cleared before any early return below (m_ready, then the presentation-mode m_recreate_pending
@@ -722,25 +761,14 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	if (time_waits)
 		wait_timer.Start();
 
-	//	The stats Wait timer covers each host block on the GPU or the presentation engine: this slot wait,
-	//	the acquire below and the present call in EndFrame. Begin/End pairs never nest.
+	//	The stats Wait timer covers this slot wait, the early one in WaitNextSlot, the acquire below, the present call
+	//	when EndFrame makes it itself, and the device idle. The join with the present thread (CompleteAsyncPresent)
+	//	is not in it. Begin/End pairs never nest.
 	Device.Statistic->RenderDUMP_Wait.Begin();
 	if (f.timeline_value)
 	{
 		PROF_EVENT("VK::TimelineWait", PROF_CAT(Wait));
-		VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-		wi.semaphoreCount = 1;
-		wi.pSemaphores = &timeline;
-		wi.pValues = &f.timeline_value;
-		//	VK_TIMEOUT is a legal return even at UINT64_MAX (the spec permits an implementation-defined
-		//	internal wait granularity), so it is retried with the same request rather than treated as a
-		//	failure: the slot's previous submission is neither proven complete nor proven lost, and only
-		//	completion makes vkResetCommandPool below safe.
-		VkResult wait_res;
-		do
-		{
-			wait_res = vkWaitSemaphores(HWVK.device, &wi, UINT64_MAX);
-		} while (VK_TIMEOUT == wait_res);
+		const VkResult wait_res = r5_wait_timeline(timeline, f.timeline_value);
 		if (VK_SUCCESS != wait_res)
 		{
 			//	Every other result is unrecoverable: the previous submission is not proven complete, so
@@ -761,7 +789,8 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 		if (record_wait)
 			Device.frame_record.wait += wait_ticks;
 	}
-	edge_wait = frame_timing ? wait_ticks : 0;
+	edge_wait = frame_timing ? early_wait + wait_ticks : 0;
+	early_wait = 0;
 
 	//	This slot's previous submit (if any) is now known complete: the one point a query written two
 	//	uses ago is guaranteed available. Occlusion queries: read this slot's previous use into the result

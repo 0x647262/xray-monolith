@@ -70,6 +70,10 @@ public:
 	virtual void LatencyFrameBegin() {}
 	virtual void LatencySleep() {}
 	virtual void LatencyMarker(u32 /*pcl_marker*/) {}
+	//	Called after the frame's end and before the next one reads input, also when no frame was drawn. May block until
+	//	the GPU has room for the next frame, so that Begin() does not block after the input was read. Optional: Begin()
+	//	does not rely on it
+	virtual void LatencyWaitForNextFrame() {}
 	virtual bool LatencyIsPingMessage(u32 /*message*/) { return false; }
 };
 
