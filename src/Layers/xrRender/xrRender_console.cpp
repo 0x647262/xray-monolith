@@ -177,6 +177,20 @@ extern float r__dtex_range;
 //RFLAG_HOM_DYNAMIC
 Flags32 ps_r__common_flags = {0}; // All renders
 
+//	Lua render_get_graphics_api(). The renderer token cannot tell Vulkan from DX11 (R5 registers as renderer_r4).
+LPCSTR r_graphics_api_name()
+{
+#if defined(USE_VK)
+	return "vulkan";
+#elif defined(USE_DX11)
+	return "dx11";
+#elif defined(USE_DX10)
+	return "dx10";
+#else
+	return "dx9";
+#endif
+}
+
 //int		ps_r__Supersample			= 1		;
 int ps_r__LightSleepFrames = 10;
 
