@@ -4,6 +4,7 @@
 #include "r5_console.h"
 #include "r5_upscaler.h"
 #include "r5_latency.h"
+#include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread
 #include "../xrRenderVK/vkHW.h" // r__vk_streaming_budget
 #include "../xrRenderVK/vkResidency.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r__vk_ram_payload_mb
@@ -19,6 +20,8 @@ int r__vk_grade_windowed = 0;
 int r__vk_prewarm_ms = 3000;
 int r__vk_spot_atlas_pack = 1;
 int r__vk_depth_ro = 1;
+int r__vk_fsr_version = 3;
+int r__vk_fsr_debug_view = 0;
 
 namespace
 {
@@ -51,6 +54,23 @@ public:
 };
 using CCC_VK_Integer = CCC_VK_Setting<CCC_Integer>;
 using CCC_VK_Float = CCC_VK_Setting<CCC_Float>;
+
+//	Hands the FSR options to the upscaler at once, so the log answers a change made in the menu too. A script can
+//	run a command on the game thread while a frame is recorded; that change waits for the next FSR dispatch.
+template <class Command>
+class CCC_FsrOption : public Command
+{
+public:
+	using Command::Command;
+	virtual void Execute(LPCSTR args)
+	{
+		Command::Execute(args);
+		if (vk_on_engine_thread())
+			r5_upscaler_fsr_options_changed();
+	}
+};
+using CCC_FsrVersion = CCC_FsrOption<CCC_VK_Integer>;
+using CCC_FsrDebugView = CCC_FsrOption<CCC_IntegerNoSave>;
 
 void r5_vk_settings_path(string_path& path)
 {
@@ -166,5 +186,7 @@ void r5_register_console()
 	CMD4(CCC_VK_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536);
 	CMD4(CCC_VK_Integer, "r__vk_spot_atlas_pack", &r__vk_spot_atlas_pack, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 2);
+	CMD4(CCC_FsrVersion, "r__vk_fsr_version", &r__vk_fsr_version, 3, 4);
+	CMD4(CCC_FsrDebugView, "r__vk_fsr_debug_view", &r__vk_fsr_debug_view, 0, 1);
 	r5_load_vk_settings();
 }

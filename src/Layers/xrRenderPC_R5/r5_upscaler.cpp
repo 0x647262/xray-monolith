@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "r5_upscaler.h"
+#include "r5_console.h"
 #include "../xrRender/xrRender_console.h"
 #include "../xrRenderVK/vkSamplerCache.h"
 #include "../xrRenderVK/vkStreamline.h"
@@ -80,6 +81,7 @@ void r5_upscaler_settle_sizes(u32 output_width, u32 output_height)
 	Device.Target_Width = output_width;
 	Device.Target_Height = output_height;
 	Device.Device_CalcUpscaling();
+	r5_upscaler_fsr_options_changed(); //	before the availability check, which picks and logs the FSR version
 
 	if (!r5_upscaler_active())
 		make_render_size_equal_output();
@@ -126,7 +128,9 @@ bool r5_upscaler_dispatch(const VK_UpscaleFrame& frame)
 {
 	switch (ps_ssfx_upscaler)
 	{
-	case Device.Upscalers::FSR: return vk_fsr_dispatch(frame);
+	case Device.Upscalers::FSR:
+		r5_upscaler_fsr_options_changed(); //	the console leaves a change made on another thread to this call
+		return vk_fsr_dispatch(frame);
 	case Device.Upscalers::DLSS: return vk_dlss_dispatch(frame);
 	default: return false;
 	}
@@ -163,6 +167,14 @@ void r5_frame_size_use_output()
 bool r5_upscaler_device_ready()
 {
 	return HWVK.device != VK_NULL_HANDLE;
+}
+
+void r5_upscaler_fsr_options_changed()
+{
+	VK_FsrOptions options;
+	options.version = u32(r__vk_fsr_version);
+	options.debug_view = 0 != r__vk_fsr_debug_view;
+	vk_fsr_set_options(options);
 }
 
 //	ssfx_dlss_preset selects a DLSS model preset. It reaches DLSS through the options.

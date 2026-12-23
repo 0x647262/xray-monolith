@@ -8,37 +8,44 @@
 //	  - The motion vectors are taken before the jitter is added to the vertex position, so they carry no jitter
 //	    and FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION stays off.
 //	  - No exposure, reactive or transparency resource is supplied; the provider's auto exposure is used.
-//	  - No colour-space flag is set at creation or dispatch. R4 (FSR3Wrapper.cpp) creates its context with auto
-//	    exposure only and dispatches with no flags, and R5 hands the provider the same render target in the same
-//	    encoding, so the upscaled image matches R4's in SDR and in HDR10.
+//	  - The scene colour is sRGB encoded, in HDR10 as well: there it is floating point and exceeds 1, and the PQ
+//	    curve is applied after the upscale. Creation and dispatch say so in both cases. FSR 4 darkens the image
+//	    without it; the 3.x providers ignore both flags. The PQ flag would clip everything above 1.
 
 #include "stdafx.h"
 #include "vkUpscaler.h"
+#include "vkDebugGate.h"
 #include "vkLog.h"
 
 #include "api/include/ffx_api.h"
 #include "api/include/vk/ffx_api_vk.h"
 #include "upscalers/include/ffx_upscale.h"
 
+//	Full path of a loaded module, the exe for null. Empty when it cannot be resolved.
 //	Wide characters throughout: an install path with non-ASCII characters has no faithful ANSI form.
-std::wstring vk_exe_directory()
+static std::wstring module_path(HMODULE module)
 {
 	std::wstring path(MAX_PATH, L'\0');
 	for (;;)
 	{
-		const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+		const DWORD n = GetModuleFileNameW(module, path.data(), DWORD(path.size()));
 		if (0 == n)
 			return std::wstring();
 		if (n < path.size())
 		{
 			path.resize(n);
-			break;
+			return path;
 		}
 		//	Truncated: the call fills the buffer and reports its size. Long paths run to 32767 characters.
 		if (path.size() >= 32768)
 			return std::wstring();
 		path.resize(path.size() * 2);
 	}
+}
+
+std::wstring vk_exe_directory()
+{
+	std::wstring path = module_path(nullptr);
 	const size_t slash = path.find_last_of(L"\\/");
 	if (slash == std::wstring::npos)
 		return std::wstring();
@@ -48,16 +55,22 @@ std::wstring vk_exe_directory()
 
 namespace
 {
-//	After this many consecutive failed frames vk_fsr_available() turns false until the context is released
-//	(vk_fsr_release_context for a target rebuild, vk_fsr_release for device teardown).
+//	After this many consecutive failed frames the last one decides: a failed dispatch hands over to kFallbackMajor.
+//	Otherwise, or when that cannot take over, vk_fsr_available() turns false until an option changes or the context
+//	is released (vk_fsr_release_context for a target rebuild, vk_fsr_release for device teardown).
 constexpr int kMaxFailedFrames = 3;
 
-constexpr unsigned kPreferredMajorVersion = 3; //	R4 ships FSR 3
+//	Runs on every device, so it stands in for a version that does not.
+constexpr u32 kFallbackMajor = 3;
+constexpr size_t kNoProvider = size_t(-1);
 
 struct Provider
 {
 	uint64_t id = 0;
 	xr_string name;
+	u32 major = 0;
+	uint32_t version = 0; //	FFX_UPSCALER_MAKE_VERSION order
+	bool from_driver = false; //	comes with the display driver, not with the DLL beside the exe
 };
 
 //	Everything a context is created for. A different key means a different context.
@@ -66,11 +79,12 @@ struct ContextKey
 	VkExtent2D render = {};
 	VkExtent2D output = {};
 	uint64_t provider = 0;
+	bool debug_view = false;
 
 	bool operator==(const ContextKey& o) const
 	{
 		return render.width == o.render.width && render.height == o.render.height && output.width == o.output.width &&
-		    output.height == o.output.height && provider == o.provider;
+		    output.height == o.output.height && provider == o.provider && debug_view == o.debug_view;
 	}
 };
 
@@ -81,16 +95,19 @@ struct FsrState
 	PfnFfxDestroyContext destroy_fn = nullptr;
 	PfnFfxQuery query_fn = nullptr;
 	PfnFfxDispatch dispatch_fn = nullptr;
+	PfnFfxConfigure configure_fn = nullptr; //	optional: only route_messages needs it
 	bool load_attempted = false; //	the library is loaded once until vk_fsr_release()
 	bool unfit_depth_logged = false;
 
 	bool providers_queried = false;
 	xr_vector<Provider> providers;
-	size_t chosen = 0; //	index into providers
+	size_t chosen = kNoProvider; //	index into providers
+	bool fell_back = false; //	the requested version could not be created or run, kFallbackMajor stands in
 
 	ffxContext ctx = nullptr;
 	ContextKey key;
 	bool fresh = false; //	the context has not dispatched yet, so it has no history
+	xr_vector<xr_string> messages; //	what the runtime has reported for this context, see ffx_message
 
 	bool create_failed = false; //	creation failed for failed_key; logged once, not retried
 	ContextKey failed_key;
@@ -103,13 +120,21 @@ struct FsrState
 
 FsrState g;
 
+//	Not part of FsrState: it is the frontend's setting and outlives the library.
+VK_FsrOptions s_options;
+
+//	With the debug check on, the runtime checks its inputs on every dispatch and repeats what it finds. Each text is
+//	logged once per context, and a runtime that varies its texts cannot flood the log or grow the list past the limit.
 void ffx_message(uint32_t type, const wchar_t* message)
 {
-	char text[512];
-	text[0] = 0;
+	constexpr size_t kMaxMessages = 32;
+	char text[512] = {};
 	if (message)
 		WideCharToMultiByte(CP_UTF8, 0, message, -1, text, int(sizeof(text)), nullptr, nullptr);
 	text[sizeof(text) - 1] = 0;
+	if (g.messages.size() >= kMaxMessages || g.messages.end() != std::find(g.messages.begin(), g.messages.end(), text))
+		return;
+	g.messages.push_back(text);
 	RendererLog(ELogCategory::Pipeline, FFX_API_MESSAGE_TYPE_ERROR == type ? ELogSeverity::Error : ELogSeverity::Warning,
 	    ERendererLogVisibility::MainAndDedicated, "FSR: runtime: %s", text);
 }
@@ -128,16 +153,6 @@ const char* return_code_name(ffxReturnCode_t rc)
 	case FFX_API_RETURN_PROVIDER_NO_SUPPORT_NEW_DESCTYPE: return "PROVIDER_NO_SUPPORT_NEW_DESCTYPE";
 	}
 	return "?";
-}
-
-//	One failed frame toward the latch.
-void count_failed_frame()
-{
-	if (++g.failed_frames < kMaxFailedFrames || g.disabled)
-		return;
-	g.disabled = true;
-	RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-	    "FSR: disabled after %d consecutive failed frames", kMaxFailedFrames);
 }
 
 // ---------------------------------------------------------------------------
@@ -172,7 +187,21 @@ bool resolve_entry_points()
 	g.destroy_fn = (PfnFfxDestroyContext)GetProcAddress(g.dll, "ffxDestroyContext");
 	g.query_fn = (PfnFfxQuery)GetProcAddress(g.dll, "ffxQuery");
 	g.dispatch_fn = (PfnFfxDispatch)GetProcAddress(g.dll, "ffxDispatch");
+	g.configure_fn = (PfnFfxConfigure)GetProcAddress(g.dll, "ffxConfigure");
 	return g.create_fn && g.destroy_fn && g.query_fn && g.dispatch_fn;
+}
+
+//	Names the library that answered the load, which need not be the file asked for: OptiScaler hooks the load and
+//	serves FSR itself, while the version query still reaches the real loader. Its ini beside the exe is the only
+//	other trace it leaves here.
+void log_loaded_library()
+{
+	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+	    "FSR: loader '%s'", utf8_of(module_path(g.dll)).c_str());
+	const std::wstring ini = vk_exe_directory() + L"OptiScaler.ini";
+	if (INVALID_FILE_ATTRIBUTES != GetFileAttributesW(ini.c_str()))
+		RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+		    "FSR: OptiScaler.ini is beside the exe, so OptiScaler may replace the upscaler named in this log");
 }
 
 //	Attempted once. The library is loaded with its own directory first in the search order, so the loader finds
@@ -210,6 +239,7 @@ bool load_library()
 		g.dll = nullptr;
 		return false;
 	}
+	log_loaded_library();
 	return true;
 }
 
@@ -224,6 +254,21 @@ VkDeviceContext device_context()
 	dc.vkPhysicalDevice = HWVK.physical_device;
 	dc.vkDeviceProcAddr = vkGetDeviceProcAddr;
 	return dc;
+}
+
+//	The name is a version, "4.1.2", which AMD's manual also shows behind a prefix, "FSR 4.1.2 *". The star marks a
+//	provider of the display driver.
+Provider describe_provider(uint64_t id, const char* name)
+{
+	Provider p;
+	p.id = id;
+	p.name = name;
+	unsigned part[3] = {0, 0, 0};
+	(void)sscanf(name + strcspn(name, "0123456789"), "%u.%u.%u", &part[0], &part[1], &part[2]);
+	p.major = part[0];
+	p.version = FFX_UPSCALER_MAKE_VERSION(part[0], part[1], part[2]);
+	p.from_driver = nullptr != strchr(name, '*');
+	return p;
 }
 
 //	The loader lists only the FSR 3.1 analytic provider when the query carries no device, so the real device
@@ -258,50 +303,75 @@ bool query_providers(xr_vector<Provider>& out)
 		return false;
 	}
 	for (uint64_t i = 0; i < count && i < ids.size(); ++i)
-	{
-		Provider p;
-		p.id = ids[size_t(i)];
-		p.name = names[size_t(i)] ? names[size_t(i)] : "?";
-		out.push_back(p);
-	}
+		out.push_back(describe_provider(ids[size_t(i)], names[size_t(i)] ? names[size_t(i)] : "?"));
 	return !out.empty();
 }
 
-//	The newest provider whose version string starts with the preferred major version, else the first one the
-//	loader lists (its own default).
-size_t choose_provider(const xr_vector<Provider>& providers)
+//	The newest provider of the DLL beside the exe with this major version, 0 for any. The driver's own are left
+//	out: a log that names a version then always means the same code.
+size_t newest_shipped(u32 major)
 {
-	size_t best = 0;
-	uint32_t best_version = 0;
-	bool found = false;
-	for (size_t i = 0; i < providers.size(); ++i)
+	size_t best = kNoProvider;
+	for (size_t i = 0; i < g.providers.size(); ++i)
 	{
-		unsigned part[3] = {0, 0, 0};
-		(void)sscanf(providers[i].name.c_str(), "%u.%u.%u", &part[0], &part[1], &part[2]);
-		if (kPreferredMajorVersion != part[0])
+		const Provider& p = g.providers[i];
+		if (p.from_driver || (0 != major && major != p.major))
 			continue;
-		const uint32_t version = FFX_UPSCALER_MAKE_VERSION(part[0], part[1], part[2]);
-		if (!found || version > best_version)
-		{
+		if (kNoProvider == best || p.version > g.providers[best].version)
 			best = i;
-			best_version = version;
-			found = true;
-		}
 	}
 	return best;
 }
 
-//	Queries the providers once per library load. False when the device offers none.
+//	Chooses the provider for the requested version and logs the choice with everything the device offers.
+void select_provider()
+{
+	g.chosen = g.fell_back ? kNoProvider : newest_shipped(s_options.version);
+	const bool as_requested = kNoProvider != g.chosen;
+	if (!as_requested)
+		g.chosen = newest_shipped(kFallbackMajor);
+	if (kNoProvider == g.chosen)
+		g.chosen = newest_shipped(0);
+
+	xr_string offered;
+	for (const Provider& p : g.providers)
+	{
+		if (!offered.empty())
+			offered += ", ";
+		offered += p.name;
+	}
+	const char* reason = "";
+	if (!as_requested)
+		reason = g.fell_back ? " (the requested version failed)" : " (the requested version is not offered)";
+	RendererLog(ELogCategory::Device, as_requested ? ELogSeverity::Info : ELogSeverity::Warning,
+	    ERendererLogVisibility::MainAndDedicated, "FSR: version %u requested, device offers %s, using %s%s",
+	    s_options.version, offered.c_str(), kNoProvider == g.chosen ? "none" : g.providers[g.chosen].name.c_str(), reason);
+}
+
+//	Queries the providers once per library load. False when none can be used.
 bool providers_ready()
 {
-	if (g.providers_queried)
-		return !g.providers.empty();
-	if (VK_NULL_HANDLE == HWVK.device || VK_NULL_HANDLE == HWVK.physical_device)
-		return false;
-	g.providers_queried = true;
-	if (query_providers(g.providers))
-		g.chosen = choose_provider(g.providers);
-	return !g.providers.empty();
+	if (!g.providers_queried)
+	{
+		if (VK_NULL_HANDLE == HWVK.device || VK_NULL_HANDLE == HWVK.physical_device)
+			return false;
+		g.providers_queried = true;
+		if (query_providers(g.providers))
+			select_provider();
+	}
+	return kNoProvider != g.chosen;
+}
+
+//	Clears what failed frames latched, so the next dispatch tries the requested version again.
+void clear_failures()
+{
+	g.create_failed = false;
+	g.failed_key = ContextKey();
+	g.failed_frames = 0;
+	g.disabled = false;
+	g.bad_input_logged = false;
+	g.bad_depth_logged = false;
+	g.fell_back = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,8 +412,9 @@ ffxReturnCode_t create_with_backend(ffxCreateContextDescUpscale& cd, const VkDev
 	return g.create_fn(out, &cd.header, nullptr);
 }
 
-//	The FSR 3.1.4 Vulkan provider predates VkDeviceContext and the version descriptor: it recognises only the
-//	deprecated backend descriptor, which carries the same three handles.
+//	For an older FidelityFX DLL put beside the exe: the FSR 3.1.4 Vulkan provider predates VkDeviceContext and the
+//	version descriptor and recognises only this deprecated backend descriptor, which carries the same three
+//	handles. Every provider of the DLL this renderer ships with refuses it.
 ffxReturnCode_t create_with_deprecated_backend(ffxCreateContextDescUpscale& cd, const VkDeviceContext& dc,
     uint64_t provider, ffxContext* out)
 {
@@ -365,16 +436,40 @@ ffxCreateContextDescUpscale describe_context(const ContextKey& key)
 {
 	ffxCreateContextDescUpscale cd{};
 	cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-	//	Auto exposure only, as R4 creates its context (see the header comment for the colour flags).
-	cd.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+	//	See the header comment for the colour flag.
+	cd.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+	if (key.debug_view)
+		cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION;
+	if (RenderDebug::Enabled())
+		cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING; //	the provider reports odd inputs through ffx_message
 	cd.maxRenderSize = {key.render.width, key.render.height};
 	cd.maxUpscaleSize = {key.output.width, key.output.height};
 	cd.fpMessage = ffx_message;
 	return cd;
 }
 
+//	The FSR 4 provider ignores fpMessage in the creation description. It reports through a pointer the whole library
+//	shares, which a context of an older version sets as it is created, so without this call an FSR 4 context that
+//	comes first sends nothing to this log.
+void route_messages()
+{
+	ffxConfigureDescGlobalDebug debug{};
+	debug.header.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG;
+	debug.effectId = FFX_API_EFFECT_ID_UPSCALE;
+	debug.fpMessage = ffx_message;
+	debug.debugLevel = FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_WARNINGS;
+	const ffxReturnCode_t rc = g.configure_fn ? g.configure_fn(nullptr, &debug.header) : FFX_API_RETURN_NO_PROVIDER;
+	if (FFX_API_RETURN_OK != rc)
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "FSR: the runtime's input checks may not reach this log (%s)",
+		    g.configure_fn ? return_code_name(rc) : "the library has no ffxConfigure");
+}
+
 bool create_context(const ContextKey& key)
 {
+	g.messages.clear();
+	if (RenderDebug::Enabled())
+		route_messages();
 	const VkDeviceContext dc = device_context();
 	ffxCreateContextDescUpscale cd = describe_context(key);
 	ffxContext ctx = nullptr;
@@ -388,9 +483,9 @@ bool create_context(const ContextKey& key)
 	if (FFX_API_RETURN_OK != legacy || !ctx)
 	{
 		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-		    "FSR: context creation failed for render %ux%u output %ux%u (backend %s, deprecated backend %s)",
-		    key.render.width, key.render.height, key.output.width, key.output.height, return_code_name(modern),
-		    return_code_name(legacy));
+		    "FSR: context creation failed for '%s', render %ux%u output %ux%u (backend %s, deprecated backend %s)",
+		    g.providers[g.chosen].name.c_str(), key.render.width, key.render.height, key.output.width,
+		    key.output.height, return_code_name(modern), return_code_name(legacy));
 		return false;
 	}
 
@@ -404,19 +499,64 @@ bool create_context(const ContextKey& key)
 	return true;
 }
 
-//	True when a context for exactly this key exists afterwards. A key change destroys the old context first,
-//	and a key whose creation failed is not retried.
-bool ensure_context(const ContextKey& key)
+ContextKey key_for(const VK_UpscaleFrame& f)
 {
+	ContextKey key;
+	key.render = f.render_size;
+	key.output = f.output.extent;
+	key.provider = g.providers[g.chosen].id;
+	key.debug_view = s_options.debug_view;
+	return key;
+}
+
+//	Puts kFallbackMajor in place of a version that could not be created or run. False when it is what failed, or is
+//	not offered.
+bool fall_back()
+{
+	const size_t fallback = newest_shipped(kFallbackMajor);
+	if (g.fell_back || kNoProvider == fallback || fallback == g.chosen)
+		return false;
+	g.fell_back = true;
+	select_provider();
+	return true;
+}
+
+//	One failed frame toward the limit. `ran` says a context refused the dispatch, which another version may not.
+void count_failed_frame(bool ran)
+{
+	if (++g.failed_frames < kMaxFailedFrames)
+		return;
+	if (ran && fall_back())
+	{
+		g.failed_frames = 0;
+		return;
+	}
+	g.disabled = true;
+	RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+	    "FSR: disabled after %d consecutive failed frames; vid_restart or another r__vk_fsr_version tries again",
+	    kMaxFailedFrames);
+}
+
+//	True when a context for this frame exists afterwards. A key change destroys the old context first, and a key
+//	whose creation failed is not retried.
+bool ensure_context(const VK_UpscaleFrame& f)
+{
+	ContextKey key = key_for(f);
 	if (g.ctx && g.key == key)
 		return true;
 	if (g.create_failed && g.failed_key == key)
 		return false;
 	destroy_context();
-	g.create_failed = !create_context(key);
-	if (g.create_failed)
+	bool created = create_context(key);
+	if (!created && fall_back())
+	{
+		key = key_for(f);
+		created = create_context(key);
+	}
+	g.create_failed = !created;
+	if (!created)
 		g.failed_key = key;
-	return !g.create_failed;
+	return created;
 }
 
 // ---------------------------------------------------------------------------
@@ -537,17 +677,10 @@ ffxDispatchDescUpscale describe_dispatch(const VK_UpscaleFrame& f)
 	d.cameraFar = f.far_z;
 	d.cameraFovAngleVertical = f.fov_y;
 	d.viewSpaceToMetersFactor = 1.f; //	X-Ray world units are metres
-	d.flags = 0; //	R4 sets no dispatch flags
+	d.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB; //	see the header comment
+	if (g.key.debug_view)
+		d.flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
 	return d;
-}
-
-ContextKey key_for(const VK_UpscaleFrame& f)
-{
-	ContextKey key;
-	key.render = f.render_size;
-	key.output = f.output.extent;
-	key.provider = g.providers[g.chosen].id;
-	return key;
 }
 
 bool record_dispatch(const VK_UpscaleFrame& f)
@@ -589,13 +722,29 @@ bool vk_fsr_dispatch(const VK_UpscaleFrame& f)
 {
 	if (!vk_fsr_available())
 		return false;
-	if (!accept_frame(f) || !ensure_context(key_for(f)) || !record_dispatch(f))
+	const bool ready = accept_frame(f) && ensure_context(f);
+	if (!ready || !record_dispatch(f))
 	{
-		count_failed_frame();
+		count_failed_frame(ready);
 		return false;
 	}
 	g.failed_frames = 0;
 	return true;
+}
+
+//	A change is a retry, like a target rebuild: what failed may have failed because of the old options. The next
+//	dispatch rebuilds the context if the provider or the view changed, and otherwise retries with the one it has, or
+//	creates one if there is none.
+void vk_fsr_set_options(const VK_FsrOptions& options)
+{
+	const bool new_version = options.version != s_options.version;
+	if (!new_version && options.debug_view == s_options.debug_view)
+		return;
+	const bool reselect = new_version || g.fell_back;
+	s_options = options;
+	clear_failures();
+	if (reselect && !g.providers.empty())
+		select_provider();
 }
 
 //	The library, its entry points and the provider list belong to the loaded library and the device, so they
@@ -603,12 +752,10 @@ bool vk_fsr_dispatch(const VK_UpscaleFrame& f)
 void vk_fsr_release_context()
 {
 	destroy_context();
-	g.create_failed = false;
-	g.failed_key = ContextKey();
-	g.failed_frames = 0;
-	g.disabled = false;
-	g.bad_input_logged = false;
-	g.bad_depth_logged = false;
+	const bool fell_back = g.fell_back;
+	clear_failures();
+	if (fell_back)
+		select_provider();
 }
 
 void vk_fsr_release()

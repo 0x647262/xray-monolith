@@ -45,11 +45,23 @@ struct VK_UpscaleFrame
 //	FidelityFX Super Resolution, loaded at run time from amd_fidelityfx_loader_vk.dll beside the exe.
 //	Render thread only.
 
+struct VK_FsrOptions
+{
+	u32 version = 3; //	major version, 3 or 4
+	bool debug_view = false; //	draws the provider's motion vectors and history weight over the output
+};
+
+//	Takes effect at the next dispatch, without new render targets. Version 3 stands in when the device does not
+//	offer the requested one, cannot create it or keeps failing to run it; the log names what runs. Any change also
+//	retries after a failure. Cheap when nothing changed. Needs neither device nor library.
+void vk_fsr_set_options(const VK_FsrOptions& options);
+
 //	Loads the library on first call. False when it is missing or offers no upscaler for this device.
 bool vk_fsr_available();
 
-//	Records the upscale into f.cmd, creating or resizing the context first when the sizes or colour
-//	encoding changed. False means f.output holds nothing usable and the caller must fill it.
+//	Records the upscale into f.cmd, first creating a context if there is none or the sizes, the debug view or the
+//	version in use changed. A failed creation is not retried for the same ones. Destroying an old context waits for
+//	the GPU. Once per frame. False means f.output holds nothing usable and the caller must fill it.
 //	The command buffer's compute pipeline and descriptor bindings are not restored.
 bool vk_fsr_dispatch(const VK_UpscaleFrame& f);
 

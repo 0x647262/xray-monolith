@@ -25,3 +25,8 @@ extern int r__vk_spot_atlas_pack;
 //	0 and 1 at the same spot, then run 2 with -vkdebug and 1 with -vkvalidate; the log lines to look for
 //	start with "VK depth_ro:" (VK_RenderScope::LogDepthRoWrite, UpgradeDepthToWrite, NoteDepthRoCensus).
 extern int r__vk_depth_ro;
+//	Major version of the FSR upscaler, 3 (default) or 4. Applies at the next upscaled frame, no restart. FSR 4
+//	needs an AMD card that runs it; 3 stands in elsewhere, and the log line "FSR: version ..." says which is used.
+extern int r__vk_fsr_version;
+//	1 draws FSR's own motion vectors and history weight over the upscaled image. Not saved.
+extern int r__vk_fsr_debug_view;
