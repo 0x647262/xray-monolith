@@ -283,7 +283,6 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 	m_zb = VK_NULL_HANDLE;
 	m_zb_read = FALSE;
 	m_zb_audit_read = FALSE;
-	m_zb_asked_read = FALSE;
 	//	No pass samples the frame target.
 	memset(m_bound, 0, sizeof(m_bound));
 	m_depth_format = VK_FORMAT_UNDEFINED;
@@ -380,7 +379,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		//	left armed it would wipe the NEXT, unrelated open - drop it.
 		(void)FrameLoopVK.TakeDiscardNextOpen();
 		m_zb_audit_read = audit_read;
-		m_zb_asked_read = VK_DepthUse::Read == zb_use;
 		return;
 	}
 	m_layers = use_layers;
@@ -430,7 +428,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	m_zb = zb;
 	m_zb_read = zb && info[4].depth_read;
 	m_zb_audit_read = audit_read;
-	m_zb_asked_read = VK_DepthUse::Read == zb_use;
 	for (u32 i = 0; i < VK_RenderTargets::k_scope_slots; ++i)
 		m_bound[i] = info[i].image;
 	m_audit_counted = FALSE;
@@ -663,8 +660,6 @@ BOOL VK_RenderScope::UpgradeDepthToWrite(VkCommandBuffer cmd, LPCSTR shader)
 	m_reopen_name = PassName();
 	m_reopening = TRUE;
 	Set(cmd, rt, m_zb, m_extent.width, m_extent.height, m_layers, VK_DepthUse::Write);
-	//	The pass still asked to read depth: its later draws sample it as they do with r__vk_depth_ro 0.
-	m_zb_asked_read = TRUE;
 	m_reopening = FALSE;
 	m_reopen_name = nullptr;
 	m_pass_name = pass_name;

@@ -66,6 +66,7 @@ public:
 private:
 	ID3DRenderTargetView* m_rt[4];
 	ID3DDepthStencilView* m_zb;
+	bool m_zb_read; // bound for depth tests only (CBackend::set_ZB_Read)
 	Irect m_scissor;
 	CBackend::ViewportOverride m_viewport_override;
 	LPCSTR m_who_restore;

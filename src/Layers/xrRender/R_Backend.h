@@ -452,8 +452,11 @@ public:
 
 	//	set_ZB binds depth for writing. This binds it for depth tests only: the scope may keep the target in a
 	//	read-only depth layout (VK_RenderScope::Set, vkDepthLayoutPlan.h), and a draw that writes depth there
-	//	reopens it writable. Every set_ZB resets the flag, so a restore through set_ZB is always the writable bind.
+	//	reopens it writable. Every set_ZB resets the flag, so a restore that must
+	//	not reopen the scope picks the setter by get_ZB_Read(); one through set_ZB costs a reopen, and a later
+	//	draw that samples the bound depth then reads zero.
 	IC void set_ZB_Read(ID3DDepthStencilView* ZB);
+	bool get_ZB_Read() const { return m_zb_read; }
 #endif
 
 	IC void set_RT(ID3DRenderTargetView* RT, u32 ID = 0);

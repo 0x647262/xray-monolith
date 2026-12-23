@@ -35,14 +35,15 @@ public:
 	BOOL DepthReadOnly() const { return m_open && m_zb_read; }
 
 	// TRUE when the open scope has `image` bound as a target: D3D11 unbinds a view of a bound target, so a draw
-	// sampling it reads zero. Depth opened for reading stays sampleable, also when r__vk_depth_ro leaves it in
-	// the writable layout. Asked for every image binding of every draw.
+	// sampling it reads zero. Bound depth is sampleable only while the scope really binds it read-only, whatever the
+	// pass asked for: after UpgradeDepthToWrite, or with r__vk_depth_ro off, it is a writable attachment and a
+	// descriptor would name the wrong layout. Asked for every image binding of every draw.
 	BOOL BlocksSampling(VkImage image) const
 	{
 		if (!m_open || VK_NULL_HANDLE == image)
 			return FALSE;
 		return image == m_bound[0] || image == m_bound[1] || image == m_bound[2] || image == m_bound[3] ||
-		       (image == m_bound[4] && !m_zb_asked_read);
+		       (image == m_bound[4] && !m_zb_read);
 	}
 
 	// TRUE while a draw's depth write needs handling: the open scope is read-only, or (audit mode) it
@@ -304,10 +305,8 @@ private:
 	BOOL m_zb_read = FALSE;
 	BOOL m_zb_audit_read = FALSE;
 	int m_ro_mode = 0;
-	//	The open scope's attachment images (slot 4 the depth one) and whether the latest Set asked for the depth
-	//	to be read, whatever that resolved to. See BlocksSampling.
+	//	The open scope's attachment images (slot 4 the depth one). See BlocksSampling.
 	VkImage m_bound[VK_RenderTargets::k_scope_slots] = {};
-	BOOL m_zb_asked_read = FALSE;
 	//	The view UpgradeDepthToWrite denied read-only depth, and the frame it holds for.
 	VkImageView m_ro_denied_view = VK_NULL_HANDLE;
 	u32 m_ro_denied_frame = 0;

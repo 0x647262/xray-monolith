@@ -39,6 +39,7 @@ R5StagedTargets::R5StagedTargets(LPCSTR who_clear, LPCSTR who_restore)
 	for (u32 i = 0; i < 4; ++i)
 		m_rt[i] = RCache.get_RT(i);
 	m_zb = RCache.get_ZB();
+	m_zb_read = RCache.get_ZB_Read();
 	m_staged = m_zb != nullptr;
 	for (u32 i = 0; i < 4; ++i)
 		m_staged = m_staged || m_rt[i] != nullptr;
@@ -50,7 +51,10 @@ R5StagedTargets::~R5StagedTargets()
 {
 	for (u32 i = 0; i < 4; ++i)
 		RCache.set_RT(m_rt[i], i);
-	RCache.set_ZB(m_zb);
+	if (m_zb_read)
+		RCache.set_ZB_Read(m_zb);
+	else
+		RCache.set_ZB(m_zb);
 	if (m_touched)
 	{
 		if (m_staged || FrameLoopVK.FrameOpenPending())
