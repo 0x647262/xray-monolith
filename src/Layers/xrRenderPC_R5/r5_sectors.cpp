@@ -758,12 +758,12 @@ void CRender::detectSectorsFrustum(CSector_R5* sector, const CFrustum& frustum, 
 //
 //	is_sector_visible is `sector == i_start` or a non-empty entry in this frame's
 //	traverse-reached frustum map. The map half is the shape m_camera_sector_frustums'
-//	consumers use (r5_scene.cpp's static/dynamic/particle admission). The `i_start` half
+//	consumers use (r5_scene_static.cpp's and r5_scene_dynamic.cpp's admission). The `i_start` half
 //	needs no branch: TraverseSectors pushes the seed sector's own frustum into out_frustums
 //	unconditionally on first entry, so pLastSector satisfies the membership test.
 //
 //	R4's `m_sectors` is the light's own detectSectors_sphere/frustum result;
-//	CLight_R5::m_light_sectors (r5.h) is its port, refreshed here through detectSectorsBox
+//	CLight_R5::m_light_sectors (r5_light.h) is its port, refreshed here through detectSectorsBox
 //	(POINT)/detectSectorsFrustum (SPOT).
 //
 //	Deliberate R5 divergence: R4 rejects whenever get_sectors() cannot resolve the light's
@@ -813,7 +813,7 @@ bool CRender::light_visible_from_sectors(CLight_R5* L)
 			return true;
 		}
 
-				//	Same-shaped file-local collector as StaticSectorCollector (r5_scene.cpp's
+				//	Same-shaped file-local collector as StaticSectorCollector (r5_scene_static.cpp's
 				//	render_scene_static): detectSectorsBox/Frustum take a SectorVisitor (fastdelegate),
 				//	which cannot bind a capturing lambda.
 		struct LightSectorCollector

@@ -20,7 +20,7 @@
 // postprocess shader is resolved on first use because the constant-setup list is registered
 // after Target->Create().
 //
-// Frame use, from the CRender overrides (r5_scene.cpp):
+// Frame use, from the CRender overrides (r5_scene_dynamic.cpp):
 //   BeginUI3DIconAtlas  -> r5_ui3d_atlas_begin   (decide; queue starts to fill)
 //   EndUI3DIconAtlas    -> r5_ui3d_atlas_bind, draw the queue, r5_ui3d_atlas_finish
 // bind() re-targets the draw at the private pair (and swaps in an atlas-aspect icon projection);

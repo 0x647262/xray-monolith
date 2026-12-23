@@ -17,7 +17,6 @@
 #include "r5_rt_ops.h"
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkBarrier.h"
 #include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK
 #include "../xrRenderVK/vkReadback.h"
 #include "../xrRenderVK/vkRenderTarget.h"     // RenderTargetsVK, RenderScopeVK
@@ -259,16 +258,7 @@ void copy_backbuffer(ShaderBus::lane* l, VkImage image)
 		return;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	vk_barrier::Record(cmd, vk_barrier::FrameColorToCopySrc(image));
-
-	VkBufferImageCopy region{};
-	region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-	region.imageOffset = {s32(left), s32(top), 0};
-	region.imageExtent = {w, h, 1};
-	vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot->host.buffer, 1, &region);
-
-	vk_barrier::Record(cmd, vk_barrier::FrameColorFromCopySrc(image));
-
+	slot->host.CopyFrameColor(cmd, image, left, top, w, h);
 	slot->host.HostBarrier(cmd);
 	sent(*slot, r);
 }

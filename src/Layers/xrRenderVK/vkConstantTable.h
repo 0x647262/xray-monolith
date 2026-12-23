@@ -318,8 +318,7 @@ private:
         //	Both take stageFlag's resolved ordinal: Parse refuses a destination that names no stage before either runs.
     static void ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
         R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
-        //	FALSE refuses the whole module: an unformatted storage image the device cannot access, or a resource array
-        //	that does not fit its slots. See the definition.
+        //	FALSE refuses the whole module. The definition states when.
     static BOOL ParseResources(SpvReflectShaderModule& module,
         R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
     static void ParseInputs(SpvReflectShaderModule& module, VK_StageReflection& stage);

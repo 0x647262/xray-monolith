@@ -61,8 +61,9 @@ inline VkBufferMemoryBarrier2 WholeBuffer(VkBuffer buffer, VkPipelineStageFlags2
 }
 
 // The frame's colour image (the acquired swapchain image, or the offscreen target of a suppressed frame)
-// rests in this state while a frame records: VK_FrameLoop::BeginFrame moves the swapchain image there, the
-// target registry does the same for the offscreen one, and EndFrame moves the swapchain image on to present.
+// is in this state while a frame records: VK_FrameLoop::BeginFrame moves the swapchain image there and EndFrame
+// moves it on to present. The offscreen one stays in the layout its last use left (this one after a frame,
+// SHADER_READ_ONLY once sampled), and the target registry moves it here when the frame's first scope opens on it.
 // A transfer that reads it moves it out and back, with no rendering scope open.
 constexpr VkImageLayout k_frame_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 constexpr VkPipelineStageFlags2 k_frame_color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;

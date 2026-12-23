@@ -578,7 +578,7 @@ BOOL VK_HW::LargestDeviceLocalHeapBudget(u64& out_budget, u64& out_usage, u64* o
 	// Driver paging is not observable: with VK_EXT_pageable_device_local_memory the
 	// driver may back a device-local allocation with non-local storage under pressure,
 	// and heapUsage need not reflect it. R5's own demotion to host memory
-	// (vkResidency.cpp) is a separate, explicit mechanism.
+	// (vkResidencyAuto.cpp) is a separate, explicit mechanism.
 	if (out_internal_slack)
 	{
 		const u64 blocks = budgets[heap].statistics.blockBytes;
@@ -631,7 +631,7 @@ BOOL VK_HW::DeviceLocalStreamingBudget(u64& out_target, u64& out_usage,
 	if (out_physical_target)
 		*out_physical_target = physical_target;
 
-	//	Reserve: the same terms vkResidency.cpp's raw-headroom signal carves out of the
+	//	Reserve: the same terms vkResidencyAuto.cpp's raw-headroom signal carves out of the
 	//	driver's live budget, computed once so the target below and every caller read
 	//	identical numbers (terms: see VK_StreamingReserve in vkHW.h). The stats and staging
 	//	counters are guarded, so this is safe from a loader thread (HeapPressureSkip) and
@@ -796,7 +796,7 @@ u32 VK_HW::HeapPressureSkip()
 	//	texture to the 1x1 stand-in: emergency-OOM protection, not streaming policy.
 	//	Feeding the lower PHYSICAL TARGET here would make the textures that load LAST
 	//	permanently blurrier (load order deciding quality); the target belongs to the
-	//	residency controller (vkResidency.cpp), which can move a texture both ways later.
+	//	residency controller (vkResidencyAuto.cpp), which can move a texture both ways later.
 	//
 	//	The band must NOT be a fixed percentage of the raw budget: the controller parks
 	//	raw usage at (raw_budget - reserve) / raw_budget, a high but normal fraction, so
@@ -809,8 +809,8 @@ u32 VK_HW::HeapPressureSkip()
 	//	something eating the swapchain/safety margin, i.e. approaching allocation failure,
 	//	and the bands measure how much of that margin is gone. Render-target bytes are not
 	//	part of the margin (already inside `usage`/raw_free) and staging growth is host
-	//	memory. raw_free is used rather than vkResidency's raw_headroom because that one
-	//	is floored at zero and cannot express depth past the target.
+	//	memory. raw_free is used rather than the controller's raw_headroom_bytes because that
+	//	one is floored at zero and cannot express depth past the target.
 	const u64 raw_free = (raw_budget > usage) ? (raw_budget - usage) : 0;
 	const u64 reserve_total = reserve.total_bytes;
 	const u64 consumed = (reserve_total > raw_free) ? (reserve_total - raw_free) : 0;
@@ -877,11 +877,11 @@ u32 VK_HW::HeapPressureSkip()
 				//	nothing more is emitted). It names which of {raw, ceiling, target} bounds
 				//	current behaviour; see DeviceLocalStreamingBudget/HeapPressureSkip in vkHW.h
 				//	(the skip gates on the raw budget; target is a soft policy signal for
-				//	vkResidency.cpp only).
+				//	vkResidencyAuto.cpp only).
 		const s64 target_headroom_bytes = s64(target) - s64(usage);
 		const s32 target_headroom_mb = s32(target_headroom_bytes / (1ll << 20));
 		const s32 target_over_mb = (target_headroom_mb < 0) ? -target_headroom_mb : 0;
-				//	Reserve-adjusted, matching vkResidency.cpp's AutoPressureSnapshot::
+				//	Reserve-adjusted, matching vkResidencyAuto.cpp's AutoPressureSnapshot::
 				//	raw_headroom_bytes (same inputs, same floor at zero) so the two lanes never
 				//	report different "raw headroom" numbers. Zero means consumed_percent hit
 				//	100%: the swapchain/safety margin itself is being spent.

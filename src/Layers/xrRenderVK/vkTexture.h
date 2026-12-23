@@ -146,7 +146,7 @@ public:
 
 	// Header-only peek: the original top-level mip count a DDS blob declares, before any
 	// texture_lod/vk_residency skip. Content-sniffed PNG payloads report their R4/D3DX one level; DDS
-	// reuses the DDS_HEADER layout CreateFromDDS parses (vkTexture.cpp), never a second parser. 0 on a
+	// reuses the DDS_HEADER layout CreateFromDDS parses (vkTextureDDS.cpp), never a second parser. 0 on a
 	// blob too short or not a supported payload, as CreateFromDDS's validity check. Used by the residency
 	// controller (vkResidency.cpp) to compute skipped mips without re-deriving file layout rules.
 	//
@@ -246,13 +246,13 @@ public:
 	// provenance claim.
 	ESourceProvenance SourceProvenance(VkImage image);
 
-	// Residency controller support (vkResidency.cpp): the authoritative current byte size of one resident
+	// Residency controller support (vkResidencyAuto.cpp): the authoritative current byte size of one resident
 	// image, by the same per-mip formula Stats() sums. Not CTexture::flags.MemoryUsage, whose 27-bit
 	// bitfield truncates any image at or above 128 MiB (the masking Load() applies, vkSH_Texture.cpp).
 	// 0 if `image` is unknown or already retired.
 	u64 ImageBytes(VkImage image);
 
-	// Residency scan support (r5_vk_residency_auto_scan, vkResidency.cpp): the per-image registry
+	// Residency scan support (r5_vk_residency_auto_scan, vkResidencyAuto.cpp): the per-image registry
 	// metadata one scan tick reads for a whole batch, copied out in one m_guard acquisition
 	// (SnapshotForScan) instead of one lock per texture and query. Plain data: nothing in it pins the
 	// image, so it is a point-in-time copy like a single-call lookup; the caller keys it by `image` and

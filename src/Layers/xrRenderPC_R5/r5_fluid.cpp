@@ -35,7 +35,7 @@
 
 #include "stdafx.h"
 #include "r5.h" // RImplementation (detectSector/translateSector, o.volumetricfog), RenderDebug::Enabled()
-#include "r5_fluid.h"
+#include "r5_fluid_internal.h"
 #include "r5_rendertarget.h" // CRenderTarget (rt_Position) - r5_fluid_draw below
 #include "r5_engine_interface.h" // r5_build_shader_defines - r5_fluid_draw's corpus compile helper
 #include "r5_corpus_shader.h" // r5_attach_standard_binders - fluid's own merged-table binder attach
@@ -46,10 +46,7 @@
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkRenderTarget.h" // RenderScopeVK - the RT-clear calls below
 #include "../xrRenderVK/vkConstantTable.h"
-#include "r5_create_shader.h" // r5_release_placed_vs (after vkHW.h: the traits header uses HWVK)
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRender/tss_def.h"
-#include "../xrRender/SH_Atomic.h" // SVS - the box/quad/edge vertex shaders
 #include "../../xrEngine/environment.h" // CEnvDescriptor - CalculateLighting's hemi/ambient read
 
 #include "../../xrCore/xr_ini.h"
@@ -338,32 +335,11 @@ VkShaderModule r5_fluid_corpus_compile(LPCSTR name, LPCSTR ext, LPCSTR target, u
 
 namespace
 {
-	// The sim's fixed grid resolution, mirroring R5_FLUID_DIM in r5_fluid_sim.cpp. Every axis is 70, so
-	// dx103DFluidRenderer::Initialize's non-uniform grid-offset scale (gridDim/maxDim per axis) collapses to
-	// 1 on every axis (see grid_matrix in fluid_prepare_render_config).
-	const float R5_FLUID_RENDER_DIM = 70.f;
-
 	// ---------------------------------------------------------------------
 	// Vertex shaders: four families, each shared across every technique that names the same corpus .vs
-	// (fluid_raycast_quad.vs alone backs five of the eight passes below). SVS objects need placement-new
-	// into static storage (g_comp_vs in r5_rendertarget.cpp is the precedent; r5_fullscreen_vs explains
-	// why: idempotent, callable from whichever pass initialises first).
+	// (fluid_raycast_quad.vs alone backs five of the eight passes below).
 	// ---------------------------------------------------------------------
-	alignas(SVS) char s_vs_raydata_back_storage[sizeof(SVS)];
-	SVS* s_vs_raydata_back = nullptr;
-	R_constant_table s_vs_raydata_back_table;
-
-	alignas(SVS) char s_vs_raydata_front_storage[sizeof(SVS)];
-	SVS* s_vs_raydata_front = nullptr;
-	R_constant_table s_vs_raydata_front_table;
-
-	alignas(SVS) char s_vs_raycast_quad_storage[sizeof(SVS)];
-	SVS* s_vs_raycast_quad = nullptr;
-	R_constant_table s_vs_raycast_quad_table;
-
-	alignas(SVS) char s_vs_edge_detect_storage[sizeof(SVS)];
-	SVS* s_vs_edge_detect = nullptr;
-	R_constant_table s_vs_edge_detect_table;
+	R5FluidVS s_vs_raydata_back, s_vs_raydata_front, s_vs_raycast_quad, s_vs_edge_detect;
 
 	bool s_vs_tried = false;
 
@@ -375,22 +351,10 @@ namespace
 		if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
 			return;
 
-		auto compile_one = [](LPCSTR name, char* storage, SVS*& out, R_constant_table& table)
-		{
-			VK_StageReflection stage;
-			VkShaderModule m = r5_fluid_corpus_compile(name, ".vs", "vs_5_0", RC_dest_vertex, stage, table, name);
-			if (VK_NULL_HANDLE == m)
-				return;
-			out = new(storage) SVS();
-			out->unmanaged = true;
-			out->vs = (ID3DVertexShader*)m;
-			out->signature = std::move(stage.inputs);
-			out->set_name(name);
-		};
-		compile_one("fluid_raydata_back", s_vs_raydata_back_storage, s_vs_raydata_back, s_vs_raydata_back_table);
-		compile_one("fluid_raydata_front", s_vs_raydata_front_storage, s_vs_raydata_front, s_vs_raydata_front_table);
-		compile_one("fluid_raycast_quad", s_vs_raycast_quad_storage, s_vs_raycast_quad, s_vs_raycast_quad_table);
-		compile_one("fluid_edge_detect", s_vs_edge_detect_storage, s_vs_edge_detect, s_vs_edge_detect_table);
+		s_vs_raydata_back.load("fluid_raydata_back");
+		s_vs_raydata_front.load("fluid_raydata_front");
+		s_vs_raycast_quad.load("fluid_raycast_quad");
+		s_vs_edge_detect.load("fluid_edge_detect");
 	}
 
 	// ---------------------------------------------------------------------
@@ -480,7 +444,7 @@ namespace
 		s_rt_w = w;
 		s_rt_h = h;
 
-		const int max_projected_side = int(3.0 * _sqrt(3.0) * double(R5_FLUID_RENDER_DIM));
+		const int max_projected_side = int(3.0 * _sqrt(3.0) * double(R5_FLUID_DIMF));
 		const int max_screen_dim = _max(int(w), int(h));
 		u32 small_w, small_h;
 		if (max_screen_dim > max_projected_side)
@@ -591,14 +555,14 @@ namespace
 	//	for color but DESTBLENDALPHA=ONE. R4's r_Pass starts ONE/ONE and patches DEST COLOR only to ZERO, so
 	//	alpha keeps ONE and REVSUBTRACT there yields dst-src, the back-minus-front ray interval. Every other
 	//	technique passes dst_alpha == dst, the mirrored default r_Pass produces when nothing is patched.
-	BOOL fluid_tech_ready(FluidTech& t, LPCSTR ps_name, SVS* vs, R_constant_table& vs_table, BOOL ztest, BOOL zwrite,
+	BOOL fluid_tech_ready(FluidTech& t, LPCSTR ps_name, R5FluidVS& vs, BOOL ztest, BOOL zwrite,
 	                       BOOL blend, D3DBLEND src, D3DBLEND dst, D3DBLENDOP op, D3DBLENDOP op_alpha,
 	                       BOOL color_write_all, D3DCULL cull, LPCSTR debug_name, D3DBLEND dst_alpha)
 	{
 		if (t.tried)
 			return t.ready;
 		t.tried = true;
-		if (!vs)
+		if (!vs.svs)
 			return FALSE;
 
 		VK_StageReflection ps_stage;
@@ -606,7 +570,7 @@ namespace
 		if (VK_NULL_HANDLE == t.ps)
 			return FALSE;
 
-		t.combined = vs_table;
+		t.combined = vs.table;
 		t.combined.merge(&t.ps_table);
 		//	R_constant_table::merge does NOT carry the `handler` field across (r_constants.cpp), so a
 		//	per-stage attach before this merge would be silently discarded for every name the PS stage
@@ -632,21 +596,7 @@ namespace
 			code.set_RS(D3DRS_COLORWRITEENABLE,
 			            D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
 
-		auto samp = [&](LPCSTR name, u32 filter, u32 addr)
-		{
-			const R_constant* c = t.combined.get(name);
-			if (!c)
-				return;
-			const u32 slot = u32(c->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, filter);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, filter);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, addr);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, addr);
-		};
-		samp("samPointClamp", D3DTEXF_POINT, D3DTADDRESS_CLAMP);
-		samp("samLinearClamp", D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);
-		samp("samRepeat", D3DTEXF_LINEAR, D3DTADDRESS_WRAP);
+		r5_fluid_set_samplers(code, t.combined);
 
 		t.state = vkState::Create(code);
 		t.tex = xr_new<STextureList>();
@@ -696,18 +646,6 @@ namespace
 		}
 	}
 
-	// One RT, no depth attachment: every technique runs with ztest/zwrite both off (the per-pass state
-	// table is at each fluid_tech_ready call site below), so no pass needs one bound. Same binding as
-	// r5_set_single_RT(rt, nullptr) (r5_rendertarget_internal.h).
-	void fluid_set_rt(ID3DRenderTargetView* rt)
-	{
-		RCache.set_RT(rt, 0);
-		RCache.set_RT(nullptr, 1);
-		RCache.set_RT(nullptr, 2);
-		RCache.set_RT(nullptr, 3);
-		RCache.set_ZB(nullptr);
-	}
-
 	// World-space bounds of the volume's authored unit cube ([-0.5,-0.5,-0.5]..[0.5,0.5,0.5]) transformed
 	// by the volume's own placement, via Fbox::modify(box, matrix) over its 8 corners. out_radius is a true
 	// bounding-sphere radius, used by this feature's own frustum cull; out_half_extent is the per-axis
@@ -739,7 +677,7 @@ namespace
 	                                  float& out_grid_scale, Fvector4& out_eye_on_grid)
 	{
 		// m_gridMatrix is translate(-0.5) * scale(dim/maxDim per axis). This grid is a DIM=70 cube on every
-		// axis (R5_FLUID_RENDER_DIM above), so the scale collapses to identity: a pure recenter.
+		// axis (R5_FLUID_DIM), so the scale collapses to identity: a pure recenter.
 		Fmatrix grid_matrix;
 		grid_matrix.translate(-0.5f, -0.5f, -0.5f);
 
@@ -867,7 +805,7 @@ namespace
 		s_visible_count = 0;
 		s_culled_count = 0;
 
-		// Sector reachability, gathered ONCE per frame (r5_gather_casters in r5_smap.cpp is the per-LIGHT
+		// Sector reachability, gathered ONCE per frame (r5_gather_casters in r5_smap_static.cpp is the per-LIGHT
 		// analogue of this TraverseSectors call shape; this one is per camera, since fluid volumes have no
 		// light-specific frustum).
 		const bool have_sectors = RImplementation.pLastSector != nullptr;
@@ -995,7 +933,7 @@ void r5_fluid_draw(u32 index)
 	if (!fluid_ensure_geom())
 		return;
 	fluid_compile_vs_set();
-	if (!s_vs_raydata_back || !s_vs_raydata_front || !s_vs_raycast_quad || !s_vs_edge_detect)
+	if (!s_vs_raydata_back.svs || !s_vs_raydata_front.svs || !s_vs_raycast_quad.svs || !s_vs_edge_detect.svs)
 		return;
 	if (!fluid_ensure_jitter())
 		return;
@@ -1023,30 +961,30 @@ void r5_fluid_draw(u32 index)
 	// spells out ("One Zero for color / One One for alpha, so patch dest color"): color ONE/ZERO, alpha
 	// ONE/ONE, BOTH ops REVSUBTRACT. Alpha MUST keep dst_alpha == ONE: it carries the dst-src
 	// back-minus-front ray interval, and a ZERO there degrades it to -src.
-	if (!fluid_tech_ready(s_t_raydata_back, "fluid_raydata_back", s_vs_raydata_back, s_vs_raydata_back_table,
+	if (!fluid_tech_ready(s_t_raydata_back, "fluid_raydata_back", s_vs_raydata_back,
 	                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE,
 	                       D3DCULL_CW, "r5_fluid_raydata_back", D3DBLEND_ZERO))
 		return;
-	if (!fluid_tech_ready(s_t_raydata_front, "fluid_raydata_front", s_vs_raydata_front, s_vs_raydata_front_table,
+	if (!fluid_tech_ready(s_t_raydata_front, "fluid_raydata_front", s_vs_raydata_front,
 	                       FALSE, FALSE, TRUE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_REVSUBTRACT,
 	                       D3DBLENDOP_REVSUBTRACT, TRUE, D3DCULL_CCW, "r5_fluid_raydata_front", D3DBLEND_ONE))
 		return;
 	// CBlender_fluid_raydata::Compile case 2: downsample, no blend,
 	// cull CCW.
-	if (!fluid_tech_ready(s_t_raydatacopy, "fluid_raydatacopy_quad", s_vs_raycast_quad, s_vs_raycast_quad_table,
+	if (!fluid_tech_ready(s_t_raydatacopy, "fluid_raydatacopy_quad", s_vs_raycast_quad,
 	                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE,
 	                       D3DCULL_CCW, "r5_fluid_raydatacopy", D3DBLEND_ZERO))
 		return;
 	// CBlender_fluid_raycast::Compile case 0: edge detect, no blend,
 	// cull NONE.
-	if (!fluid_tech_ready(s_t_edge, "fluid_edge_detect", s_vs_edge_detect, s_vs_edge_detect_table, FALSE, FALSE,
+	if (!fluid_tech_ready(s_t_edge, "fluid_edge_detect", s_vs_edge_detect, FALSE, FALSE,
 	                       FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE, D3DCULL_NONE,
 	                       "r5_fluid_edge_detect", D3DBLEND_ZERO))
 		return;
 	// CBlender_fluid_raycast::Compile case 1/3: the raw raycast into
 	// its own offscreen target, no blend, cull CCW.
 	if (!fluid_tech_ready(t_cast, is_fire ? "fluid_raycast_quad_fire" : "fluid_raycast_quad", s_vs_raycast_quad,
-	                       s_vs_raycast_quad_table, FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO,
+	                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO,
 	                       D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE, D3DCULL_CCW,
 	                       is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog", D3DBLEND_ZERO))
 		return;
@@ -1054,7 +992,7 @@ void r5_fluid_draw(u32 index)
 	// zwrite both false, colour write RGB only, cull CCW. dx10 reattaches the real depth buffer here
 	// only to keep its RT group valid and never tests against it, so this pass binds no depth at all.
 	if (!fluid_tech_ready(t_copy, is_fire ? "fluid_raycastcopy_quad_fire" : "fluid_raycastcopy_quad",
-	                       s_vs_raycast_quad, s_vs_raycast_quad_table, FALSE, FALSE, TRUE, D3DBLEND_SRCALPHA,
+	                       s_vs_raycast_quad, FALSE, FALSE, TRUE, D3DBLEND_SRCALPHA,
 	                       D3DBLEND_INVSRCALPHA, D3DBLENDOP_ADD, D3DBLENDOP_ADD, FALSE, D3DCULL_CCW,
 	                       is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog", D3DBLEND_INVSRCALPHA))
 		return;
@@ -1076,18 +1014,17 @@ void r5_fluid_draw(u32 index)
 		RCache.set_c("InvWorldViewProjection", inv_wvp);
 		RCache.set_c("ZNear", VIEWPORT_NEAR);
 		RCache.set_c("ZFar", far_plane);
-		RCache.set_c("gridDim", R5_FLUID_RENDER_DIM, R5_FLUID_RENDER_DIM, R5_FLUID_RENDER_DIM, 0.f);
-		RCache.set_c("recGridDim", 1.f / R5_FLUID_RENDER_DIM, 1.f / R5_FLUID_RENDER_DIM,
-		             1.f / R5_FLUID_RENDER_DIM, 0.f);
-		RCache.set_c("maxGridDim", R5_FLUID_RENDER_DIM);
+		RCache.set_c("gridDim", R5_FLUID_DIMF, R5_FLUID_DIMF, R5_FLUID_DIMF, 0.f);
+		RCache.set_c("recGridDim", 1.f / R5_FLUID_DIMF, 1.f / R5_FLUID_DIMF, 1.f / R5_FLUID_DIMF, 0.f);
+		RCache.set_c("maxGridDim", R5_FLUID_DIMF);
 		RCache.set_c("gridScaleFactor", grid_scale);
 		RCache.set_c("eyeOnGrid", eye_on_grid);
 	};
 
 	// --- ComputeRayData: back faces, then front faces on top --------
-	fluid_set_rt(s_rt_raydata->pRT);
+	r5_fluid_set_rt(s_rt_raydata->pRT);
 	RenderScopeVK.ClearNextOpen("fluid raydata", 0.f);
-	RCache.set_VS(s_vs_raydata_back);
+	RCache.set_VS(s_vs_raydata_back.svs);
 	RCache.set_States(s_t_raydata_back.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_raydata_back.ps, "r5_fluid_raydata_back");
 	RCache.set_Constants(&s_t_raydata_back.combined);
@@ -1097,8 +1034,8 @@ void r5_fluid_draw(u32 index)
 	RCache.set_Geometry(s_box_geom);
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 12);
 
-	fluid_set_rt(s_rt_raydata->pRT);
-	RCache.set_VS(s_vs_raydata_front);
+	r5_fluid_set_rt(s_rt_raydata->pRT);
+	RCache.set_VS(s_vs_raydata_front.svs);
 	RCache.set_States(s_t_raydata_front.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_raydata_front.ps, "r5_fluid_raydata_front");
 	RCache.set_Constants(&s_t_raydata_front.combined);
@@ -1109,8 +1046,8 @@ void r5_fluid_draw(u32 index)
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 12);
 
 	// --- ComputeEdgeTexture: downsample, then Sobel edge detect -----
-	fluid_set_rt(s_rt_raydata_small->pRT);
-	RCache.set_VS(s_vs_raycast_quad);
+	r5_fluid_set_rt(s_rt_raydata_small->pRT);
+	RCache.set_VS(s_vs_raycast_quad.svs);
 	RCache.set_States(s_t_raydatacopy.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_raydatacopy.ps, "r5_fluid_raydatacopy");
 	RCache.set_Constants(&s_t_raydatacopy.combined);
@@ -1120,8 +1057,8 @@ void r5_fluid_draw(u32 index)
 	RCache.set_Geometry(s_quad_geom);
 	RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
 
-	fluid_set_rt(s_rt_edge->pRT);
-	RCache.set_VS(s_vs_edge_detect);
+	r5_fluid_set_rt(s_rt_edge->pRT);
+	RCache.set_VS(s_vs_edge_detect.svs);
 	RCache.set_States(s_t_edge.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_edge.ps, "r5_fluid_edge_detect");
 	RCache.set_Constants(&s_t_edge.combined);
@@ -1150,9 +1087,9 @@ void r5_fluid_draw(u32 index)
 	else
 		++s_census.fog_draws;
 
-	fluid_set_rt(s_rt_raycast->pRT);
+	r5_fluid_set_rt(s_rt_raycast->pRT);
 	RenderScopeVK.ClearNextOpen("fluid raycast", 0.f);
-	RCache.set_VS(s_vs_raycast_quad);
+	RCache.set_VS(s_vs_raycast_quad.svs);
 	RCache.set_States(t_cast.state);
 	RCache.set_PS((ID3DPixelShader*)t_cast.ps, is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog");
 	RCache.set_Constants(&t_cast.combined);
@@ -1168,8 +1105,8 @@ void r5_fluid_draw(u32 index)
 	binds.add("rayCastTex", s_rt_raycast->pTexture);
 	binds.add("edgeTex", s_rt_edge->pTexture);
 
-	fluid_set_rt(target);
-	RCache.set_VS(s_vs_raycast_quad);
+	r5_fluid_set_rt(target);
+	RCache.set_VS(s_vs_raycast_quad.svs);
 	RCache.set_States(t_copy.state);
 	RCache.set_PS((ID3DPixelShader*)t_copy.ps, is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog");
 	RCache.set_Constants(&t_copy.combined);
@@ -1205,17 +1142,8 @@ void r5_fluid_draw_shutdown()
 		t->ready = false;
 	}
 
-	// Placement-built, unregistered SVS objects (`unmanaged`): each is destructed in place, returning its
-	// module through HWVK.
-
-	r5_release_placed_vs(s_vs_raydata_back);
-	r5_release_placed_vs(s_vs_raydata_front);
-	r5_release_placed_vs(s_vs_raycast_quad);
-	r5_release_placed_vs(s_vs_edge_detect);
-	s_vs_raydata_back_table.clear();
-	s_vs_raydata_front_table.clear();
-	s_vs_raycast_quad_table.clear();
-	s_vs_edge_detect_table.clear();
+	for (R5FluidVS* vs : {&s_vs_raydata_back, &s_vs_raydata_front, &s_vs_raycast_quad, &s_vs_edge_detect})
+		vs->release();
 	s_vs_tried = false;
 
 	s_box_geom.destroy();

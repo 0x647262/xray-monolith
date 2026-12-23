@@ -1,6 +1,6 @@
 //	r5_rendertarget_pp.cpp - CRenderTarget's post-process chain: final combine, pp stage compile helpers,
-//	blur/bloom/DOF/LUT/vision/gas-mask stages, menu compositor, SMAA, combine_final and phase_pp. Each pass keeps
-//	its shader/state/table statics here. Declarations shared with the other r5_rendertarget*.cpp files are in
+//	blur/bloom/DOF/LUT/vision/gas-mask stages, menu compositor, SMAA, combine_final and phase_pp. Each pass is a
+//	file-static R5Pass here. Declarations shared with the other r5_rendertarget*.cpp files are in
 //	r5_rendertarget_internal.h.
 
 #include "stdafx.h"
@@ -54,56 +54,31 @@
 //////////////////////////////////////////////////////////////////////////
 //	SMAA 1x. Pixel and vertex shaders are both mounted, so no SMAA formula and no SMAA interpolant layout is
 //	expressed in this file.
-static VkShaderModule g_smaa_ed_ps = VK_NULL_HANDLE;
-static VkShaderModule g_smaa_bc_ps = VK_NULL_HANDLE;
-static VkShaderModule g_smaa_nb_ps = VK_NULL_HANDLE;
 //	One mounted vertex module per pass rather than one shared: the three interpolant structs differ, and each
 //	pass's vertex reflection has to land in that pass's own table. Handles into the shared pool, so a preset
-//	rebuild hands them back for reuse and spends no new slot; only the pool drain clears them.
-static SVS* g_smaa_ed_vs = nullptr;
-static SVS* g_smaa_bc_vs = nullptr;
-static SVS* g_smaa_nb_vs = nullptr;
-static vkState* g_smaa_ed_state = nullptr;
-static vkState* g_smaa_bc_state = nullptr;
-static vkState* g_smaa_nb_state = nullptr;
+//	rebuild hands them back for reuse and spends no new slot; only the full teardown nulls them.
 //	One table per pass carrying both stages' reflection: the screen extent is read by the vertex transform and the
 //	pixel body, and a merged table lets one upload feed both.
-static R_constant_table g_smaa_ed_table;
-static R_constant_table g_smaa_bc_table;
-static R_constant_table g_smaa_nb_table;
 //	The edge and neighbourhood passes sample whatever the post chain currently holds, so each is two immutable
 //	lists keyed by the chain parity, never one mutated in place (the texture bind early-outs on list-pointer
 //	equality). The blend pass has no such dependency and stays a single list.
-static STextureList* g_smaa_ed_tex[2] = {};
-static STextureList* g_smaa_bc_tex = nullptr;
-static STextureList* g_smaa_nb_tex[2] = {};
+static R5Pass<STextureList*[2]> g_smaa_ed;
+static R5Pass<> g_smaa_bc;
+static R5Pass<STextureList*[2]> g_smaa_nb;
 //	The precomputed area and search tables the weights are looked up in: installed textures under their own
 //	names, never baked-in headers.
 static ref_texture g_smaa_area;
 static ref_texture g_smaa_search;
 
-//	Retires the three pixel modules and everything reflected out of them. Separate from the composite teardown
-//	because a changed preset is a changed quality define, hence a changed pixel shader, and must rebuild
-//	mid-session without disturbing anything else. The mounted vertex handles and the quad are not cleared here:
-//	they are preset-invariant, and keeping the handles lets the rebuild re-reflect into the freshly cleared tables
-//	through the same pool slots. The composite teardown clears both at its own call site.
+//	Retires the three pixel modules and everything reflected out of them, for a rebuild: a changed preset is a
+//	changed quality define, hence a changed pixel shader, and must rebuild mid-session without disturbing anything
+//	else. The mounted vertex handles and the quad are not cleared here: they are preset-invariant, and keeping the
+//	handles lets the rebuild re-reflect into the freshly cleared tables through the same pool slots.
 static void r5_smaa_shutdown()
 {
-	for (VkShaderModule* m : {&g_smaa_ed_ps, &g_smaa_bc_ps, &g_smaa_nb_ps})
-	{
-		r5_destroy_module(*m);
-	}
-	g_smaa_ed_table.clear();
-	g_smaa_bc_table.clear();
-	g_smaa_nb_table.clear();
-	for (STextureList*& list : g_smaa_ed_tex)
-		xr_delete(list);
-	xr_delete(g_smaa_bc_tex);
-	for (STextureList*& list : g_smaa_nb_tex)
-		xr_delete(list);
-	r5_release_state(g_smaa_ed_state);
-	r5_release_state(g_smaa_bc_state);
-	r5_release_state(g_smaa_nb_state);
+	g_smaa_ed.release_keep_vs();
+	g_smaa_bc.release_keep_vs();
+	g_smaa_nb.release_keep_vs();
 }
 
 //	Uploaded by name in phase_combine_final, from the globals R4's standard binders read. Local externs: they are
@@ -117,9 +92,8 @@ extern Fvector4 ps_ssfx_lut;
 //	triangle and must not bind it.
 static ref_geom g_final_geom;
 //	The G-buffer visualiser arm: its own module, table and state so the mounted body needs no debug branch.
-static VkShaderModule g_final_copy_ps = VK_NULL_HANDLE;
-static R_constant_table g_final_copy_table;
-static vkState* g_final_copy_state = nullptr;
+//	Its lists come out of its own reflection: the image alone, with no bloom twin because that arm samples none.
+static R5Pass<STextureList*[2][2]> g_final_copy;
 //	Both mounted final combines (edge-AA and non-AA) are two elements each, plain and distorted, as R4's pairs. Each
 //	owns its vertex handle, module, reflection, state and lists: the two bodies differ by a compile define, so
 //	their reflected locations may differ and a shared table would bind one element's slots to the other's. The
@@ -134,20 +108,19 @@ enum R5FinalElement : u32
 	FinalElementCount,
 };
 
-struct R5FinalPass
+struct R5FinalPass : R5Pass<STextureList*[2][2]>
 {
-	SVS* vs = nullptr;
-	VkShaderModule ps = VK_NULL_HANDLE;
-	R_constant_table table;
-	vkState* state = nullptr;
-	STextureList* tex[2][2] = {};
 	STextureList* tex_nb[2][2] = {};
+
+protected:
+	void release_owned() override
+	{
+		R5Pass::release_owned();
+		r5_delete_lists(tex_nb);
+	}
 };
 static R5FinalPass g_final_aa[FinalElementCount];
 static R5FinalPass g_final_naa[FinalElementCount];
-//	The visualiser arm's lists, out of its own reflection: the image alone, with no bloom twin because that arm
-//	samples none.
-static STextureList* g_final_copy_tex[2][2] = {};
 //	Textures the combine element registers by file name. The grade lookup is a live consumer; the other two exist
 //	so an override that reflects them still resolves to real content.
 static ref_texture g_final_lut_atlas;
@@ -247,18 +220,18 @@ static LPCSTR g_FinalCopyPS =
 	"    return float4(s_image.Sample(smp_rtlinear, i.uv).rgb, 1.0);\n"
 	"}\n";
 
-	g_final_copy_ps = r5_comp_compile(g_FinalCopyPS, "ps_5_0", RC_dest_pixel, copy_stage,
-	                                  g_final_copy_table, "r5_combine_final_copy");
-	if (VK_NULL_HANDLE == g_final_copy_ps)
+	g_final_copy.ps = r5_comp_compile(g_FinalCopyPS, "ps_5_0", RC_dest_pixel, copy_stage,
+	                                  g_final_copy.table, "r5_combine_final_copy");
+	if (VK_NULL_HANDLE == g_final_copy.ps)
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_final_copy_table, "smp_rtlinear", g_final_copy_state))
+	if (!r5_pp_fixed_function_state(g_final_copy.table, "smp_rtlinear", g_final_copy.state))
 		return FALSE;
 
 	//	Only s_image is required: a final body that does not read the scene cannot show it. Every other input is bound
 	//	when the body reflects it and skipped when it does not, as R4's r_dx10Texture does. The stock body reads
 	//	s_position for motion blur alone, so it does not reflect with motion blur off; with SSFX_BLOOM on the body
 	//	reads s_ssfx_bloom in place of s_bloom.
-	const R_constant* c_copy_img = r5_require_constant(g_final_copy_table, "s_image",
+	const R_constant* c_copy_img = r5_require_constant(g_final_copy.table, "s_image",
 		"VK combine_2: s_image missing from the visualiser copy reflection");
 	if (!c_copy_img)
 		return FALSE;
@@ -319,8 +292,8 @@ static LPCSTR g_FinalCopyPS =
 		ref_rt& chain_img = (1 == chain && r5_rt_has_image(rt_pp_scratch)) ? rt_pp_scratch : post_scene();
 		for (u32 aa = 0; aa < 2; ++aa)
 		{
-			g_final_copy_tex[chain][aa] = xr_new<STextureList>();
-			r5_bind_tex(*g_final_copy_tex[chain][aa], *c_copy_img,
+			g_final_copy.tex[chain][aa] = xr_new<STextureList>();
+			r5_bind_tex(*g_final_copy.tex[chain][aa], *c_copy_img,
 			            r5_final_image_texture(aa, chain_img, rt_smaa_out));
 		}
 	}
@@ -536,67 +509,52 @@ BOOL CRenderTarget::pp_stage_init(LPCSTR vs_name, LPCSTR ps_name, LPCSTR debug_n
 extern Fvector4 ps_pp_bloom_thresh;
 extern Fvector4 ps_pp_bloom_weight;
 
-static VkShaderModule g_ppblur_ps = VK_NULL_HANDLE;
-static SVS* g_ppblur_vs = nullptr;
-static VkShaderModule g_ppbloom_ps = VK_NULL_HANDLE;
-static SVS* g_ppbloom_vs = nullptr;
-static vkState* g_ppblur_state = nullptr;
-static vkState* g_ppbloom_state = nullptr;
-static R_constant_table g_ppblur_table;
-static R_constant_table g_ppbloom_table;
 //	Four immutable lists, one per blur draw's source, never mutated in place: CBackend::set_Textures early-outs on
 //	pointer equality (R_Backend_Runtime.cpp, `if (T == _T) return`), so reusing one list object across draws whose
 //	source differs would leave the second draw sampling the first draw's texture. The three horizontal draws share
-//	g_ppblur_tex_src (all read the same post_scene() image; see phase_pp_chain); each vertical draw gets its own,
+//	g_ppblur.tex[R5_PPBLUR_SRC] (all read the same post_scene() image; see phase_pp_chain); each vertical draw gets its own,
 //	since each reads a different octave's horizontal scratch.
-static STextureList* g_ppblur_tex_src = nullptr;
-static STextureList* g_ppblur_tex_h2 = nullptr;
-static STextureList* g_ppblur_tex_h4 = nullptr;
-static STextureList* g_ppblur_tex_h8 = nullptr;
-static STextureList* g_ppbloom_tex = nullptr;
+enum R5PPBlurSource : u32
+{
+	R5_PPBLUR_SRC,
+	R5_PPBLUR_H2,
+	R5_PPBLUR_H4,
+	R5_PPBLUR_H8,
+	R5_PPBLUR_SOURCES,
+};
+static R5Pass<STextureList*[R5_PPBLUR_SOURCES]> g_ppblur;
+static R5Pass<> g_ppbloom;
 
 //	DoF's two elements (blender_dof.cpp case 0/1), independent shader/state/table pairs: E[0] depth_of_field writes
 //	rt_dof, E[1] post_processing reads it back into the chain.
-static VkShaderModule g_ppdof_ps = VK_NULL_HANDLE;
-static SVS* g_ppdof_vs = nullptr;
-static VkShaderModule g_ppdofcopy_ps = VK_NULL_HANDLE;
-static SVS* g_ppdofcopy_vs = nullptr;
-static vkState* g_ppdof_state = nullptr;
-static vkState* g_ppdofcopy_state = nullptr;
-static R_constant_table g_ppdof_table;
-static R_constant_table g_ppdofcopy_table;
 //	E[0]'s s_image source varies with pp_chain_src() (0 = post_scene(), 1 = rt_pp_scratch): two lists indexed by
-//	m_pp_chain, never one mutated in place (same trap as g_final_naa[].tex[2]/g_ppblur_tex_*). E[1]'s
+//	m_pp_chain, never one mutated in place (same trap as g_final_naa[].tex[2]/g_ppblur.tex). E[1]'s
 //	samplero_pepero is always rt_dof, so one fixed list suffices.
-static STextureList* g_ppdof_tex[2] = {nullptr, nullptr};
-static STextureList* g_ppdofcopy_tex = nullptr;
+static R5Pass<STextureList*[2]> g_ppdof;
+static R5Pass<> g_ppdofcopy;
 
 //	LUT stage globals; see lut_init's header (r5_rendertarget.h) for the R4 citation. Chain-indexed like DoF/gasmask
 //	(0=post_scene(), 1=rt_pp_scratch), for the same set_Textures pointer-equality reason.
-static VkShaderModule g_lut_ps = VK_NULL_HANDLE;
-static SVS* g_lut_vs = nullptr;
-static vkState* g_lut_state = nullptr;
-static R_constant_table g_lut_table;
-static STextureList* g_lut_tex[2] = {nullptr, nullptr};
+static R5Pass<STextureList*[2]> g_lut;
 //	The LUT stage sits between DoF and gasmask in R4's order. See lut_init's header (r5_rendertarget.h) for the R4
 //	citation and why this stage is functionally identity on the deployed corpus.
 BOOL CRenderTarget::lut_init()
 {
-	if (!pp_stage_init("stub_screen_space", "pp_lut", "r5_pp_lut", g_lut_table, g_lut_ps, g_lut_vs))
+	if (!pp_stage_init("stub_screen_space", "pp_lut", "r5_pp_lut", g_lut.table, g_lut.ps, g_lut.vs))
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_lut_table, "smp_nofilter", g_lut_state))
+	if (!r5_pp_fixed_function_state(g_lut.table, "smp_nofilter", g_lut.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_lut_table, "s_image", "VK pp_chain: 's_image' missing from lut reflection");
+	const R_constant* c_img = r5_require_constant(g_lut.table, "s_image", "VK pp_chain: 's_image' missing from lut reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_lut_tex[0]);
-	xr_delete(g_lut_tex[1]);
-	g_lut_tex[0] = xr_new<STextureList>();
-	g_lut_tex[1] = xr_new<STextureList>();
-	r5_bind_tex(*g_lut_tex[0], *c_img, post_scene()->pTexture);
-	r5_bind_tex(*g_lut_tex[1], *c_img, rt_pp_scratch->pTexture);
+	xr_delete(g_lut.tex[0]);
+	xr_delete(g_lut.tex[1]);
+	g_lut.tex[0] = xr_new<STextureList>();
+	g_lut.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_lut.tex[0], *c_img, post_scene()->pTexture);
+	r5_bind_tex(*g_lut.tex[1], *c_img, rt_pp_scratch->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK pp_chain: lut ready");
 	return TRUE;
@@ -607,18 +565,10 @@ BOOL CRenderTarget::lut_init()
 //	DoF's E[1]. Droplets (blender_gasmask_drops.cpp) are a separate, independently gated stage nested inside the same
 //	mask_control.x gate at the draw site, as R4 nests them (r4_rendertarget_phase_combine.cpp: droplets without a mask
 //	is not reachable).
-static VkShaderModule g_ppgasmask_dudv_ps = VK_NULL_HANDLE;
-static SVS* g_ppgasmask_dudv_vs = nullptr;
-static VkShaderModule g_ppgasmask_drops_ps = VK_NULL_HANDLE;
-static SVS* g_ppgasmask_drops_vs = nullptr;
-static vkState* g_ppgasmask_dudv_state = nullptr;
-static vkState* g_ppgasmask_drops_state = nullptr;
-static R_constant_table g_ppgasmask_dudv_table;
-static R_constant_table g_ppgasmask_drops_table;
 //	Indexed by m_pp_chain (0=post_scene(), 1=rt_pp_scratch), for the same set_Textures pointer-equality reason as
-//	g_ppdof_tex.
-static STextureList* g_ppgasmask_dudv_tex[2] = {nullptr, nullptr};
-static STextureList* g_ppgasmask_drops_tex[2] = {nullptr, nullptr};
+//	g_ppdof.tex.
+static R5Pass<STextureList*[2]> g_ppgasmask_dudv;
+static R5Pass<STextureList*[2]> g_ppgasmask_drops;
 //	Content textures, R4's registry paths: loaded once behind a guard. r5_ppchain_shutdown releases them, since a
 //	file static would otherwise outlive the device it was created against.
 static ref_texture g_mask_nm[10];
@@ -627,21 +577,9 @@ static ref_texture g_mask_noise;
 
 //	Night vision / heat vision / fake scope globals; see their init functions' headers (r5_rendertarget.h) for the
 //	R4 citations. Chain-indexed like DoF/gasmask/LUT (0=post_scene(), 1=rt_pp_scratch).
-static VkShaderModule g_nightvision_ps[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-static SVS* g_nightvision_vs[3] = {};
-static vkState* g_nightvision_state[3] = {nullptr, nullptr, nullptr};
-static R_constant_table g_nightvision_table[3];
-static STextureList* g_nightvision_tex[3][2] = {};
-static VkShaderModule g_heatvision_ps = VK_NULL_HANDLE;
-static SVS* g_heatvision_vs = nullptr;
-static vkState* g_heatvision_state = nullptr;
-static R_constant_table g_heatvision_table;
-static STextureList* g_heatvision_tex[2] = {nullptr, nullptr};
-static VkShaderModule g_fakescope_ps = VK_NULL_HANDLE;
-static SVS* g_fakescope_vs = nullptr;
-static vkState* g_fakescope_state = nullptr;
-static R_constant_table g_fakescope_table;
-static STextureList* g_fakescope_tex[2] = {nullptr, nullptr};
+static R5Pass<STextureList*[2]> g_nightvision[3];
+static R5Pass<STextureList*[2]> g_heatvision;
+static R5Pass<STextureList*[2]> g_fakescope;
 //	s_scope's registry alias: a $user$ name, not a file asset, lazily created and released by r5_ppchain_shutdown,
 //	because r2_RT_scopert has no R5 writer. Create() allocates rt_ScopeRT under that name (R4's rt_fakescope), so the
 //	handle resolves to a real target holding whatever its initial transition left, as R4's undefined-until-written one
@@ -653,95 +591,12 @@ static ref_texture g_fakescope_scope;
 //	rt_menu_mask are dedicated targets whose pointer never changes frame to frame (unlike post_scene()/
 //	rt_pp_scratch's ping-pong), so one STextureList built once at init avoids the set_Textures pointer-equality trap;
 //	only a list that changes which texture it names between draws needs the two-list alternation.
-static VkShaderModule g_menu_distort_ps = VK_NULL_HANDLE;
-static SVS* g_menu_distort_vs = nullptr;
-static vkState* g_menu_distort_state = nullptr;
-static R_constant_table g_menu_distort_table;
-static STextureList* g_menu_distort_tex = nullptr;
-
-void r5_menu_distort_shutdown()
-{
-	r5_destroy_module(g_menu_distort_ps);
-	g_menu_distort_vs = nullptr;
-	g_menu_distort_table.clear();
-	xr_delete(g_menu_distort_tex);
-	r5_release_state(g_menu_distort_state);
-}
-
+static R5Pass<> g_menu_distort;
 
 void r5_ppchain_shutdown()
 {
-	r5_destroy_module(g_ppblur_ps);
-	g_ppblur_vs = nullptr;
-	r5_destroy_module(g_ppbloom_ps);
-	g_ppbloom_vs = nullptr;
-	r5_destroy_module(g_ppdof_ps);
-	g_ppdof_vs = nullptr;
-	r5_destroy_module(g_ppdofcopy_ps);
-	g_ppdofcopy_vs = nullptr;
-	r5_destroy_module(g_ppgasmask_dudv_ps);
-	g_ppgasmask_dudv_vs = nullptr;
-	r5_destroy_module(g_ppgasmask_drops_ps);
-	g_ppgasmask_drops_vs = nullptr;
-	r5_destroy_module(g_lut_ps);
-	g_lut_vs = nullptr;
-	r5_destroy_module(g_heatvision_ps);
-	g_heatvision_vs = nullptr;
-	r5_destroy_module(g_fakescope_ps);
-	g_fakescope_vs = nullptr;
-	g_ppblur_table.clear();
-	g_ppbloom_table.clear();
-	g_ppdof_table.clear();
-	g_ppdofcopy_table.clear();
-	g_ppgasmask_dudv_table.clear();
-	g_ppgasmask_drops_table.clear();
-	for (u32 i = 0; i < 3; ++i)
-	{
-		r5_destroy_module(g_nightvision_ps[i]);
-		g_nightvision_vs[i] = nullptr;
-	}
-	g_heatvision_table.clear();
-	g_fakescope_table.clear();
-	xr_delete(g_ppblur_tex_src);
-	xr_delete(g_ppblur_tex_h2);
-	xr_delete(g_ppblur_tex_h4);
-	xr_delete(g_ppblur_tex_h8);
-	xr_delete(g_ppbloom_tex);
-	xr_delete(g_ppdof_tex[0]);
-	xr_delete(g_ppdof_tex[1]);
-	xr_delete(g_ppdofcopy_tex);
-	xr_delete(g_ppgasmask_dudv_tex[0]);
-	xr_delete(g_ppgasmask_dudv_tex[1]);
-	xr_delete(g_ppgasmask_drops_tex[0]);
-	xr_delete(g_ppgasmask_drops_tex[1]);
-	xr_delete(g_lut_tex[0]);
-	xr_delete(g_lut_tex[1]);
-	for (u32 i = 0; i < 3; ++i)
-	{
-		xr_delete(g_nightvision_tex[i][0]);
-		xr_delete(g_nightvision_tex[i][1]);
-	}
-	xr_delete(g_heatvision_tex[0]);
-	xr_delete(g_heatvision_tex[1]);
-	xr_delete(g_fakescope_tex[0]);
-	xr_delete(g_fakescope_tex[1]);
-	r5_release_state(g_ppblur_state);
-	r5_release_state(g_ppbloom_state);
-	r5_release_state(g_ppdof_state);
-	r5_release_state(g_ppdofcopy_state);
-	r5_release_state(g_ppgasmask_dudv_state);
-	r5_release_state(g_ppgasmask_drops_state);
-	r5_release_state(g_lut_state);
-	for (u32 i = 0; i < 3; ++i)
-		r5_release_state(g_nightvision_state[i]);
-	r5_release_state(g_heatvision_state);
-	r5_release_state(g_fakescope_state);
-
-	//	Assets and reflection tables held in file statics; their texture lists are deleted above, so these drop the last
+	//	Assets held in file statics; the chain's texture lists are already released, so these drop the last
 	//	references before the device goes.
-	g_lut_table.clear();
-	for (R_constant_table& t : g_nightvision_table)
-		t.clear();
 	for (ref_texture& t : g_mask_nm)
 		t.destroy();
 	g_mask_droplets.destroy();
@@ -851,23 +706,23 @@ BOOL r5_pp_fixed_function_state(R_constant_table& table, LPCSTR sampler_req, vkS
 //	file's idiom for a missing optional input (rt_Distort/s_occ and siblings). Bloom fails as bloom, never as the frame.
 BOOL CRenderTarget::ppblur_init()
 {
-	if (!pp_stage_init("stub_screen_space", "pp_blur", "r5_pp_blur", g_ppblur_table, g_ppblur_ps, g_ppblur_vs))
+	if (!pp_stage_init("stub_screen_space", "pp_blur", "r5_pp_blur", g_ppblur.table, g_ppblur.ps, g_ppblur.vs))
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_ppblur_table, "smp_nofilter", g_ppblur_state))
+	if (!r5_pp_fixed_function_state(g_ppblur.table, "smp_nofilter", g_ppblur.state))
 		return FALSE;
 
-	const R_constant* c_img_blur = r5_require_constant(g_ppblur_table, "s_image", "VK pp_chain: 's_image' missing from pp_blur reflection");
+	const R_constant* c_img_blur = r5_require_constant(g_ppblur.table, "s_image", "VK pp_chain: 's_image' missing from pp_blur reflection");
 	if (!c_img_blur)
 		return FALSE;
-	g_ppblur_tex_src = xr_new<STextureList>();
-	r5_bind_tex(*g_ppblur_tex_src, *c_img_blur, post_scene()->pTexture);
-	g_ppblur_tex_h2 = xr_new<STextureList>();
-	r5_bind_tex(*g_ppblur_tex_h2, *c_img_blur, rt_blur_h_2->pTexture);
-	g_ppblur_tex_h4 = xr_new<STextureList>();
-	r5_bind_tex(*g_ppblur_tex_h4, *c_img_blur, rt_blur_h_4->pTexture);
-	g_ppblur_tex_h8 = xr_new<STextureList>();
-	r5_bind_tex(*g_ppblur_tex_h8, *c_img_blur, rt_blur_h_8->pTexture);
+	g_ppblur.tex[R5_PPBLUR_SRC] = xr_new<STextureList>();
+	r5_bind_tex(*g_ppblur.tex[R5_PPBLUR_SRC], *c_img_blur, post_scene()->pTexture);
+	g_ppblur.tex[R5_PPBLUR_H2] = xr_new<STextureList>();
+	r5_bind_tex(*g_ppblur.tex[R5_PPBLUR_H2], *c_img_blur, rt_blur_h_2->pTexture);
+	g_ppblur.tex[R5_PPBLUR_H4] = xr_new<STextureList>();
+	r5_bind_tex(*g_ppblur.tex[R5_PPBLUR_H4], *c_img_blur, rt_blur_h_4->pTexture);
+	g_ppblur.tex[R5_PPBLUR_H8] = xr_new<STextureList>();
+	r5_bind_tex(*g_ppblur.tex[R5_PPBLUR_H8], *c_img_blur, rt_blur_h_8->pTexture);
 
 	//	s_position, bind-if-reflected: the mounted pp_blur.ps's NVG-branch half-res DOF passes read
 	//	`s_position.Load(...).z` (centre tap and every ring sample) to weight the blur by scene depth so it does not
@@ -876,8 +731,8 @@ BOOL CRenderTarget::ppblur_init()
 	//	degrading the NVG DOF blur to a plain non-depth-aware blur: narrow (NVG-only) but real. Bound to all four lists:
 	//	the NVG branch is reached regardless of which blur_params.z tier is running, as s_image is across all four.
 	if (rt_Position)
-		for (STextureList* list : {g_ppblur_tex_src, g_ppblur_tex_h2, g_ppblur_tex_h4, g_ppblur_tex_h8})
-			r5_bind_rt(*list, g_ppblur_table, "s_position", rt_Position);
+		for (STextureList* list : {g_ppblur.tex[R5_PPBLUR_SRC], g_ppblur.tex[R5_PPBLUR_H2], g_ppblur.tex[R5_PPBLUR_H4], g_ppblur.tex[R5_PPBLUR_H8]})
+			r5_bind_rt(*list, g_ppblur.table, "s_position", rt_Position);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK pp_chain: blur ready");
 	return TRUE;
@@ -886,30 +741,30 @@ BOOL CRenderTarget::ppblur_init()
 //	Independent of ppblur_init above; see its comment.
 BOOL CRenderTarget::ppbloom_init()
 {
-	if (!pp_stage_init("stub_screen_space", "pp_bloom", "r5_pp_bloom", g_ppbloom_table, g_ppbloom_ps, g_ppbloom_vs))
+	if (!pp_stage_init("stub_screen_space", "pp_bloom", "r5_pp_bloom", g_ppbloom.table, g_ppbloom.ps, g_ppbloom.vs))
 		return FALSE;
 
 	//	Every name this helper knows is bound if present: smp_nofilter is the only one this install's stub reflects, but
 	//	a GAMMA body declaring smp_rtlinear/smp_linear/smp_base too (all four are global declarations,
 	//	common_samplers.h) gets each one's R4 state rather than the pipeline defaults.
-	if (!r5_pp_fixed_function_state(g_ppbloom_table, "smp_nofilter", g_ppbloom_state))
+	if (!r5_pp_fixed_function_state(g_ppbloom.table, "smp_nofilter", g_ppbloom.state))
 		return FALSE;
 
-	const R_constant* c_img_bloom = r5_require_constant(g_ppbloom_table, "s_image", "VK pp_chain: 's_image' missing from pp_bloom reflection");
+	const R_constant* c_img_bloom = r5_require_constant(g_ppbloom.table, "s_image", "VK pp_chain: 's_image' missing from pp_bloom reflection");
 	if (!c_img_bloom)
 		return FALSE;
-	g_ppbloom_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ppbloom_tex, *c_img_bloom, post_scene()->pTexture);
+	g_ppbloom.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ppbloom.tex, *c_img_bloom, post_scene()->pTexture);
 	//	R4's blender binds these unconditionally, but the compiled module carries only what its body samples: absent on
 	//	this install's identity stub, present the moment a real body reads them. Blur may have failed independently (see
 	//	this function's header), but an absent rt_blur_2/4/8 read is impossible here: m_ppchain_ok (Create's
 	//	all-or-nothing target latch) gates both stages on every target existing, blur's compiled state notwithstanding.
-	r5_bind_rt(*g_ppbloom_tex, g_ppbloom_table, "s_blur_2", rt_blur_2);
-	r5_bind_rt(*g_ppbloom_tex, g_ppbloom_table, "s_blur_4", rt_blur_4);
-	r5_bind_rt(*g_ppbloom_tex, g_ppbloom_table, "s_blur_8", rt_blur_8);
+	r5_bind_rt(*g_ppbloom.tex, g_ppbloom.table, "s_blur_2", rt_blur_2);
+	r5_bind_rt(*g_ppbloom.tex, g_ppbloom.table, "s_blur_4", rt_blur_4);
+	r5_bind_rt(*g_ppbloom.tex, g_ppbloom.table, "s_blur_8", rt_blur_8);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK pp_chain: pp_bloom ready%s",
-	    g_ppbloom_table.get("s_blur_2") ? "" : " (identity stub on this install)");
+	    g_ppbloom.table.get("s_blur_2") ? "" : " (identity stub on this install)");
 	return TRUE;
 }
 
@@ -921,47 +776,47 @@ BOOL CRenderTarget::ppbloom_init()
 //	function's header declaration).
 BOOL CRenderTarget::ppdof_init()
 {
-	if (!pp_stage_init("stub_screen_space", "depth_of_field", "r5_depth_of_field", g_ppdof_table, g_ppdof_ps, g_ppdof_vs))
+	if (!pp_stage_init("stub_screen_space", "depth_of_field", "r5_depth_of_field", g_ppdof.table, g_ppdof.ps, g_ppdof.vs))
 		return FALSE;
 
 	//	Depth_of_field.ps samples exclusively through smp_nofilter (as pp_blur/pp_bloom do).
-	if (!r5_pp_fixed_function_state(g_ppdof_table, "smp_nofilter", g_ppdof_state))
+	if (!r5_pp_fixed_function_state(g_ppdof.table, "smp_nofilter", g_ppdof.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_ppdof_table, "s_image", "VK pp_chain: 's_image' missing from depth_of_field reflection");
+	const R_constant* c_img = r5_require_constant(g_ppdof.table, "s_image", "VK pp_chain: 's_image' missing from depth_of_field reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ppdof_tex[0]);
-	xr_delete(g_ppdof_tex[1]);
-	g_ppdof_tex[0] = xr_new<STextureList>();
-	g_ppdof_tex[1] = xr_new<STextureList>();
+	xr_delete(g_ppdof.tex[0]);
+	xr_delete(g_ppdof.tex[1]);
+	g_ppdof.tex[0] = xr_new<STextureList>();
+	g_ppdof.tex[1] = xr_new<STextureList>();
 	//	E[0]'s source is pp_chain_src(): index 0 reads post_scene(), index 1 reads rt_pp_scratch. Two lists, never one
 	//	mutated in place (the set_Textures pointer-equality trap, R_Backend_Runtime.cpp).
-	r5_bind_tex(*g_ppdof_tex[0], *c_img, post_scene()->pTexture);
-	r5_bind_tex(*g_ppdof_tex[1], *c_img, rt_pp_scratch->pTexture);
+	r5_bind_tex(*g_ppdof.tex[0], *c_img, post_scene()->pTexture);
+	r5_bind_tex(*g_ppdof.tex[1], *c_img, rt_pp_scratch->pTexture);
 	//	s_position and s_blur_2 do not vary with the chain index, so both lists carry the same fixed binding for each.
 	//	Blur may have failed independently (m_ppblur_ready, checked at the call site); an absent rt_blur_2 read is
 	//	impossible regardless, since m_ppchain_ok gates every target existing.
-	for (STextureList* list : g_ppdof_tex)
+	for (STextureList* list : g_ppdof.tex)
 	{
-		r5_bind_rt(*list, g_ppdof_table, "s_position", rt_Position);
-		r5_bind_rt(*list, g_ppdof_table, "s_blur_2", rt_blur_2);
+		r5_bind_rt(*list, g_ppdof.table, "s_position", rt_Position);
+		r5_bind_rt(*list, g_ppdof.table, "s_blur_2", rt_blur_2);
 	}
 
-	if (!pp_stage_init("stub_screen_space", "post_processing", "r5_post_processing", g_ppdofcopy_table, g_ppdofcopy_ps, g_ppdofcopy_vs))
+	if (!pp_stage_init("stub_screen_space", "post_processing", "r5_post_processing", g_ppdofcopy.table, g_ppdofcopy.ps, g_ppdofcopy.vs))
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_ppdofcopy_table, "smp_nofilter", g_ppdofcopy_state))
+	if (!r5_pp_fixed_function_state(g_ppdofcopy.table, "smp_nofilter", g_ppdofcopy.state))
 		return FALSE;
 
-	const R_constant* c_pepero = r5_require_constant(g_ppdofcopy_table, "samplero_pepero",
+	const R_constant* c_pepero = r5_require_constant(g_ppdofcopy.table, "samplero_pepero",
 		"VK pp_chain: 'samplero_pepero' missing from post_processing reflection");
 	if (!c_pepero)
 		return FALSE;
-	xr_delete(g_ppdofcopy_tex);
-	g_ppdofcopy_tex = xr_new<STextureList>();
+	xr_delete(g_ppdofcopy.tex);
+	g_ppdofcopy.tex = xr_new<STextureList>();
 	//	Always rt_dof: E[1] never reads the chain, only E[0]'s own output.
-	r5_bind_tex(*g_ppdofcopy_tex, *c_pepero, rt_dof->pTexture);
+	r5_bind_tex(*g_ppdofcopy.tex, *c_pepero, rt_dof->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK pp_chain: dof ready");
 	return TRUE;
@@ -975,21 +830,21 @@ BOOL CRenderTarget::ppdof_init()
 //	programmed whenever present, as smp_nofilter's ten Sample() taps are.
 BOOL CRenderTarget::ppgasmask_dudv_init()
 {
-	if (!pp_stage_init("stub_screen_space", "gasmask_dudv", "r5_gasmask_dudv", g_ppgasmask_dudv_table, g_ppgasmask_dudv_ps, g_ppgasmask_dudv_vs))
+	if (!pp_stage_init("stub_screen_space", "gasmask_dudv", "r5_gasmask_dudv", g_ppgasmask_dudv.table, g_ppgasmask_dudv.ps, g_ppgasmask_dudv.vs))
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_ppgasmask_dudv_table, "smp_nofilter", g_ppgasmask_dudv_state))
+	if (!r5_pp_fixed_function_state(g_ppgasmask_dudv.table, "smp_nofilter", g_ppgasmask_dudv.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_ppgasmask_dudv_table, "s_image", "VK pp_chain: 's_image' missing from gasmask_dudv reflection");
+	const R_constant* c_img = r5_require_constant(g_ppgasmask_dudv.table, "s_image", "VK pp_chain: 's_image' missing from gasmask_dudv reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ppgasmask_dudv_tex[0]);
-	xr_delete(g_ppgasmask_dudv_tex[1]);
-	g_ppgasmask_dudv_tex[0] = xr_new<STextureList>();
-	g_ppgasmask_dudv_tex[1] = xr_new<STextureList>();
-	r5_bind_tex(*g_ppgasmask_dudv_tex[0], *c_img, post_scene()->pTexture);
-	r5_bind_tex(*g_ppgasmask_dudv_tex[1], *c_img, rt_pp_scratch->pTexture);
+	xr_delete(g_ppgasmask_dudv.tex[0]);
+	xr_delete(g_ppgasmask_dudv.tex[1]);
+	g_ppgasmask_dudv.tex[0] = xr_new<STextureList>();
+	g_ppgasmask_dudv.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ppgasmask_dudv.tex[0], *c_img, post_scene()->pTexture);
+	r5_bind_tex(*g_ppgasmask_dudv.tex[1], *c_img, rt_pp_scratch->pTexture);
 
 	//	Ten normal maps, R4's registry paths. `CResourceManager::_CreateTexture` always allocates and registers a
 	//	CTexture before Preload/Load run, so a `ref_texture` handle is truthy even for a name with no backing file;
@@ -1009,7 +864,7 @@ BOOL CRenderTarget::ppgasmask_dudv_init()
 	{
 		string32 nm_name;
 		xr_sprintf(nm_name, "s_mask_nm_%u", i + 1);
-		R_constant* c = g_ppgasmask_dudv_table.get(nm_name);
+		R_constant* c = g_ppgasmask_dudv.table.get(nm_name);
 		if (!c)
 			continue;
 		string_path fn;
@@ -1020,8 +875,8 @@ BOOL CRenderTarget::ppgasmask_dudv_init()
 		}
 		if (!g_mask_nm[i])
 			g_mask_nm[i].create(nm_path[i]);
-		r5_bind_tex(*g_ppgasmask_dudv_tex[0], *c, g_mask_nm[i]);
-		r5_bind_tex(*g_ppgasmask_dudv_tex[1], *c, g_mask_nm[i]);
+		r5_bind_tex(*g_ppgasmask_dudv.tex[0], *c, g_mask_nm[i]);
+		r5_bind_tex(*g_ppgasmask_dudv.tex[1], *c, g_mask_nm[i]);
 	}
 	if (nm_missing)
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: gasmask dudv - %u/10 normal maps not found under "
@@ -1030,13 +885,13 @@ BOOL CRenderTarget::ppgasmask_dudv_init()
 
 	{
 		string_path fn;
-		R_constant* c = g_ppgasmask_dudv_table.get("s_mask_droplets");
+		R_constant* c = g_ppgasmask_dudv.table.get("s_mask_droplets");
 		if (c && FS.exist(fn, "$game_textures$", "shaders\\gasmasks\\mask_droplets", ".dds"))
 		{
 			if (!g_mask_droplets)
 				g_mask_droplets.create("shaders\\gasmasks\\mask_droplets");
-			r5_bind_tex(*g_ppgasmask_dudv_tex[0], *c, g_mask_droplets);
-			r5_bind_tex(*g_ppgasmask_dudv_tex[1], *c, g_mask_droplets);
+			r5_bind_tex(*g_ppgasmask_dudv.tex[0], *c, g_mask_droplets);
+			r5_bind_tex(*g_ppgasmask_dudv.tex[1], *c, g_mask_droplets);
 		}
 		else if (c)
 			RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: gasmask dudv - mask_droplets not found under "
@@ -1055,34 +910,34 @@ BOOL CRenderTarget::ppgasmask_dudv_init()
 //	name, packed as the standard binder cl_times packs it: (t, t*10, t/10, sin(t)).
 BOOL CRenderTarget::ppgasmask_drops_init()
 {
-	if (!pp_stage_init("stub_screen_space", "gasmask_drops", "r5_gasmask_drops", g_ppgasmask_drops_table, g_ppgasmask_drops_ps, g_ppgasmask_drops_vs))
+	if (!pp_stage_init("stub_screen_space", "gasmask_drops", "r5_gasmask_drops", g_ppgasmask_drops.table, g_ppgasmask_drops.ps, g_ppgasmask_drops.vs))
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_ppgasmask_drops_table, "smp_nofilter", g_ppgasmask_drops_state))
+	if (!r5_pp_fixed_function_state(g_ppgasmask_drops.table, "smp_nofilter", g_ppgasmask_drops.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_ppgasmask_drops_table, "s_image", "VK pp_chain: 's_image' missing from gasmask_drops reflection");
+	const R_constant* c_img = r5_require_constant(g_ppgasmask_drops.table, "s_image", "VK pp_chain: 's_image' missing from gasmask_drops reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ppgasmask_drops_tex[0]);
-	xr_delete(g_ppgasmask_drops_tex[1]);
-	g_ppgasmask_drops_tex[0] = xr_new<STextureList>();
-	g_ppgasmask_drops_tex[1] = xr_new<STextureList>();
-	r5_bind_tex(*g_ppgasmask_drops_tex[0], *c_img, post_scene()->pTexture);
-	r5_bind_tex(*g_ppgasmask_drops_tex[1], *c_img, rt_pp_scratch->pTexture);
+	xr_delete(g_ppgasmask_drops.tex[0]);
+	xr_delete(g_ppgasmask_drops.tex[1]);
+	g_ppgasmask_drops.tex[0] = xr_new<STextureList>();
+	g_ppgasmask_drops.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ppgasmask_drops.tex[0], *c_img, post_scene()->pTexture);
+	r5_bind_tex(*g_ppgasmask_drops.tex[1], *c_img, rt_pp_scratch->pTexture);
 
 	//	Same FS.exist-before-.create() discipline as the ten normal maps above (a CTexture handle is truthy even for a
 	//	missing asset): a missing noise texture degrades that slot to the stand-in and logs once rather than failing the
 	//	stage.
-	if (R_constant* c = g_ppgasmask_drops_table.get("s_noise"))
+	if (R_constant* c = g_ppgasmask_drops.table.get("s_noise"))
 	{
 		string_path fn;
 		if (FS.exist(fn, "$game_textures$", "shaders\\gasmasks\\mask_noise", ".dds"))
 		{
 			if (!g_mask_noise)
 				g_mask_noise.create("shaders\\gasmasks\\mask_noise");
-			r5_bind_tex(*g_ppgasmask_drops_tex[0], *c, g_mask_noise);
-			r5_bind_tex(*g_ppgasmask_drops_tex[1], *c, g_mask_noise);
+			r5_bind_tex(*g_ppgasmask_drops.tex[0], *c, g_mask_noise);
+			r5_bind_tex(*g_ppgasmask_drops.tex[1], *c, g_mask_noise);
 		}
 		else
 			RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: gasmask drops - mask_noise not found under "
@@ -1102,24 +957,24 @@ BOOL CRenderTarget::nightvision_init()
 	static const LPCSTR dbg[3] = {"r5_nightvision_gen_1", "r5_nightvision_gen_2", "r5_nightvision_gen_3"};
 	for (u32 g = 0; g < 3; ++g)
 	{
-		if (!pp_stage_init("stub_screen_space", gens[g], dbg[g], g_nightvision_table[g],
-		                   g_nightvision_ps[g], g_nightvision_vs[g]))
+		if (!pp_stage_init("stub_screen_space", gens[g], dbg[g], g_nightvision[g].table,
+		                   g_nightvision[g].ps, g_nightvision[g].vs))
 			return FALSE;
-		if (!r5_pp_fixed_function_state(g_nightvision_table[g], "smp_nofilter", g_nightvision_state[g]))
+		if (!r5_pp_fixed_function_state(g_nightvision[g].table, "smp_nofilter", g_nightvision[g].state))
 			return FALSE;
 
-		R_constant* c_img = g_nightvision_table[g].get("s_image");
+		R_constant* c_img = g_nightvision[g].table.get("s_image");
 		if (!c_img)
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: 's_image' missing from %s reflection", gens[g]);
 			return FALSE;
 		}
-		xr_delete(g_nightvision_tex[g][0]);
-		xr_delete(g_nightvision_tex[g][1]);
-		g_nightvision_tex[g][0] = xr_new<STextureList>();
-		g_nightvision_tex[g][1] = xr_new<STextureList>();
-		r5_bind_tex(*g_nightvision_tex[g][0], *c_img, post_scene()->pTexture);
-		r5_bind_tex(*g_nightvision_tex[g][1], *c_img, rt_pp_scratch->pTexture);
+		xr_delete(g_nightvision[g].tex[0]);
+		xr_delete(g_nightvision[g].tex[1]);
+		g_nightvision[g].tex[0] = xr_new<STextureList>();
+		g_nightvision[g].tex[1] = xr_new<STextureList>();
+		r5_bind_tex(*g_nightvision[g].tex[0], *c_img, post_scene()->pTexture);
+		r5_bind_tex(*g_nightvision[g].tex[1], *c_img, rt_pp_scratch->pTexture);
 
 		//	R4's remaining registration: s_position/s_bloom_new/s_blur_2/4/8/s_heat. Dead on the vanilla gen shaders (the
 		//	identity body only samples s_image; see this method's header) but bound anyway, reflection-gated, so a GAMMA gen
@@ -1130,14 +985,14 @@ BOOL CRenderTarget::nightvision_init()
 		CRT* pos_src = r5_ssfx_upscaled_pos();
 		if (!pos_src)
 			pos_src = rt_Position._get();
-		for (STextureList* list : g_nightvision_tex[g])
+		for (STextureList* list : g_nightvision[g].tex)
 		{
-			r5_bind_tex(*list, g_nightvision_table[g], "s_position", pos_src->pTexture);
-			r5_bind_rt(*list, g_nightvision_table[g], "s_bloom_new", rt_pp_bloom);
-			r5_bind_rt(*list, g_nightvision_table[g], "s_blur_2", rt_blur_2);
-			r5_bind_rt(*list, g_nightvision_table[g], "s_blur_4", rt_blur_4);
-			r5_bind_rt(*list, g_nightvision_table[g], "s_blur_8", rt_blur_8);
-			r5_bind_rt(*list, g_nightvision_table[g], "s_heat", rt_Heat);
+			r5_bind_tex(*list, g_nightvision[g].table, "s_position", pos_src->pTexture);
+			r5_bind_rt(*list, g_nightvision[g].table, "s_bloom_new", rt_pp_bloom);
+			r5_bind_rt(*list, g_nightvision[g].table, "s_blur_2", rt_blur_2);
+			r5_bind_rt(*list, g_nightvision[g].table, "s_blur_4", rt_blur_4);
+			r5_bind_rt(*list, g_nightvision[g].table, "s_blur_8", rt_blur_8);
+			r5_bind_rt(*list, g_nightvision[g].table, "s_heat", rt_Heat);
 		}
 	}
 
@@ -1149,20 +1004,20 @@ BOOL CRenderTarget::nightvision_init()
 //	this install is the same inert result as R4's rather than a gap.
 BOOL CRenderTarget::heatvision_init()
 {
-	if (!pp_stage_init("stub_screen_space", "heatvision", "r5_heatvision", g_heatvision_table, g_heatvision_ps, g_heatvision_vs))
+	if (!pp_stage_init("stub_screen_space", "heatvision", "r5_heatvision", g_heatvision.table, g_heatvision.ps, g_heatvision.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_heatvision_table, "smp_nofilter", g_heatvision_state))
+	if (!r5_pp_fixed_function_state(g_heatvision.table, "smp_nofilter", g_heatvision.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_heatvision_table, "s_image", "VK pp_chain: 's_image' missing from heatvision reflection");
+	const R_constant* c_img = r5_require_constant(g_heatvision.table, "s_image", "VK pp_chain: 's_image' missing from heatvision reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_heatvision_tex[0]);
-	xr_delete(g_heatvision_tex[1]);
-	g_heatvision_tex[0] = xr_new<STextureList>();
-	g_heatvision_tex[1] = xr_new<STextureList>();
-	r5_bind_tex(*g_heatvision_tex[0], *c_img, post_scene()->pTexture);
-	r5_bind_tex(*g_heatvision_tex[1], *c_img, rt_pp_scratch->pTexture);
+	xr_delete(g_heatvision.tex[0]);
+	xr_delete(g_heatvision.tex[1]);
+	g_heatvision.tex[0] = xr_new<STextureList>();
+	g_heatvision.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_heatvision.tex[0], *c_img, post_scene()->pTexture);
+	r5_bind_tex(*g_heatvision.tex[1], *c_img, rt_pp_scratch->pTexture);
 
 	//	R4's remaining registration, reflection-gated like nightvision's above.
 	//	Under o.ssfx_core R4 binds $user$upscaled_pos / $user$upscaled_heat here (blender_nightvision.cpp, heatvision
@@ -1173,14 +1028,14 @@ BOOL CRenderTarget::heatvision_init()
 	CRT* heat_src = r5_ssfx_upscaled_heat();
 	if (!heat_src)
 		heat_src = rt_Heat._get();
-	for (STextureList* list : g_heatvision_tex)
+	for (STextureList* list : g_heatvision.tex)
 	{
-		r5_bind_tex(*list, g_heatvision_table, "s_position", pos_src->pTexture);
-		r5_bind_rt(*list, g_heatvision_table, "s_bloom_new", rt_pp_bloom);
-		r5_bind_rt(*list, g_heatvision_table, "s_blur_2", rt_blur_2);
-		r5_bind_rt(*list, g_heatvision_table, "s_blur_4", rt_blur_4);
-		r5_bind_rt(*list, g_heatvision_table, "s_blur_8", rt_blur_8);
-		r5_bind_tex(*list, g_heatvision_table, "s_heat", heat_src->pTexture);
+		r5_bind_tex(*list, g_heatvision.table, "s_position", pos_src->pTexture);
+		r5_bind_rt(*list, g_heatvision.table, "s_bloom_new", rt_pp_bloom);
+		r5_bind_rt(*list, g_heatvision.table, "s_blur_2", rt_blur_2);
+		r5_bind_rt(*list, g_heatvision.table, "s_blur_4", rt_blur_4);
+		r5_bind_rt(*list, g_heatvision.table, "s_blur_8", rt_blur_8);
+		r5_bind_tex(*list, g_heatvision.table, "s_heat", heat_src->pTexture);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK pp_chain: heatvision ready");
@@ -1191,20 +1046,20 @@ BOOL CRenderTarget::heatvision_init()
 //	vision above.
 BOOL CRenderTarget::fakescope_init()
 {
-	if (!pp_stage_init("stub_screen_space", "fakescope", "r5_fakescope", g_fakescope_table, g_fakescope_ps, g_fakescope_vs))
+	if (!pp_stage_init("stub_screen_space", "fakescope", "r5_fakescope", g_fakescope.table, g_fakescope.ps, g_fakescope.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_fakescope_table, "smp_nofilter", g_fakescope_state))
+	if (!r5_pp_fixed_function_state(g_fakescope.table, "smp_nofilter", g_fakescope.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_fakescope_table, "s_image", "VK pp_chain: 's_image' missing from fakescope reflection");
+	const R_constant* c_img = r5_require_constant(g_fakescope.table, "s_image", "VK pp_chain: 's_image' missing from fakescope reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_fakescope_tex[0]);
-	xr_delete(g_fakescope_tex[1]);
-	g_fakescope_tex[0] = xr_new<STextureList>();
-	g_fakescope_tex[1] = xr_new<STextureList>();
-	r5_bind_tex(*g_fakescope_tex[0], *c_img, post_scene()->pTexture);
-	r5_bind_tex(*g_fakescope_tex[1], *c_img, rt_pp_scratch->pTexture);
+	xr_delete(g_fakescope.tex[0]);
+	xr_delete(g_fakescope.tex[1]);
+	g_fakescope.tex[0] = xr_new<STextureList>();
+	g_fakescope.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_fakescope.tex[0], *c_img, post_scene()->pTexture);
+	r5_bind_tex(*g_fakescope.tex[1], *c_img, rt_pp_scratch->pTexture);
 
 	//	R4's remaining registration: s_scope bound to r2_RT_scopert by registry name, the $user$ alias Create()
 	//	allocates as rt_ScopeRT. fakescope.ps declares s_scope, so the slot must be bound.
@@ -1215,14 +1070,14 @@ BOOL CRenderTarget::fakescope_init()
 	CRT* pos_src = r5_ssfx_upscaled_pos();
 	if (!pos_src)
 		pos_src = rt_Position._get();
-	for (STextureList* list : g_fakescope_tex)
+	for (STextureList* list : g_fakescope.tex)
 	{
-		r5_bind_tex(*list, g_fakescope_table, "s_position", pos_src->pTexture);
-		r5_bind_rt(*list, g_fakescope_table, "s_bloom_new", rt_pp_bloom);
-		r5_bind_rt(*list, g_fakescope_table, "s_blur_2", rt_blur_2);
-		r5_bind_rt(*list, g_fakescope_table, "s_blur_4", rt_blur_4);
-		r5_bind_rt(*list, g_fakescope_table, "s_blur_8", rt_blur_8);
-		r5_bind_tex(*list, g_fakescope_table, "s_scope", g_fakescope_scope);
+		r5_bind_tex(*list, g_fakescope.table, "s_position", pos_src->pTexture);
+		r5_bind_rt(*list, g_fakescope.table, "s_bloom_new", rt_pp_bloom);
+		r5_bind_rt(*list, g_fakescope.table, "s_blur_2", rt_blur_2);
+		r5_bind_rt(*list, g_fakescope.table, "s_blur_4", rt_blur_4);
+		r5_bind_rt(*list, g_fakescope.table, "s_blur_8", rt_blur_8);
+		r5_bind_tex(*list, g_fakescope.table, "s_scope", g_fakescope_scope);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK pp_chain: fakescope ready");
@@ -1236,25 +1091,25 @@ BOOL CRenderTarget::fakescope_init()
 //	where def_distort is a compile-time #define (common_defines.h) with no CPU-side constant to wire.
 BOOL CRenderTarget::menu_distort_init()
 {
-	if (!pp_stage_init("stub_notransform_t", "distort", "r5_menu_distort", g_menu_distort_table, g_menu_distort_ps, g_menu_distort_vs))
+	if (!pp_stage_init("stub_notransform_t", "distort", "r5_menu_distort", g_menu_distort.table, g_menu_distort.ps, g_menu_distort.vs))
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_menu_distort_table, "smp_rtlinear", g_menu_distort_state))
+	if (!r5_pp_fixed_function_state(g_menu_distort.table, "smp_rtlinear", g_menu_distort.state))
 		return FALSE;
 
-	R_constant* c_base = g_menu_distort_table.get("s_base");
-	R_constant* c_dst = g_menu_distort_table.get("s_distort");
+	R_constant* c_base = g_menu_distort.table.get("s_base");
+	R_constant* c_dst = g_menu_distort.table.get("s_distort");
 	if (!c_base || !c_dst)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK menu: 's_base'/'s_distort' missing from distort reflection");
 		return FALSE;
 	}
-	xr_delete(g_menu_distort_tex);
-	g_menu_distort_tex = xr_new<STextureList>();
+	xr_delete(g_menu_distort.tex);
+	g_menu_distort.tex = xr_new<STextureList>();
 	//	Fixed pair, not chain-indexed; see the static declarations' comment for why this is not the set_Textures
 	//	pointer-equality trap.
-	r5_bind_tex(*g_menu_distort_tex, *c_base, rt_menu_color->pTexture);
-	r5_bind_tex(*g_menu_distort_tex, *c_dst, rt_menu_mask->pTexture);
+	r5_bind_tex(*g_menu_distort.tex, *c_base, rt_menu_color->pTexture);
+	r5_bind_tex(*g_menu_distort.tex, *c_dst, rt_menu_mask->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK menu: distort compositor ready");
 	return TRUE;
@@ -1302,11 +1157,11 @@ void CRenderTarget::menu_distort_composite()
 	if (m_menu_distort_ready)
 	{
 		RCache.set_RT_present();
-		RCache.set_States(g_menu_distort_state);
-		RCache.set_VS(g_menu_distort_vs);
-		RCache.set_PS((ID3DPixelShader*)g_menu_distort_ps, "r5_menu_distort");
-		RCache.set_Constants(&g_menu_distort_table);
-		RCache.set_Textures(g_menu_distort_tex);
+		RCache.set_States(g_menu_distort.state);
+		RCache.set_VS(g_menu_distort.vs);
+		RCache.set_PS((ID3DPixelShader*)g_menu_distort.ps, "r5_menu_distort");
+		RCache.set_Constants(&g_menu_distort.table);
+		RCache.set_Textures(g_menu_distort.tex);
 		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 		return;
@@ -1357,6 +1212,301 @@ void CRenderTarget::menu_distort_composite()
 		RendererLog(ELogCategory::Debug, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly, "VK menu: distort compositor unavailable, showing rt_menu_color unwarped");
 }
 
+//	The effects of phase_pp_chain, one function each, in the order it runs them. Gates, lazy setup and the
+//	ping-pong flip stay with the caller; a stage that moves the chain reads index `chain` and writes `dst`.
+
+//	Blur, R4's element order: h -> rt_blur_h_2, v -> rt_blur_2, h -> rt_blur_h_4, v -> rt_blur_4, h -> rt_blur_h_8,
+//	v -> rt_blur_8. blur_params = (dirX, dirY, target_w, target_h), the target's dimensions, not the screen's:
+//	pp_blur.ps steps by 1/blur_params.z or .w, so screen dims would give a quarter-strength blur at 1/4 res. Every
+//	horizontal element reads the same source, r2_RT_generic0, not a cascade off the previous octave's vertical output
+//	(blender_blur.cpp cases 0/2/4 all bind r2_RT_generic0). The blur chain does not take part in the ping-pong (the
+//	index is not flipped for it): nothing downstream reads its output as the scene image, so its source is always
+//	post_scene(): it comes first in R4's fixed order, before any stage can flip m_pp_chain.
+static void r5_phase_blur(CRenderTarget& rt)
+{
+	//	The pyramids are render-sized, so the blur draws at render size like R4's bracket around phase_blur
+	//	(r4_rendertarget_phase_combine.cpp). The source image is output-sized and is read by UV, which does not care.
+	//	The last octave's scope closes inside the next stage's zone, not this one.
+	R5_GPU_SUBZONE("pp/blur");
+	R5RenderSizeScope at_render_size;
+	const float rw = float(Device.dwWidth);
+	const float rh = float(Device.dwHeight);
+	auto blur_pass = [&](ref_rt& dst, STextureList* tex, float w_dst, float h_dst, BOOL horizontal)
+	{
+		r5_set_single_RT(dst->pRT, nullptr);
+		//	Every octave pixel is rewritten by the opaque quad below, so the old contents are dead (a discard when the draw
+		//	provably covers the whole target, the zero clear otherwise).
+		r5_open_overwrite(dst, "pp_chain blur");
+		RCache.set_VS(g_ppblur.vs);
+		r5_set_pass(g_ppblur.state, g_ppblur.ps, "r5_pp_blur", &g_ppblur.table, tex);
+		RCache.set_c("blur_params", horizontal ? 1.f : 0.f, horizontal ? 0.f : 1.f, w_dst, h_dst);
+		//	R4's quad in the destination extent this octave writes: the mounted body maps it through the same extent,
+		//	uploaded with it.
+		r5_screen_quad_draw(w_dst, h_dst,
+		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+	};
+	blur_pass(rt.rt_blur_h_2, g_ppblur.tex[R5_PPBLUR_SRC], rw * 0.5f, rh * 0.5f, TRUE);
+	blur_pass(rt.rt_blur_2, g_ppblur.tex[R5_PPBLUR_H2], rw * 0.5f, rh * 0.5f, FALSE);
+	blur_pass(rt.rt_blur_h_4, g_ppblur.tex[R5_PPBLUR_SRC], rw * 0.25f, rh * 0.25f, TRUE);
+	blur_pass(rt.rt_blur_4, g_ppblur.tex[R5_PPBLUR_H4], rw * 0.25f, rh * 0.25f, FALSE);
+	blur_pass(rt.rt_blur_h_8, g_ppblur.tex[R5_PPBLUR_SRC], rw * 0.125f, rh * 0.125f, TRUE);
+	blur_pass(rt.rt_blur_8, g_ppblur.tex[R5_PPBLUR_H8], rw * 0.125f, rh * 0.125f, FALSE);
+}
+
+static void r5_phase_pp_bloom(const ref_rt& rt_pp_bloom)
+{
+	//	Vanilla note: pp_bloom.ps is a 7-line identity stub on stock 1.5.3, so this draw is identity there and becomes
+	//	visible bloom once a mod supplies a real body; the arm runs R4's schedule either way.
+	//	rt_pp_bloom is render-sized, so it draws at render size like the blur pyramids above. The scope
+	//	closes at the end of this function, ahead of the stages that draw at output size.
+	R5_GPU_SUBZONE("pp/bloom");
+	R5RenderSizeScope at_render_size;
+	r5_set_single_RT(rt_pp_bloom->pRT, nullptr);
+	r5_open_overwrite(rt_pp_bloom, "pp_chain bloom");
+	RCache.set_VS(g_ppbloom.vs);
+	r5_set_pass(g_ppbloom.state, g_ppbloom.ps, "r5_pp_bloom", &g_ppbloom.table, g_ppbloom.tex);
+	RCache.set_c("pp_bloom_thresh", ps_pp_bloom_thresh.x, ps_pp_bloom_thresh.y,
+	             ps_pp_bloom_thresh.z, ps_pp_bloom_thresh.w);
+	RCache.set_c("pp_bloom_weight", ps_pp_bloom_weight.x, ps_pp_bloom_weight.y,
+	             ps_pp_bloom_weight.z, ps_pp_bloom_weight.w);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+//	R4's o.ssfx_core bloom arm, in place of pp_bloom.
+static void r5_phase_ssfx_bloom(CRenderTarget& rt, BOOL svp)
+{
+	//	An SVP frame clears rt_ssfx_bloom1 to zero instead of running the build, so a reader on that frame sees an
+	//	empty pyramid. This differs from R4, whose clear sits inside its own !IsSVPFrame() block and never runs: R4
+	//	leaves the last main-camera pyramid in place.
+	if (!svp)
+	{
+		//	Render-size pyramid, same bracket as the blur above.
+		R5_GPU_SUBZONE("pp/ssfx bloom");
+		R5RenderSizeScope at_render_size;
+		rt.phase_ssfx_bloom();
+	}
+	else if (r5_rt_has_image(rt.rt_ssfx_bloom1))
+	{
+		r5_set_single_RT(rt.rt_ssfx_bloom1->pRT, nullptr);
+		RenderScopeVK.ClearNextOpen("pp_chain ssfx_bloom SVP clear", 0.f);
+		RCache.set_RT_apply();
+	}
+}
+
+static void r5_phase_dof(const ref_rt& rt_dof, const ref_rt& dst, u32 chain, float w, float h)
+{
+	//	E[0] depth_of_field (blender_dof.cpp case 0): reads chain image `chain` (always post_scene() here: DoF is the
+	//	first stage in R4's fixed order that flips the chain, so `chain` is 0), writes rt_dof. Constants in R4's
+	//	packing: dof_params = (near, focus, far, sky), dof_kernel = (0.5/W*k, 0.5/H*k, k, 0).
+	Fvector3 dof;
+	g_pGamePersistent->GetCurrentDof(dof);
+	const float kx = (0.5f / w) * ps_r2_dof_kernel_size;
+	const float ky = (0.5f / h) * ps_r2_dof_kernel_size;
+
+	r5_set_single_RT(rt_dof->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/dof");
+	r5_open_overwrite(rt_dof, "pp_chain dof");
+	RCache.set_VS(g_ppdof.vs);
+	r5_set_pass(g_ppdof.state, g_ppdof.ps, "r5_depth_of_field", &g_ppdof.table,
+	            g_ppdof.tex[chain]);
+	RCache.set_c("dof_params", dof.x, dof.y, dof.z, ps_r2_dof_sky);
+	RCache.set_c("dof_kernel", kx, ky, ps_r2_dof_kernel_size, 0.f);
+	//	The deployed body declares no dof_params/dof_kernel, so the two uploads above are no-ops against its
+	//	reflection. It declares a near/focus threshold pair and a strength, and its enable gate is depth-based rather
+	//	than weapon-state-based. Leaving those thresholds unset degenerates the depth smoothstep for every on-screen
+	//	depth, so the blur weight becomes whatever the slot held and the whole frame blurs instead of the near field.
+	//	Uploaded here by name, over any standard binder the table carries.
+	extern Fvector4 ps_ssfx_wpn_dof_1;
+	extern float ps_ssfx_wpn_dof_2;
+	RCache.set_c("ssfx_wpn_dof_1", ps_ssfx_wpn_dof_1.x, ps_ssfx_wpn_dof_1.y, ps_ssfx_wpn_dof_1.z,
+	             ps_ssfx_wpn_dof_1.w);
+	//	Mounted E0 declares this as a scalar (RC_1x1): upload it with the scalar setter, as R4's typed binder does.
+	RCache.set_c(g_ppdof.table.get("ssfx_wpn_dof_2"), ps_ssfx_wpn_dof_2);
+	//	The mounted screenspace_dof.h reads screen_res for CA and aspect-correct blur taps. The same value the
+	//	standard binder uploads.
+	RCache.set_c("screen_res", float(Device.dwWidth), float(Device.dwHeight),
+	             1.f / float(Device.dwWidth), 1.f / float(Device.dwHeight));
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+
+	//	E[1] post_processing (blender_dof.cpp case 1): samplero_pepero=rt_dof, writes into the chain's destination,
+	//	which the caller then flips to (R5's ping-pong standing in for R4's u_setrt/CopyResource pair). Downstream stages
+	//	(gasmask/nightvision/smaa/combine_final) read pp_chain_src() and see DoF's output from there on.
+	r5_set_single_RT(dst->pRT, nullptr);
+	r5_open_overwrite(dst, "pp_chain dof copy");
+	RCache.set_VS(g_ppdofcopy.vs);
+	r5_set_pass(g_ppdofcopy.state, g_ppdofcopy.ps, "r5_post_processing",
+	            &g_ppdofcopy.table, g_ppdofcopy.tex);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+//	Blur/DoF per-frame enable state log: the stages' "ready"/"failed" logs fire once, at first shader compile, and say
+//	nothing about whether a given frame draws, so a missing ssfx_wpn_dof_1/2 upload would go unnoticed (nothing else
+//	correlates "blur turned on" with "player just drew a 3DSS weapon"). Edge-triggered against last frame's state and
+//	DedicatedOnly: this is per-frame-adjacent render state, not main-log material.
+static void r5_log_blur_dof_state(BOOL blur_active_now, BOOL dof_active_now)
+{
+	static BOOL s_blur_active_last = FALSE;
+	static BOOL s_dof_active_last = FALSE;
+	if (blur_active_now != s_blur_active_last || dof_active_now != s_dof_active_last)
+	{
+		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "VK pp_chain: blur %s -> %s | dof %s -> %s", s_blur_active_last ? "on" : "off",
+		    blur_active_now ? "on" : "off", s_dof_active_last ? "on" : "off", dof_active_now ? "on" : "off");
+		s_blur_active_last = blur_active_now;
+		s_dof_active_last = dof_active_now;
+	}
+	//	Value telemetry for full-frame-blur diagnosis: the mounted DoF pair (depth_of_field.ps + screenspace_dof.h) has
+	//	three blur arms driven by ssfx_wpn_dof_1/_2, script-set per weapon/UI state (ssfx_weapons_dof.script). Which arm
+	//	fires, and with what values, cannot be inferred from screenshots, so the values are logged on change
+	//	(edge-triggered: the script writes them via console at state transitions) while dof is active.
+	if (dof_active_now)
+	{
+		extern Fvector4 ps_ssfx_wpn_dof_1;
+		extern float ps_ssfx_wpn_dof_2;
+		static Fvector4 s_dof1_last = {-1.f, -1.f, -1.f, -1.f};
+		static float s_dof2_last = -1.f;
+		if (!s_dof1_last.similar(ps_ssfx_wpn_dof_1) || _abs(s_dof2_last - ps_ssfx_wpn_dof_2) > EPS)
+		{
+			s_dof1_last = ps_ssfx_wpn_dof_1;
+			s_dof2_last = ps_ssfx_wpn_dof_2;
+			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+			    "VK pp_chain: wpn_dof_1 (%.3f %.3f %.3f %.3f) wpn_dof_2 %.3f",
+			    ps_ssfx_wpn_dof_1.x, ps_ssfx_wpn_dof_1.y, ps_ssfx_wpn_dof_1.z, ps_ssfx_wpn_dof_1.w,
+			    ps_ssfx_wpn_dof_2);
+		}
+	}
+}
+
+static void r5_phase_lut(const ref_rt& dst, u32 chain)
+{
+	r5_set_single_RT(dst->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/lut");
+	r5_open_overwrite(dst, "pp_chain lut");
+	RCache.set_VS(g_lut.vs);
+	r5_set_pass(g_lut.state, g_lut.ps, "r5_pp_lut", &g_lut.table, g_lut.tex[chain]);
+	//	R4's screen quad in device pixels (the mounted vertex body maps it to clip space through the uploaded extent).
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+static void r5_phase_gasmask_dudv(const ref_rt& dst, u32 chain)
+{
+	//	Blender_gasmask_dudv.cpp's single element: reads the chain's current image and writes dst, which the caller
+	//	then flips to (R5's ping-pong for R4's u_setrt/CopyResource pair).
+	r5_set_single_RT(dst->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/gasmask dudv");
+	r5_open_overwrite(dst, "pp_chain gasmask dudv");
+	RCache.set_VS(g_ppgasmask_dudv.vs);
+	r5_set_pass(g_ppgasmask_dudv.state, g_ppgasmask_dudv.ps, "r5_gasmask_dudv",
+	            &g_ppgasmask_dudv.table, g_ppgasmask_dudv.tex[chain]);
+	RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y,
+	             ps_r2_mask_control.z, ps_r2_mask_control.w);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+static void r5_phase_gasmask_drops(const ref_rt& dst, u32 chain)
+{
+	//	Blender_gasmask_drops.cpp's single element: reads the chain's current image and writes dst, the ping-pong
+	//	shape of dudv above.
+	const float t = Device.fTimeGlobal;
+
+	r5_set_single_RT(dst->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/gasmask drops");
+	r5_open_overwrite(dst, "pp_chain gasmask drops");
+	RCache.set_VS(g_ppgasmask_drops.vs);
+	r5_set_pass(g_ppgasmask_drops.state, g_ppgasmask_drops.ps, "r5_gasmask_drops",
+	            &g_ppgasmask_drops.table, g_ppgasmask_drops.tex[chain]);
+	RCache.set_c("drops_control", ps_r2_drops_control.x, ps_r2_drops_control.y,
+	             ps_r2_drops_control.z, 0.f);
+	RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y,
+	             ps_r2_mask_control.z, ps_r2_mask_control.w);
+	//	R4's cl_times::setup (see ppgasmask_drops_init).
+	RCache.set_c("timers", t, t * 10.f, t / 10.f, _sin(t));
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+static void r5_phase_nightvision(const ref_rt& dst, u32 chain)
+{
+	const u32 gen = u32(clampr(ps_r2_nightvision, 1, 3)) - 1;
+	r5_set_single_RT(dst->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/nightvision");
+	r5_open_overwrite(dst, "pp_chain nightvision");
+	RCache.set_VS(g_nightvision[gen].vs);
+	r5_set_pass(g_nightvision[gen].state, g_nightvision[gen].ps, "r5_nightvision",
+	            &g_nightvision[gen].table, g_nightvision[gen].tex[chain]);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+static void r5_phase_heatvision(const ref_rt& dst, u32 chain)
+{
+	r5_set_single_RT(dst->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/heatvision");
+	r5_open_overwrite(dst, "pp_chain heatvision");
+	RCache.set_VS(g_heatvision.vs);
+	r5_set_pass(g_heatvision.state, g_heatvision.ps, "r5_heatvision", &g_heatvision.table,
+	            g_heatvision.tex[chain]);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+static void r5_phase_fakescope(const ref_rt& dst, u32 chain, float w, float h)
+{
+	r5_set_single_RT(dst->pRT, nullptr);
+	R5_GPU_SUBZONE("pp/fakescope");
+	r5_open_overwrite(dst, "pp_chain fakescope");
+	RCache.set_VS(g_fakescope.vs);
+	r5_set_pass(g_fakescope.state, g_fakescope.ps, "r5_fakescope", &g_fakescope.table,
+	            g_fakescope.tex[chain]);
+	//	Every constant fakescope.ps declares is uploaded here by name, over any standard binder the table carries. Read
+	//	per frame from the same cvar/engine state those binders read: these globals are game-owned, never cached across
+	//	frames.
+	extern float scope_scrollpower, scope_innerblur, scope_outerblur, scope_brightness;
+	//	Binder_fakescope_params, Blender_Recorder_StandartBinding.cpp
+	RCache.set_c("fakescope_params1", scope_scrollpower, scope_innerblur, scope_outerblur,
+	             scope_brightness);
+	extern float scope_ca, scope_fog_attack, scope_fog_mattack, scope_fog_travel;
+	//	Binder_fakescope_ca, Blender_Recorder_StandartBinding.cpp
+	RCache.set_c("fakescope_params2", scope_ca, scope_fog_attack, scope_fog_mattack,
+	             scope_fog_travel);
+	extern float scope_radius, scope_fog_radius, scope_fog_sharp;
+	//	Binder_fakescope_params3, Blender_Recorder_StandartBinding.cpp: w is a literal 0.f in R4 too (scope_drift_amount,
+	//	commented out there), not a gap of this port.
+	RCache.set_c("fakescope_params3", scope_radius, scope_fog_radius, scope_fog_sharp, 0.f);
+	//	Binder_hud_params, Blender_Recorder_StandartBinding.cpp: the same ShadersExternalData field R5 reads elsewhere.
+	RCache.set_c("m_hud_params", g_pGamePersistent->m_pGShaderConstants->hud_params);
+	//	eye_position_lerp/eye_direction_lerp: R4's per-frame exponential smoothing towards the live camera (cl_eye_PL/
+	//	cl_eye_DL, Blender_Recorder_StandartBinding.cpp). Each binder instance owns one persistent Fvector and re-lerps
+	//	it every setup() call, so the smoothing rate is per frame, not per second (R4's quirk, kept). Function-local
+	//	statics stand in for the binders' persistent members.
+	extern float scope_fog_interp;
+	static Fvector s_fakescope_eye_pos_lerp, s_fakescope_eye_dir_lerp;
+	s_fakescope_eye_pos_lerp.lerp(s_fakescope_eye_pos_lerp, Device.vCameraPosition,
+	                              scope_fog_interp);
+	s_fakescope_eye_dir_lerp.lerp(s_fakescope_eye_dir_lerp, Device.vCameraDirection,
+	                              scope_fog_interp);
+	RCache.set_c("eye_position_lerp", s_fakescope_eye_pos_lerp.x, s_fakescope_eye_pos_lerp.y,
+	             s_fakescope_eye_pos_lerp.z, 1.f);
+	RCache.set_c("eye_direction_lerp", s_fakescope_eye_dir_lerp.x, s_fakescope_eye_dir_lerp.y,
+	             s_fakescope_eye_dir_lerp.z, 0.f);
+	//	screen_res and m_VP are two more fakescope.ps constants (night_vision.h's aspect_ratio_correction() and the
+	//	eye_velocity mul(m_VP, ...) pair). The standard binders (Blender_Recorder_StandartBinding.cpp) upload the same
+	//	values: binder_screen_res (dwWidth, dwHeight, 1/dwWidth, 1/dwHeight);
+	//	binder_vp xforms.m_vp = mul(m_p, m_v), the same value as Device.mFullTransform (xrEngine/device.cpp:
+	//	mul(mProject, mView); CHudInitializer.cpp keeps mFullTransform synced to the active view/proj pair), the
+	//	set_c("m_VP", Device.mFullTransform) idiom phase_sunshafts's set_common lambda uses.
+	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
+	RCache.set_c("m_VP", Device.mFullTransform);
+	//	R4's screen quad in device pixels (the mounted vertex body maps it to clip space through the uploaded extent).
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
 //	Blur octave chain + pp-bloom source. R4's slot: after phase_bloom(), before phase_smaa() (see this function's
 //	header declaration for the call-site line).
 void CRenderTarget::phase_pp_chain()
@@ -1376,14 +1526,7 @@ void CRenderTarget::phase_pp_chain()
 	const float w = float(Device.dwWidth);
 	const float h = float(Device.dwHeight);
 
-	//	Blur, R4's element order: h -> rt_blur_h_2, v -> rt_blur_2, h -> rt_blur_h_4, v -> rt_blur_4, h -> rt_blur_h_8,
-	//	v -> rt_blur_8. blur_params = (dirX, dirY, target_w, target_h), the target's dimensions, not the screen's:
-	//	pp_blur.ps steps by 1/blur_params.z or .w, so screen dims would give a quarter-strength blur at 1/4 res. Every
-	//	horizontal element reads the same source, r2_RT_generic0, not a cascade off the previous octave's vertical output
-	//	(blender_blur.cpp cases 0/2/4 all bind r2_RT_generic0). The blur chain does not take part in the ping-pong (the
-	//	index is not flipped for it): nothing downstream reads its output as the scene image, so its source is always
-	//	post_scene(), since the reset at the top of this function runs first and nothing before blur in R4's fixed order
-	//	flips m_pp_chain. Independent latch (see ppblur_init): a blur compile failure costs blur alone, not pp_bloom below.
+	//	Blur. Independent latch (see ppblur_init): a blur compile failure costs blur alone, not pp_bloom below.
 	//	!svp: see the SVP comment above.
 	if (!svp)
 	{
@@ -1394,35 +1537,7 @@ void CRenderTarget::phase_pp_chain()
 			});
 		//	m_ppblur_ready stays true: this is a draw bypass, never a latch change.
 		if (m_ppblur_ready)
-		{
-			//	The pyramids are render-sized, so the blur draws at render size like R4's bracket around phase_blur
-			//	(r4_rendertarget_phase_combine.cpp). The source image is output-sized and is read by UV, which does not care.
-			//	The last octave's scope closes inside the next stage's zone, not this one.
-			R5_GPU_SUBZONE("pp/blur");
-			R5RenderSizeScope at_render_size;
-			const float rw = float(Device.dwWidth);
-			const float rh = float(Device.dwHeight);
-			auto blur_pass = [&](ref_rt& dst, STextureList* tex, float w_dst, float h_dst, BOOL horizontal)
-			{
-				r5_set_single_RT(dst->pRT, nullptr);
-				//	Every octave pixel is rewritten by the opaque quad below, so the old contents are dead (a discard when the draw
-				//	provably covers the whole target, the zero clear otherwise).
-				r5_open_overwrite(dst, "pp_chain blur");
-				RCache.set_VS(g_ppblur_vs);
-				r5_set_pass(g_ppblur_state, g_ppblur_ps, "r5_pp_blur", &g_ppblur_table, tex);
-				RCache.set_c("blur_params", horizontal ? 1.f : 0.f, horizontal ? 0.f : 1.f, w_dst, h_dst);
-				//	R4's quad in the destination extent this octave writes: the mounted body maps it through the same extent,
-				//	uploaded with it.
-				r5_screen_quad_draw(w_dst, h_dst,
-				                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
-			};
-			blur_pass(rt_blur_h_2, g_ppblur_tex_src, rw * 0.5f, rh * 0.5f, TRUE);
-			blur_pass(rt_blur_2, g_ppblur_tex_h2, rw * 0.5f, rh * 0.5f, FALSE);
-			blur_pass(rt_blur_h_4, g_ppblur_tex_src, rw * 0.25f, rh * 0.25f, TRUE);
-			blur_pass(rt_blur_4, g_ppblur_tex_h4, rw * 0.25f, rh * 0.25f, FALSE);
-			blur_pass(rt_blur_h_8, g_ppblur_tex_src, rw * 0.125f, rh * 0.125f, TRUE);
-			blur_pass(rt_blur_8, g_ppblur_tex_h8, rw * 0.125f, rh * 0.125f, FALSE);
-		}
+			r5_phase_blur(*this);
 	}
 
 	//	Pp-bloom runs only without the SSFX bloom option, as R4's o.ssfx_core path does; R4's other path runs it
@@ -1436,44 +1551,10 @@ void CRenderTarget::phase_pp_chain()
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: pp_bloom setup failed, pp_bloom disabled");
 			});
 		if (m_ppbloom_ready)
-		{
-			//	Vanilla note: pp_bloom.ps is a 7-line identity stub on stock 1.5.3, so this draw is identity there and becomes
-			//	visible bloom once a mod supplies a real body; the arm runs R4's schedule either way.
-			//	rt_pp_bloom is render-sized, so it draws at render size like the blur pyramids above. The scope
-			//	closes at the end of this block, ahead of the stages that draw at output size.
-			R5_GPU_SUBZONE("pp/bloom");
-			R5RenderSizeScope at_render_size;
-			r5_set_single_RT(rt_pp_bloom->pRT, nullptr);
-			r5_open_overwrite(rt_pp_bloom, "pp_chain bloom");
-			RCache.set_VS(g_ppbloom_vs);
-			r5_set_pass(g_ppbloom_state, g_ppbloom_ps, "r5_pp_bloom", &g_ppbloom_table, g_ppbloom_tex);
-			RCache.set_c("pp_bloom_thresh", ps_pp_bloom_thresh.x, ps_pp_bloom_thresh.y,
-			             ps_pp_bloom_thresh.z, ps_pp_bloom_thresh.w);
-			RCache.set_c("pp_bloom_weight", ps_pp_bloom_weight.x, ps_pp_bloom_weight.y,
-			             ps_pp_bloom_weight.z, ps_pp_bloom_weight.w);
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
-		}
+			r5_phase_pp_bloom(rt_pp_bloom);
 	}
 	else
-	{
-		//	An SVP frame clears rt_ssfx_bloom1 to zero instead of running the build, so a reader on that frame sees an
-		//	empty pyramid. This differs from R4, whose clear sits inside its own !IsSVPFrame() block and never runs: R4
-		//	leaves the last main-camera pyramid in place.
-		if (!svp)
-		{
-			//	Render-size pyramid, same bracket as the blur above.
-			R5_GPU_SUBZONE("pp/ssfx bloom");
-			R5RenderSizeScope at_render_size;
-			phase_ssfx_bloom();
-		}
-		else if (r5_rt_has_image(rt_ssfx_bloom1))
-		{
-			r5_set_single_RT(rt_ssfx_bloom1->pRT, nullptr);
-			RenderScopeVK.ClearNextOpen("pp_chain ssfx_bloom SVP clear", 0.f);
-			RCache.set_RT_apply();
-		}
-	}
+		r5_phase_ssfx_bloom(*this, svp);
 
 	//	R4's exact gate, ps_r2_ls_flags.test(R2FLAG_DOF). R2FLAG_DOF ships cleared, so r2_dof_enable 0 is the default and
 	//	the block below never runs: no shader compiles, rt_dof is never bound, m_pp_chain never flips, and the frame is
@@ -1488,93 +1569,13 @@ void CRenderTarget::phase_pp_chain()
 			});
 		if (m_ppdof_ready)
 		{
-			//	E[0] depth_of_field (blender_dof.cpp case 0): reads pp_chain_src() (always post_scene() here: DoF is the first
-			//	stage in R4's fixed order that flips the chain, so m_pp_chain is still 0), writes rt_dof. Constants in R4's
-			//	packing: dof_params = (near, focus, far, sky), dof_kernel = (0.5/W*k, 0.5/H*k, k, 0).
-			Fvector3 dof;
-			g_pGamePersistent->GetCurrentDof(dof);
-			const float kx = (0.5f / w) * ps_r2_dof_kernel_size;
-			const float ky = (0.5f / h) * ps_r2_dof_kernel_size;
-
-			r5_set_single_RT(rt_dof->pRT, nullptr);
-			R5_GPU_SUBZONE("pp/dof");
-			r5_open_overwrite(rt_dof, "pp_chain dof");
-			RCache.set_VS(g_ppdof_vs);
-			r5_set_pass(g_ppdof_state, g_ppdof_ps, "r5_depth_of_field", &g_ppdof_table,
-			            g_ppdof_tex[m_pp_chain]);
-			RCache.set_c("dof_params", dof.x, dof.y, dof.z, ps_r2_dof_sky);
-			RCache.set_c("dof_kernel", kx, ky, ps_r2_dof_kernel_size, 0.f);
-			//	The deployed body declares no dof_params/dof_kernel, so the two uploads above are no-ops against its
-			//	reflection. It declares a near/focus threshold pair and a strength, and its enable gate is depth-based rather
-			//	than weapon-state-based. Leaving those thresholds unset degenerates the depth smoothstep for every on-screen
-			//	depth, so the blur weight becomes whatever the slot held and the whole frame blurs instead of the near field.
-			//	Uploaded here by name, over any standard binder the table carries.
-			extern Fvector4 ps_ssfx_wpn_dof_1;
-			extern float ps_ssfx_wpn_dof_2;
-			RCache.set_c("ssfx_wpn_dof_1", ps_ssfx_wpn_dof_1.x, ps_ssfx_wpn_dof_1.y, ps_ssfx_wpn_dof_1.z,
-			             ps_ssfx_wpn_dof_1.w);
-			//	Mounted E0 declares this as a scalar (RC_1x1): upload it with the scalar setter, as R4's typed binder does.
-			RCache.set_c(g_ppdof_table.get("ssfx_wpn_dof_2"), ps_ssfx_wpn_dof_2);
-			//	The mounted screenspace_dof.h reads screen_res for CA and aspect-correct blur taps. The same value the
-			//	standard binder uploads.
-			RCache.set_c("screen_res", float(Device.dwWidth), float(Device.dwHeight),
-			             1.f / float(Device.dwWidth), 1.f / float(Device.dwHeight));
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
-
-			//	E[1] post_processing (blender_dof.cpp case 1): samplero_pepero=rt_dof, writes into the chain's destination and
-			//	flips (R5's ping-pong standing in for R4's u_setrt/CopyResource pair). Downstream stages (gasmask/nightvision/
-			//	smaa/combine_final) read pp_chain_src() and see DoF's output from here on.
-			r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-			r5_open_overwrite(pp_chain_dst(), "pp_chain dof copy");
-			RCache.set_VS(g_ppdofcopy_vs);
-			r5_set_pass(g_ppdofcopy_state, g_ppdofcopy_ps, "r5_post_processing",
-			            &g_ppdofcopy_table, g_ppdofcopy_tex);
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+			r5_phase_dof(rt_dof, pp_chain_dst(), m_pp_chain, w, h);
 			pp_chain_flip();
 		}
 	}
 
-	//	Blur/DoF per-frame enable state log: the "ready"/"failed" logs above fire once, at first shader compile, and say
-	//	nothing about whether a given frame draws, so a missing ssfx_wpn_dof_1/2 upload would go unnoticed (nothing else
-	//	correlates "blur turned on" with "player just drew a 3DSS weapon"). Edge-triggered against last frame's state and
-	//	DedicatedOnly: this is per-frame-adjacent render state, not main-log material.
-	{
-		const BOOL blur_active_now = !svp && m_ppblur_ready;
-		const BOOL dof_active_now =
-			ps_r2_ls_flags.test(R2FLAG_DOF) && r5_rt_has_image(rt_dof) && m_ppblur_ready && m_ppdof_ready;
-		static BOOL s_blur_active_last = FALSE;
-		static BOOL s_dof_active_last = FALSE;
-		if (blur_active_now != s_blur_active_last || dof_active_now != s_dof_active_last)
-		{
-			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			    "VK pp_chain: blur %s -> %s | dof %s -> %s", s_blur_active_last ? "on" : "off",
-			    blur_active_now ? "on" : "off", s_dof_active_last ? "on" : "off", dof_active_now ? "on" : "off");
-			s_blur_active_last = blur_active_now;
-			s_dof_active_last = dof_active_now;
-		}
-		//	Value telemetry for full-frame-blur diagnosis: the mounted DoF pair (depth_of_field.ps + screenspace_dof.h) has
-		//	three blur arms driven by ssfx_wpn_dof_1/_2, script-set per weapon/UI state (ssfx_weapons_dof.script). Which arm
-		//	fires, and with what values, cannot be inferred from screenshots, so the values are logged on change
-		//	(edge-triggered: the script writes them via console at state transitions) while dof is active.
-		if (dof_active_now)
-		{
-			extern Fvector4 ps_ssfx_wpn_dof_1;
-			extern float ps_ssfx_wpn_dof_2;
-			static Fvector4 s_dof1_last = {-1.f, -1.f, -1.f, -1.f};
-			static float s_dof2_last = -1.f;
-			if (!s_dof1_last.similar(ps_ssfx_wpn_dof_1) || _abs(s_dof2_last - ps_ssfx_wpn_dof_2) > EPS)
-			{
-				s_dof1_last = ps_ssfx_wpn_dof_1;
-				s_dof2_last = ps_ssfx_wpn_dof_2;
-				RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-				    "VK pp_chain: wpn_dof_1 (%.3f %.3f %.3f %.3f) wpn_dof_2 %.3f",
-				    ps_ssfx_wpn_dof_1.x, ps_ssfx_wpn_dof_1.y, ps_ssfx_wpn_dof_1.z, ps_ssfx_wpn_dof_1.w,
-				    ps_ssfx_wpn_dof_2);
-			}
-		}
-	}
+	r5_log_blur_dof_state(!svp && m_ppblur_ready,
+		ps_r2_ls_flags.test(R2FLAG_DOF) && r5_rt_has_image(rt_dof) && m_ppblur_ready && m_ppdof_ready);
 
 	//	The LUT stage: R4's phase_lut, unconditional (r4_rendertarget_phase_combine.cpp: `phase_lut();`, no gate), in R4's
 	//	position after DoF and before gasmask. See lut_init's header for why this reads as identity on this corpus.
@@ -1586,14 +1587,7 @@ void CRenderTarget::phase_pp_chain()
 		});
 	if (m_lut_ready)
 	{
-		r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-		R5_GPU_SUBZONE("pp/lut");
-		r5_open_overwrite(pp_chain_dst(), "pp_chain lut");
-		RCache.set_VS(g_lut_vs);
-		r5_set_pass(g_lut_state, g_lut_ps, "r5_pp_lut", &g_lut_table, g_lut_tex[m_pp_chain]);
-		//	R4's screen quad in device pixels (the mounted vertex body maps it to clip space through the uploaded extent).
-		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+		r5_phase_lut(pp_chain_dst(), m_pp_chain);
 		pp_chain_flip();
 	}
 
@@ -1611,18 +1605,7 @@ void CRenderTarget::phase_pp_chain()
 			});
 		if (m_ppgasmask_dudv_ready)
 		{
-			//	Blender_gasmask_dudv.cpp's single element: reads pp_chain_src(), writes pp_chain_dst(), flips (R5's ping-pong for
-			//	R4's u_setrt/CopyResource pair).
-			r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-			R5_GPU_SUBZONE("pp/gasmask dudv");
-			r5_open_overwrite(pp_chain_dst(), "pp_chain gasmask dudv");
-			RCache.set_VS(g_ppgasmask_dudv_vs);
-			r5_set_pass(g_ppgasmask_dudv_state, g_ppgasmask_dudv_ps, "r5_gasmask_dudv",
-			            &g_ppgasmask_dudv_table, g_ppgasmask_dudv_tex[m_pp_chain]);
-			RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y,
-			             ps_r2_mask_control.z, ps_r2_mask_control.w);
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+			r5_phase_gasmask_dudv(pp_chain_dst(), m_pp_chain);
 			pp_chain_flip();
 		}
 
@@ -1638,24 +1621,7 @@ void CRenderTarget::phase_pp_chain()
 				});
 			if (m_ppgasmask_drops_ready)
 			{
-				//	Blender_gasmask_drops.cpp's single element: reads pp_chain_src(), writes pp_chain_dst(), flips, the ping-pong
-				//	shape of dudv above.
-				const float t = Device.fTimeGlobal;
-
-				r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-				R5_GPU_SUBZONE("pp/gasmask drops");
-				r5_open_overwrite(pp_chain_dst(), "pp_chain gasmask drops");
-				RCache.set_VS(g_ppgasmask_drops_vs);
-				r5_set_pass(g_ppgasmask_drops_state, g_ppgasmask_drops_ps, "r5_gasmask_drops",
-				            &g_ppgasmask_drops_table, g_ppgasmask_drops_tex[m_pp_chain]);
-				RCache.set_c("drops_control", ps_r2_drops_control.x, ps_r2_drops_control.y,
-				             ps_r2_drops_control.z, 0.f);
-				RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y,
-				             ps_r2_mask_control.z, ps_r2_mask_control.w);
-				//	R4's cl_times::setup (see ppgasmask_drops_init).
-				RCache.set_c("timers", t, t * 10.f, t / 10.f, _sin(t));
-				r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-				                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+				r5_phase_gasmask_drops(pp_chain_dst(), m_pp_chain);
 				pp_chain_flip();
 			}
 		}
@@ -1672,15 +1638,7 @@ void CRenderTarget::phase_pp_chain()
 			});
 		if (m_nightvision_ready)
 		{
-			const u32 gen = u32(clampr(ps_r2_nightvision, 1, 3)) - 1;
-			r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-			R5_GPU_SUBZONE("pp/nightvision");
-			r5_open_overwrite(pp_chain_dst(), "pp_chain nightvision");
-			RCache.set_VS(g_nightvision_vs[gen]);
-			r5_set_pass(g_nightvision_state[gen], g_nightvision_ps[gen], "r5_nightvision",
-			            &g_nightvision_table[gen], g_nightvision_tex[gen][m_pp_chain]);
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+			r5_phase_nightvision(pp_chain_dst(), m_pp_chain);
 			pp_chain_flip();
 		}
 	}
@@ -1697,14 +1655,7 @@ void CRenderTarget::phase_pp_chain()
 			});
 		if (m_heatvision_ready)
 		{
-			r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-			R5_GPU_SUBZONE("pp/heatvision");
-			r5_open_overwrite(pp_chain_dst(), "pp_chain heatvision");
-			RCache.set_VS(g_heatvision_vs);
-			r5_set_pass(g_heatvision_state, g_heatvision_ps, "r5_heatvision", &g_heatvision_table,
-			            g_heatvision_tex[m_pp_chain]);
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+			r5_phase_heatvision(pp_chain_dst(), m_pp_chain);
 			pp_chain_flip();
 		}
 	}
@@ -1721,54 +1672,7 @@ void CRenderTarget::phase_pp_chain()
 			});
 		if (m_fakescope_ready)
 		{
-			r5_set_single_RT(pp_chain_dst()->pRT, nullptr);
-			R5_GPU_SUBZONE("pp/fakescope");
-			r5_open_overwrite(pp_chain_dst(), "pp_chain fakescope");
-			RCache.set_VS(g_fakescope_vs);
-			r5_set_pass(g_fakescope_state, g_fakescope_ps, "r5_fakescope", &g_fakescope_table,
-			            g_fakescope_tex[m_pp_chain]);
-			//	Every constant fakescope.ps declares is uploaded here by name, over any standard binder the table carries. Read
-			//	per frame from the same cvar/engine state those binders read: these globals are game-owned, never cached across
-			//	frames.
-			extern float scope_scrollpower, scope_innerblur, scope_outerblur, scope_brightness;
-			//	Binder_fakescope_params, Blender_Recorder_StandartBinding.cpp
-			RCache.set_c("fakescope_params1", scope_scrollpower, scope_innerblur, scope_outerblur,
-			             scope_brightness);
-			extern float scope_ca, scope_fog_attack, scope_fog_mattack, scope_fog_travel;
-			//	Binder_fakescope_ca, Blender_Recorder_StandartBinding.cpp
-			RCache.set_c("fakescope_params2", scope_ca, scope_fog_attack, scope_fog_mattack,
-			             scope_fog_travel);
-			extern float scope_radius, scope_fog_radius, scope_fog_sharp;
-			//	Binder_fakescope_params3, Blender_Recorder_StandartBinding.cpp: w is a literal 0.f in R4 too (scope_drift_amount,
-			//	commented out there), not a gap of this port.
-			RCache.set_c("fakescope_params3", scope_radius, scope_fog_radius, scope_fog_sharp, 0.f);
-			//	Binder_hud_params, Blender_Recorder_StandartBinding.cpp: the same ShadersExternalData field R5 reads elsewhere.
-			RCache.set_c("m_hud_params", g_pGamePersistent->m_pGShaderConstants->hud_params);
-			//	eye_position_lerp/eye_direction_lerp: R4's per-frame exponential smoothing towards the live camera (cl_eye_PL/
-			//	cl_eye_DL, Blender_Recorder_StandartBinding.cpp). Each binder instance owns one persistent Fvector and re-lerps
-			//	it every setup() call, so the smoothing rate is per frame, not per second (R4's quirk, kept). Function-local
-			//	statics stand in for the binders' persistent members.
-			extern float scope_fog_interp;
-			static Fvector s_fakescope_eye_pos_lerp, s_fakescope_eye_dir_lerp;
-			s_fakescope_eye_pos_lerp.lerp(s_fakescope_eye_pos_lerp, Device.vCameraPosition,
-			                              scope_fog_interp);
-			s_fakescope_eye_dir_lerp.lerp(s_fakescope_eye_dir_lerp, Device.vCameraDirection,
-			                              scope_fog_interp);
-			RCache.set_c("eye_position_lerp", s_fakescope_eye_pos_lerp.x, s_fakescope_eye_pos_lerp.y,
-			             s_fakescope_eye_pos_lerp.z, 1.f);
-			RCache.set_c("eye_direction_lerp", s_fakescope_eye_dir_lerp.x, s_fakescope_eye_dir_lerp.y,
-			             s_fakescope_eye_dir_lerp.z, 0.f);
-			//	screen_res and m_VP are two more fakescope.ps constants (night_vision.h's aspect_ratio_correction() and the
-			//	eye_velocity mul(m_VP, ...) pair). The standard binders (Blender_Recorder_StandartBinding.cpp) upload the same
-			//	values: binder_screen_res (dwWidth, dwHeight, 1/dwWidth, 1/dwHeight);
-			//	binder_vp xforms.m_vp = mul(m_p, m_v), the same value as Device.mFullTransform (xrEngine/device.cpp:
-			//	mul(mProject, mView); CHudInitializer.cpp keeps mFullTransform synced to the active view/proj pair), the
-			//	set_c("m_VP", Device.mFullTransform) idiom phase_sunshafts's set_common lambda uses.
-			RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
-			RCache.set_c("m_VP", Device.mFullTransform);
-			//	R4's screen quad in device pixels (the mounted vertex body maps it to clip space through the uploaded extent).
-			r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
-			                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+			r5_phase_fakescope(pp_chain_dst(), m_pp_chain, w, h);
 			pp_chain_flip();
 		}
 	}
@@ -1825,9 +1729,9 @@ BOOL CRenderTarget::smaa_init()
 		out_ps = r5_pp_corpus_compile(name, table, debug_name);
 		return VK_NULL_HANDLE != out_ps;
 	};
-	if (!pass_init("pp_smaa_ed", "r5_smaa_ed", g_smaa_ed_table, g_smaa_ed_vs, g_smaa_ed_ps) ||
-	    !pass_init("pp_smaa_bc", "r5_smaa_bc", g_smaa_bc_table, g_smaa_bc_vs, g_smaa_bc_ps) ||
-	    !pass_init("pp_smaa_nb", "r5_smaa_nb", g_smaa_nb_table, g_smaa_nb_vs, g_smaa_nb_ps))
+	if (!pass_init("pp_smaa_ed", "r5_smaa_ed", g_smaa_ed.table, g_smaa_ed.vs, g_smaa_ed.ps) ||
+	    !pass_init("pp_smaa_bc", "r5_smaa_bc", g_smaa_bc.table, g_smaa_bc.vs, g_smaa_bc.ps) ||
+	    !pass_init("pp_smaa_nb", "r5_smaa_nb", g_smaa_nb.table, g_smaa_nb.vs, g_smaa_nb.ps))
 		return FALSE;
 
 	//	One state recipe per pass, and not r5_pp_fixed_function_state, which every other corpus stage in this file uses:
@@ -1874,10 +1778,10 @@ BOOL CRenderTarget::smaa_init()
 		}
 		return vkState::Create(code);
 	};
-	g_smaa_ed_state = make_state(g_smaa_ed_table);
-	g_smaa_bc_state = make_state(g_smaa_bc_table);
-	g_smaa_nb_state = make_state(g_smaa_nb_table);
-	if (!g_smaa_ed_state || !g_smaa_bc_state || !g_smaa_nb_state)
+	g_smaa_ed.state = make_state(g_smaa_ed.table);
+	g_smaa_bc.state = make_state(g_smaa_bc.table);
+	g_smaa_nb.state = make_state(g_smaa_nb.table);
+	if (!g_smaa_ed.state || !g_smaa_bc.state || !g_smaa_nb.state)
 		return FALSE;
 
 	//	The two lookup tables, by the names R4's blender uses (blender_smaa.cpp). They ship as install textures, not a
@@ -1900,7 +1804,7 @@ BOOL CRenderTarget::smaa_init()
 		r5_bind_tex(*list, *C, ref_texture(tex));
 		return TRUE;
 	};
-	//	Two immutable s_image sources, chain index 0/1 (see g_smaa_ed_tex for why not one list mutated in place).
+	//	Two immutable s_image sources, chain index 0/1 (see g_smaa_ed.tex for why not one list mutated in place).
 	//	rt_pp_scratch may not exist (m_ppchain_ok false); slot 1 degrades to post_scene() too, as final_init's identical
 	//	guard does. m_pp_chain can only become 1 when m_ppchain_ok is true (phase_pp_chain's gate), so this is defensive.
 	CTexture* chain_src[2] = {
@@ -1908,15 +1812,15 @@ BOOL CRenderTarget::smaa_init()
 		r5_rt_has_image(rt_pp_scratch) ? rt_pp_scratch->pTexture._get() : post_scene()->pTexture._get(),
 	};
 	for (u32 c = 0; c < 2; ++c)
-		if (!bind(g_smaa_ed_table, g_smaa_ed_tex[c], "s_image", chain_src[c]))
+		if (!bind(g_smaa_ed.table, g_smaa_ed.tex[c], "s_image", chain_src[c]))
 			return FALSE;
-	if (!bind(g_smaa_bc_table, g_smaa_bc_tex, "s_edgetex", rt_smaa_edge->pTexture._get()) ||
-	    !bind(g_smaa_bc_table, g_smaa_bc_tex, "s_areatex", g_smaa_area._get()) ||
-	    !bind(g_smaa_bc_table, g_smaa_bc_tex, "s_searchtex", g_smaa_search._get()))
+	if (!bind(g_smaa_bc.table, g_smaa_bc.tex, "s_edgetex", rt_smaa_edge->pTexture._get()) ||
+	    !bind(g_smaa_bc.table, g_smaa_bc.tex, "s_areatex", g_smaa_area._get()) ||
+	    !bind(g_smaa_bc.table, g_smaa_bc.tex, "s_searchtex", g_smaa_search._get()))
 		return FALSE;
 	for (u32 c = 0; c < 2; ++c)
-		if (!bind(g_smaa_nb_table, g_smaa_nb_tex[c], "s_image", chain_src[c]) ||
-		    !bind(g_smaa_nb_table, g_smaa_nb_tex[c], "s_blendtex", rt_smaa_blend->pTexture._get()))
+		if (!bind(g_smaa_nb.table, g_smaa_nb.tex[c], "s_image", chain_src[c]) ||
+		    !bind(g_smaa_nb.table, g_smaa_nb.tex[c], "s_blendtex", rt_smaa_blend->pTexture._get()))
 			return FALSE;
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK SMAA: ready, preset %u", m_smaa_quality);
@@ -1983,33 +1887,330 @@ void CRenderTarget::phase_smaa()
 
 	//	1: colour edge detection. R4 clears this target before drawing; both clears are kept even though every pixel is
 	//	written, because a CLEAR load op costs less than the LOAD it replaces. s_image reads whatever the chain currently
-	//	holds: g_smaa_ed_tex[m_pp_chain], not a hardcoded post_scene() (m_pp_chain is 0 until a stage inside
+	//	holds: g_smaa_ed.tex[m_pp_chain], not a hardcoded post_scene() (m_pp_chain is 0 until a stage inside
 	//	phase_pp_chain() calls pp_chain_flip()).
-	begin_pass(rt_smaa_edge, TRUE, g_smaa_ed_vs);
-	r5_set_pass(g_smaa_ed_state, g_smaa_ed_ps, "r5_smaa_ed",
-	            &g_smaa_ed_table, g_smaa_ed_tex[m_pp_chain]);
+	begin_pass(rt_smaa_edge, TRUE, g_smaa_ed.vs);
+	r5_set_pass(g_smaa_ed.state, g_smaa_ed.ps, "r5_smaa_ed",
+	            &g_smaa_ed.table, g_smaa_ed.tex[m_pp_chain]);
 	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
 	r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 	                    color_rgba(0, 0, 0, 255));
 
 	//	2: blending weight calculation, against the area and search tables.
-	begin_pass(rt_smaa_blend, TRUE, g_smaa_bc_vs);
-	r5_set_pass(g_smaa_bc_state, g_smaa_bc_ps, "r5_smaa_bc",
-	            &g_smaa_bc_table, g_smaa_bc_tex);
+	begin_pass(rt_smaa_blend, TRUE, g_smaa_bc.vs);
+	r5_set_pass(g_smaa_bc.state, g_smaa_bc.ps, "r5_smaa_bc",
+	            &g_smaa_bc.table, g_smaa_bc.tex);
 	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
 	r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 	                    color_rgba(0, 0, 0, 255));
 
 	//	3: neighbourhood blending. Writes every pixel, so no clear. Same chain-indexed s_image as the edge pass: both read
 	//	the pre-antialiasing image, not just the edge/weight intermediates.
-	begin_pass(rt_smaa_out, FALSE, g_smaa_nb_vs);
-	r5_set_pass(g_smaa_nb_state, g_smaa_nb_ps, "r5_smaa_nb",
-	            &g_smaa_nb_table, g_smaa_nb_tex[m_pp_chain]);
+	begin_pass(rt_smaa_out, FALSE, g_smaa_nb.vs);
+	r5_set_pass(g_smaa_nb.state, g_smaa_nb.ps, "r5_smaa_nb",
+	            &g_smaa_nb.table, g_smaa_nb.tex[m_pp_chain]);
 	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
 	r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 	                    color_rgba(0, 0, 0, 255));
 
 	m_smaa_drew = TRUE;
+}
+
+//	The steps of phase_combine_final that need no private state of CRenderTarget, in the order it runs them.
+
+//	Binds the destination of the final combine.
+static void r5_bind_combine_target(CRenderTarget& rt)
+{
+	//	PP hand-off, R4's path: this pass writes an offscreen LDR image and phase_pp carries it to the swapchain.
+	//	pp_begin answers FALSE when it cannot guarantee that hand-off (no rt_pp, failed setup, the visualiser), and
+	//	then this pass writes the swapchain itself. Both arms draw one opaque fullscreen quad (no blend, depth, stencil
+	//	or discard) that never samples its own target, so the destination's old contents are dead. The swapchain latch
+	//	is armed only for full coverage and always dropped right after, so it
+	//	cannot outlive a set_RT_present that opened nothing.
+	if (rt.pp_begin())
+	{
+		r5_set_single_RT(rt.rt_pp->pRT, nullptr);
+		r5_open_overwrite(rt.rt_pp, "combine_2 pp");
+	}
+	else
+	{
+		const Fvector2 ov = RCache.get_ViewportSizeOverride();
+		if (!RCache.m_scissor_enabled && !(ov.x > 0.f && ov.y > 0.f))
+			FrameLoopVK.DiscardNextOpen();
+		RCache.set_RT_present();
+		(void)FrameLoopVK.TakeDiscardNextOpen();
+	}
+}
+
+//	Streams R4's quad for the mounted combine and returns its base-vertex index.
+static u32 r5_fill_final_quad()
+{
+	u32 quad_offset = 0;
+	//	R4's dynamic quad, r4_rendertarget_phase_combine.cpp: four transformed-position vertices spanning pixel
+	//	[EPS, w+EPS] x [EPS, h+EPS], uv0 running p0 to p1, and the six star taps at a constant per-axis texel delta off
+	//	uv0. Nothing here pre-transforms or pre-offsets anything: the mounted stub_notransform_aa_AA.vs does its own
+	//	`I.P.xy += 0.5` and screen_res.zw NDC map, as under R4. Streamed per frame because R4 streams it per frame and
+	//	because p0/p1/ddw/ddh are functions of the current back-buffer extent; a cached buffer would need its own resize
+	//	invalidation for no gain at four vertices.
+	struct v_aa
+	{
+		Fvector4 p;
+		Fvector2 uv0;
+		Fvector2 uv1;
+		Fvector2 uv2;
+		Fvector2 uv3;
+		Fvector2 uv4;
+		Fvector4 uv5;
+		Fvector4 uv6;
+	};
+	//	R4's own assertion: the struct above and the FVF final_init declared must agree, or every vertex past the first reads
+	//	shifted.
+	VERIFY(sizeof(v_aa) == g_final_geom->vb_stride);
+	const float qw = float(Device.dwWidth), qh = float(Device.dwHeight);
+	const float ddw = 1.f / qw, ddh = 1.f / qh;
+	Fvector2 q0, q1;
+	q0.set(.5f / qw, .5f / qh);
+	q1.set((qw + .5f) / qw, (qh + .5f) / qh);
+	v_aa* pv = (v_aa*)RCache.Vertex.Lock(4, g_final_geom->vb_stride, quad_offset);
+	//	One writer for all four corners: R4 spells out the identical uv1..uv6 arithmetic four times, each line the same
+	//	function of that corner's (u, v).
+	auto corner = [&](float px, float py, float u, float v)
+	{
+		pv->p.set(px, py, EPS, 1.f);
+		pv->uv0.set(u, v);
+		pv->uv1.set(u - ddw, v - ddh);
+		pv->uv2.set(u + ddw, v + ddh);
+		pv->uv3.set(u + ddw, v - ddh);
+		pv->uv4.set(u - ddw, v + ddh);
+		pv->uv5.set(u - ddw, v, v, u + ddw);
+		pv->uv6.set(u, v - ddh, v + ddh, u);
+		++pv;
+	};
+	corner(EPS, qh + EPS, q0.x, q1.y);
+	corner(EPS, EPS, q0.x, q0.y);
+	corner(qw + EPS, qh + EPS, q1.x, q1.y);
+	corner(qw + EPS, EPS, q1.x, q0.y);
+	RCache.Vertex.Unlock(4, g_final_geom->vb_stride);
+	return quad_offset;
+}
+
+//	Binds the mounted element of this frame: its pipeline, texture list and the quad's geometry.
+static void r5_bind_final_element(bool use_aa, BOOL bloomchain_ready, u32 chain, u32 aa)
+{
+	//	R4 picks between two already-compiled elements every frame. The distorted one is chosen only when distortion
+	//	work exists this frame, not merely because the target does.
+	const u32 final_element = RImplementation.m_distort_active ? FinalDistort : FinalPlain;
+	R5FinalPass& aa_pass = g_final_aa[final_element];
+	R5FinalPass& naa_pass = g_final_naa[final_element];
+	if (use_aa)
+	{
+		RCache.set_States(aa_pass.state);
+		RCache.set_VS(aa_pass.vs);
+		RCache.set_PS((ID3DPixelShader*)aa_pass.ps, "r5_combine_final_aa");
+		RCache.set_Constants(&aa_pass.table);
+		RCache.set_Textures(bloomchain_ready ? aa_pass.tex[chain][aa]
+		                                     : aa_pass.tex_nb[chain][aa]);
+	}
+	else
+	{
+		RCache.set_States(naa_pass.state);
+		//	The mounted VS declares a real vertex input, so this arm must bind geometry: an unset declaration is a
+		//	pipeline-build gap, not an implicit fullscreen triangle.
+		RCache.set_VS(naa_pass.vs);
+		RCache.set_PS((ID3DPixelShader*)naa_pass.ps, "r5_combine_final");
+		RCache.set_Constants(&naa_pass.table);
+		RCache.set_Textures(bloomchain_ready ? naa_pass.tex[chain][aa]
+		                                     : naa_pass.tex_nb[chain][aa]);
+	}
+	RCache.set_Geometry(g_final_geom);
+}
+
+static void r5_set_final_closure_constants(bool use_aa)
+{
+	//	Constants the mounted closure reads, by their corpus names; these uploads override any standard binder
+	//	set_Constants already ran for the same name. screen_res feeds both mounted stages off one name: the .vs reads it
+	//	out of common.h's static_globals for its `I.P.xy * screen_res.zw` NDC map, and the .ps reads the same name.
+	//	parse_vk merges them into one R_constant carrying a per-stage offset each, so a single set_c feeds both stages
+	//	(this file's cross-stage idiom). Pixel-side consumers: s_image's Load(int3(center * screen_res.xy, 0)),
+	//	apply_smart_clarity's pixel step, screenspace_common.h's ssfx_pixel_size and night_vision.h's
+	//	aspect_ratio_correction().
+	const float w = float(Device.dwWidth), h = float(Device.dwHeight);
+	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
+	//	Gbuffer_stage.h's gbuffer_load_data view-space reconstruction: the formula of R4's
+	//	binder_pos_decompress_params.
+	const float vert_tan = -1.f * tanf(deg2rad(Device.fFOV / 2.f));
+	const float horz_tan = -vert_tan / Device.fASPECT;
+	RCache.set_c("pos_decompression_params", horz_tan, vert_tan,
+	             (2.f * horz_tan) / w, (2.f * vert_tan) / h);
+	//	"ssfx_jitter" needs no manual upload, unlike the globals above: r5_corpus_shader_load's
+	//	r5_attach_standard_binders wires this name to the standard binder (Blender_Recorder_StandartBinding.cpp's
+	//	ssfx_jitter class) on this table, and set_Constants already dispatched it before this call; a manual set_c would
+	//	overwrite that real value with a stale one.
+	//	timers: Common_functions.h's noise, reached through screenspace_debanding.h's per-pixel direction hash. Same
+	//	packing cl_times uses and the same call gasmask_drops makes.
+	const float t = Device.fTimeGlobal;
+	RCache.set_c("timers", t, t * 10.f, t / 10.f, _sin(t));
+	//	Img_corrections.h: R4's auto-binder values, sourced from the same cvars.
+	RCache.set_c("pp_img_corrections", ps_r2_img_exposure, ps_r2_img_gamma,
+	             ps_r2_img_saturation, 1.f);
+	RCache.set_c("pp_img_cg", ps_r2_img_cg.x, ps_r2_img_cg.y, ps_r2_img_cg.z, 1.f);
+	//	Screenspace_lut.h's strength/group selector, all-zero by default, which makes ssfx_lut_pp's closing lerp the
+	//	identity, so a missing lut_atlas.dds costs nothing.
+	RCache.set_c("ssfx_lut", ps_ssfx_lut);
+	//	Night_vision.h's MCM-driven packing, read by compute_lens_mask (tube count, tube radius, flip-down scale), the one
+	//	thing combine_2_naa.ps uses that header for: bloom is suppressed inside the NVG tubes. Both all-zero by default,
+	//	which resolves to no tube shape and the plain blend_soft path.
+	RCache.set_c("shader_param_7", ps_dev_param_7);
+	RCache.set_c("shader_param_8", ps_dev_param_8);
+
+	//	R4's edge-AA globals, uploaded against the selected element's table only: the non-AA closure declares none.
+	if (use_aa)
+	{
+		RCache.set_c("e_barrier", ps_r2_aa_barier.x, ps_r2_aa_barier.y, ps_r2_aa_barier.z, 0.f);
+		RCache.set_c("e_weights", ps_r2_aa_weight.x, ps_r2_aa_weight.y, ps_r2_aa_weight.z, 0.f);
+		RCache.set_c("e_kernel", ps_r2_aa_kernel, ps_r2_aa_kernel, ps_r2_aa_kernel, 0.f);
+	}
+}
+
+static void r5_set_final_mblur_constants()
+{
+	//	Mblur's runtime half; see below for the full gate.
+	const bool mblur_on =
+		ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR) && RImplementation.m_history_valid;
+	//	Mblur.h's three globals, shared by the AA and mounted arms (the copy arm reflects none of them, and set_c by name
+	//	is a no-op for a name the bound table does not carry). The compile-time half of the gate is R4's:
+	//	r5_build_shader_defines emits USE_MBLUR from R2_AN_FLAG_MBLUR, so with the flag off at init mblur.h compiles its
+	//	`#ifndef USE_MBLUR` identity stub and these names do not reflect at all; toggling the flag mid-session needs the
+	//	same restart R4's compile-time variant needs. The run-time half is m_history_valid, which R4 has no equivalent of
+	//	(its m_saved_viewproj is a function static: empty on the first frame of the process, and after a level load the
+	//	last frame of the previous level); R5 has CaptureFrameHistory's contract, and because the mounted body has no runtime branch to skip
+	//	mblur, the off state is m_previous == m_current (an exactly zero texture-coordinate delta) plus a zero m_blur.
+	//	m_previous is not left holding an unvalidated m_prev_full with only m_blur zeroed: a NaN in that matrix would
+	//	survive the multiply, and NaN * 0 is NaN.
+	Fmatrix mblur_prev = Device.mProject;
+	if (mblur_on)
+	{
+		//	R4's Matrix_previous.mul(m_saved_viewproj, Device.mInvView): m_saved_viewproj there is a static local holding
+		//	last frame's Device.mFullTransform, which CaptureFrameHistory latches into m_prev_full (r5.h/this file) one
+		//	frame lagged. Device.mInvView is this frame's live, shared xrEngine state; R4 reads it live too.
+		mblur_prev.mul(RImplementation.m_prev_full, Device.mInvView);
+	}
+	RCache.set_c("m_current", Device.mProject);
+	RCache.set_c("m_previous", mblur_prev);
+	//	R4_rendertarget_phase_combine.cpp: scale halves ps_r2_mblur to convert an NDC-space (span 2) delta into a UV-space
+	//	(span 1) one, then divides by MBLUR_SAMPLES so the shader's per-step loop walks evenly spaced UV offsets from 0 to
+	//	the full velocity. Y is negated for the NDC-up/UV-down flip.
+	const float mblur_scale = mblur_on ? ps_r2_mblur / 2.f : 0.f;
+	RCache.set_c("m_blur", mblur_scale / 12.f, -mblur_scale / 12.f, 0.f, 0.f);
+}
+
+static void r5_set_final_mask_and_tonemap_constants()
+{
+	//	R4's "lvutner" upload, straight after m_blur as in R4: the combine_2 closures read mask_control
+	//	(mask-displacement/glass-reflection arms), and with no upload here the name keeps whatever an earlier pass left in
+	//	the constant ring. set_c by name is a no-op for a closure that does not declare it.
+	RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y, ps_r2_mask_control.z,
+	             ps_r2_mask_control.w);
+
+	//	Tonemap (tnmp_*) globals, R4_rendertarget_phase_combine.cpp. ps_r2_tnmp_onoff defaults to 0, and set_c by name is a
+	//	no-op for a name the bound table does not carry, so default visuals are unchanged.
+	RCache.set_c("tnmp_a", ps_r2_tnmp_a);
+	RCache.set_c("tnmp_b", ps_r2_tnmp_b);
+	RCache.set_c("tnmp_c", ps_r2_tnmp_c);
+	RCache.set_c("tnmp_d", ps_r2_tnmp_d);
+	RCache.set_c("tnmp_e", ps_r2_tnmp_e);
+	RCache.set_c("tnmp_f", ps_r2_tnmp_f);
+	RCache.set_c("tnmp_w", ps_r2_tnmp_w);
+	RCache.set_c("tnmp_exposure", ps_r2_tnmp_exposure);
+	RCache.set_c("tnmp_gamma", ps_r2_tnmp_gamma);
+	RCache.set_c("tnmp_onoff", ps_r2_tnmp_onoff);
+}
+
+//	The bloom-source capture gate, emitted from phase_combine_final at the frame's own source pick, because every
+//	earlier site can only prove the SSFX shader file exists (the o.ssfx_* FS.exist probes in r5_setup_shader_options)
+//	or that its targets allocated (ssfxbloom_init); neither says which pyramid the composite samples. `owner` is what
+//	this draw reads. The
+//	mounted body's source pick is compile-time, so ssfx_selected reads the reflection rather than the producer's
+//	readiness latch. The edge-AA bodies carry no such pick and always read core bloom. `produced` is the pyramid's own
+//	write stamp, not the session latch. Named "bloom source", not "bloom": "VK bloom:" belongs to the core chain's
+//	own setup lines (composite_bloom_init's reflection failures and "chain ready", phase_bloom's "setup failed"), a
+//	different record family, and one grep must not return both shapes. On-change only, rate-limited to 1 Hz: a steady
+//	frame says nothing, a flapping one cannot outrun the throttle, and no change is lost (the cached word advances only
+//	on an emit).
+static void r5_log_bloom_source(const ref_rt& ssfx_bloom1, BOOL dbg, bool use_aa, bool core_bound,
+                                BOOL ssfx_ready, BOOL ssfx_failed, u32 ssfx_frame)
+{
+	//	Reason codes rather than string compares: the change detector below needs an exact identity, and a code is that.
+	//	The table is the operator-facing wording, nothing else reads it.
+	enum
+	{
+		reason_clean = 0,
+		reason_visualiser,
+		reason_svp_cleared,
+		reason_producer_idle,
+		reason_shader_absent,
+		reason_aa_arm,
+		reason_setup_failed,
+		reason_pre_first_run,
+		reason_chain_unavailable,
+		reason_define_off,
+	};
+	static LPCSTR const reason_text[] = {
+		"",
+		"gbuffer visualiser - bloom bypassed",
+		"svp frame cleared the pyramid",
+		"producer idle this frame",
+		"SSFX bloom option off - core producer owns bloom",
+		"edge-AA reads core bloom",
+		"ssfx producer setup failed",
+		"ssfx producer pre-first-run",
+		"bloom chain unavailable - composite blends nothing",
+		"mounted shader does not reflect SSFX bloom - core producer owns bloom",
+	};
+
+	//	Two independent facts, deliberately not conflated. Reflection decides whether the SSFX pyramid is this draw's
+	//	source at all: a ready pyramid the compiled body cannot see is not the source. The list predicate decides whether
+	//	core bloom rides the bound list, because s_bloom is carried only by the with-bloom variant.
+	const bool ssfx_bound = ssfx_bloom1 &&
+		((use_aa ? g_final_aa : g_final_naa)[RImplementation.m_distort_active ? FinalDistort : FinalPlain]
+		     .table.get("s_ssfx_bloom") != nullptr);
+	//	Reflection, not m_ssfxbloom_ready (see this function's header).
+	const bool ssfx_selected = !dbg && !use_aa && ssfx_bound;
+	const bool produced = ssfx_frame == Device.dwFrame;
+
+	LPCSTR owner = "none";
+	u32 reason = reason_clean;
+	if (dbg)
+		reason = reason_visualiser;
+	else if (ssfx_selected)
+	{
+		owner = "ssfx";
+		if (!produced)
+			reason = RImplementation.m_svp_frame ? reason_svp_cleared : reason_producer_idle;
+	}
+	else if (!core_bound)
+		reason = reason_chain_unavailable;
+	else
+	{
+		owner = "core";
+		reason = !RImplementation.o.ssfx_bloom ? reason_shader_absent
+		       : use_aa                        ? reason_aa_arm
+		       : !ssfx_bound                   ? reason_define_off
+		       : ssfx_failed                   ? reason_setup_failed
+		                                       : reason_pre_first_run;
+	}
+
+	const u32 state = (reason << 5) | (use_aa ? 1u : 0u) | (ssfx_ready ? 2u : 0u) |
+		(ssfx_bound ? 4u : 0u) | (produced ? 8u : 0u) | (core_bound ? 16u : 0u);
+	static u32 s_bloom_state = 0xFFFFFFFFu;
+	static u32 s_bloom_last = 0;
+	if (state != s_bloom_state && RenderDebug::Throttled(s_bloom_last, 1000))
+	{
+		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "VK bloom source: owner=%s%s%s", owner,
+		    reason_text[reason][0] ? " - " : "", reason_text[reason]);
+		s_bloom_state = state;
+	}
 }
 
 //	R4's combine_2: scene + bloom into rt_pp for phase_pp, or straight onto the swapchain when the post-process is
@@ -2057,25 +2258,7 @@ void CRenderTarget::phase_combine_final()
 	const bool use_aa = r2_aa_requested && m_final_aa_ready;
 
 	const BOOL dbg = r__vkdebug_gbuffer ? TRUE : FALSE;
-	//	PP hand-off, R4's path: this pass writes an offscreen LDR image and phase_pp carries it to the swapchain.
-	//	pp_begin answers FALSE when it cannot guarantee that hand-off (no rt_pp, failed setup, the visualiser), and
-	//	then this pass writes the swapchain itself. Both arms draw one opaque fullscreen quad (no blend, depth, stencil
-	//	or discard) that never samples its own target, so the destination's old contents are dead. The swapchain latch
-	//	is armed only for full coverage and always dropped right after, so it
-	//	cannot outlive a set_RT_present that opened nothing.
-	if (pp_begin())
-	{
-		r5_set_single_RT(rt_pp->pRT, nullptr);
-		r5_open_overwrite(rt_pp, "combine_2 pp");
-	}
-	else
-	{
-		const Fvector2 ov = RCache.get_ViewportSizeOverride();
-		if (!RCache.m_scissor_enabled && !(ov.x > 0.f && ov.y > 0.f))
-			FrameLoopVK.DiscardNextOpen();
-		RCache.set_RT_present();
-		(void)FrameLoopVK.TakeDiscardNextOpen();
-	}
+	r5_bind_combine_target(*this);
 	//	The chainless list doubles as the visualiser's: either way s_bloom must not be read (not ready = undefined
 	//	memory, visualiser = residue). m_smaa_drew picks the s_image source: rt_smaa_out on frames phase_smaa ran;
 	//	otherwise m_pp_chain picks between post_scene() and rt_pp_scratch.
@@ -2092,10 +2275,6 @@ void CRenderTarget::phase_combine_final()
 		    m_pp_chain, aa,
 		    (void*)(img_for_log ? (VkImage)img_for_log->pTexture->surface_get_raw() : VK_NULL_HANDLE));
 	}
-	//	Mblur's runtime half, hoisted above the branch because every mounted arm carries mblur.h's globals. See the
-	//	upload block below for the full gate.
-	const bool mblur_on =
-		ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR) && RImplementation.m_history_valid;
 	//	Base-vertex index of the mounted quad inside the shared dynamic stream, handed back by RCache.Vertex.Lock and
 	//	consumed by the Render at the tail of this function. Stays zero on the visualiser arm, which draws the vertex-id
 	//	fullscreen triangle and never touches the stream.
@@ -2106,260 +2285,25 @@ void CRenderTarget::phase_combine_final()
 	if (dbg)
 	{
 		//	Buffer values to the screen, nothing applied.
-		RCache.set_States(g_final_copy_state);
+		RCache.set_States(g_final_copy.state);
 		RCache.set_VS(g_comp_vs);
-		RCache.set_PS((ID3DPixelShader*)g_final_copy_ps, "r5_combine_final_copy");
-		RCache.set_Constants(&g_final_copy_table);
-		RCache.set_Textures(g_final_copy_tex[m_pp_chain][aa]);
+		RCache.set_PS((ID3DPixelShader*)g_final_copy.ps, "r5_combine_final_copy");
+		RCache.set_Constants(&g_final_copy.table);
+		RCache.set_Textures(g_final_copy.tex[m_pp_chain][aa]);
 	}
 	else
 	{
-		//	R4's dynamic quad, r4_rendertarget_phase_combine.cpp: four transformed-position vertices spanning pixel
-		//	[EPS, w+EPS] x [EPS, h+EPS], uv0 running p0 to p1, and the six star taps at a constant per-axis texel delta off
-		//	uv0. Nothing here pre-transforms or pre-offsets anything: the mounted stub_notransform_aa_AA.vs does its own
-		//	`I.P.xy += 0.5` and screen_res.zw NDC map, as under R4. Streamed per frame because R4 streams it per frame and
-		//	because p0/p1/ddw/ddh are functions of the current back-buffer extent; a cached buffer would need its own resize
-		//	invalidation for no gain at four vertices.
-		struct v_aa
-		{
-			Fvector4 p;
-			Fvector2 uv0;
-			Fvector2 uv1;
-			Fvector2 uv2;
-			Fvector2 uv3;
-			Fvector2 uv4;
-			Fvector4 uv5;
-			Fvector4 uv6;
-		};
-		//	R4's own assertion: the struct above and the FVF final_init declared must agree, or every vertex past the first reads
-		//	shifted.
-		VERIFY(sizeof(v_aa) == g_final_geom->vb_stride);
-		const float qw = float(Device.dwWidth), qh = float(Device.dwHeight);
-		const float ddw = 1.f / qw, ddh = 1.f / qh;
-		Fvector2 q0, q1;
-		q0.set(.5f / qw, .5f / qh);
-		q1.set((qw + .5f) / qw, (qh + .5f) / qh);
-		v_aa* pv = (v_aa*)RCache.Vertex.Lock(4, g_final_geom->vb_stride, quad_offset);
-		//	One writer for all four corners: R4 spells out the identical uv1..uv6 arithmetic four times, each line the same
-		//	function of that corner's (u, v).
-		auto corner = [&](float px, float py, float u, float v)
-		{
-			pv->p.set(px, py, EPS, 1.f);
-			pv->uv0.set(u, v);
-			pv->uv1.set(u - ddw, v - ddh);
-			pv->uv2.set(u + ddw, v + ddh);
-			pv->uv3.set(u + ddw, v - ddh);
-			pv->uv4.set(u - ddw, v + ddh);
-			pv->uv5.set(u - ddw, v, v, u + ddw);
-			pv->uv6.set(u, v - ddh, v + ddh, u);
-			++pv;
-		};
-		corner(EPS, qh + EPS, q0.x, q1.y);
-		corner(EPS, EPS, q0.x, q0.y);
-		corner(qw + EPS, qh + EPS, q1.x, q1.y);
-		corner(qw + EPS, EPS, q1.x, q0.y);
-		RCache.Vertex.Unlock(4, g_final_geom->vb_stride);
-
-		//	R4 picks between two already-compiled elements every frame. The distorted one is chosen only when distortion
-		//	work exists this frame, not merely because the target does.
-		const u32 final_element = RImplementation.m_distort_active ? FinalDistort : FinalPlain;
-		R5FinalPass& aa_pass = g_final_aa[final_element];
-		R5FinalPass& naa_pass = g_final_naa[final_element];
-		if (use_aa)
-		{
-			RCache.set_States(aa_pass.state);
-			RCache.set_VS(aa_pass.vs);
-			RCache.set_PS((ID3DPixelShader*)aa_pass.ps, "r5_combine_final_aa");
-			RCache.set_Constants(&aa_pass.table);
-			RCache.set_Textures(m_bloomchain_ready ? aa_pass.tex[m_pp_chain][aa]
-			                                       : aa_pass.tex_nb[m_pp_chain][aa]);
-		}
-		else
-		{
-			RCache.set_States(naa_pass.state);
-			//	The mounted VS declares a real vertex input, so this arm must bind geometry: an unset declaration is a
-			//	pipeline-build gap, not an implicit fullscreen triangle.
-			RCache.set_VS(naa_pass.vs);
-			RCache.set_PS((ID3DPixelShader*)naa_pass.ps, "r5_combine_final");
-			RCache.set_Constants(&naa_pass.table);
-			RCache.set_Textures(m_bloomchain_ready ? naa_pass.tex[m_pp_chain][aa]
-			                                       : naa_pass.tex_nb[m_pp_chain][aa]);
-		}
-		RCache.set_Geometry(g_final_geom);
-		//	Constants the mounted closure reads, by their corpus names; these uploads override any standard binder
-		//	set_Constants already ran for the same name. screen_res feeds both mounted stages off one name: the .vs reads it
-		//	out of common.h's static_globals for its `I.P.xy * screen_res.zw` NDC map, and the .ps reads the same name.
-		//	parse_vk merges them into one R_constant carrying a per-stage offset each, so a single set_c feeds both stages
-		//	(this file's cross-stage idiom). Pixel-side consumers: s_image's Load(int3(center * screen_res.xy, 0)),
-		//	apply_smart_clarity's pixel step, screenspace_common.h's ssfx_pixel_size and night_vision.h's
-		//	aspect_ratio_correction().
-		const float w = float(Device.dwWidth), h = float(Device.dwHeight);
-		RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
-		//	Gbuffer_stage.h's gbuffer_load_data view-space reconstruction: the formula of R4's
-		//	binder_pos_decompress_params.
-		const float vert_tan = -1.f * tanf(deg2rad(Device.fFOV / 2.f));
-		const float horz_tan = -vert_tan / Device.fASPECT;
-		RCache.set_c("pos_decompression_params", horz_tan, vert_tan,
-		             (2.f * horz_tan) / w, (2.f * vert_tan) / h);
-		//	"ssfx_jitter" needs no manual upload, unlike the globals above: r5_corpus_shader_load's
-		//	r5_attach_standard_binders wires this name to the standard binder (Blender_Recorder_StandartBinding.cpp's
-		//	ssfx_jitter class) on this table, and set_Constants already dispatched it before this call; a manual set_c would
-		//	overwrite that real value with a stale one.
-		//	timers: Common_functions.h's noise, reached through screenspace_debanding.h's per-pixel direction hash. Same
-		//	packing cl_times uses and the same call gasmask_drops makes.
-		const float t = Device.fTimeGlobal;
-		RCache.set_c("timers", t, t * 10.f, t / 10.f, _sin(t));
-		//	Img_corrections.h: R4's auto-binder values, sourced from the same cvars.
-		RCache.set_c("pp_img_corrections", ps_r2_img_exposure, ps_r2_img_gamma,
-		             ps_r2_img_saturation, 1.f);
-		RCache.set_c("pp_img_cg", ps_r2_img_cg.x, ps_r2_img_cg.y, ps_r2_img_cg.z, 1.f);
-		//	Screenspace_lut.h's strength/group selector, all-zero by default, which makes ssfx_lut_pp's closing lerp the
-		//	identity, so a missing lut_atlas.dds costs nothing.
-		RCache.set_c("ssfx_lut", ps_ssfx_lut);
-		//	Night_vision.h's MCM-driven packing, read by compute_lens_mask (tube count, tube radius, flip-down scale), the one
-		//	thing combine_2_naa.ps uses that header for: bloom is suppressed inside the NVG tubes. Both all-zero by default,
-		//	which resolves to no tube shape and the plain blend_soft path.
-		RCache.set_c("shader_param_7", ps_dev_param_7);
-		RCache.set_c("shader_param_8", ps_dev_param_8);
-
-		//	R4's edge-AA globals, uploaded against the selected element's table only: the non-AA closure declares none.
-		if (use_aa)
-		{
-			RCache.set_c("e_barrier", ps_r2_aa_barier.x, ps_r2_aa_barier.y, ps_r2_aa_barier.z, 0.f);
-			RCache.set_c("e_weights", ps_r2_aa_weight.x, ps_r2_aa_weight.y, ps_r2_aa_weight.z, 0.f);
-			RCache.set_c("e_kernel", ps_r2_aa_kernel, ps_r2_aa_kernel, ps_r2_aa_kernel, 0.f);
-		}
+		quad_offset = r5_fill_final_quad();
+		r5_bind_final_element(use_aa, m_bloomchain_ready, m_pp_chain, aa);
+		r5_set_final_closure_constants(use_aa);
 	}
-	//	Mblur.h's three globals, shared by the AA and mounted arms (the copy arm reflects none of them, and set_c by name
-	//	is a no-op for a name the bound table does not carry). The compile-time half of the gate is R4's:
-	//	r5_build_shader_defines emits USE_MBLUR from R2_AN_FLAG_MBLUR, so with the flag off at init mblur.h compiles its
-	//	`#ifndef USE_MBLUR` identity stub and these names do not reflect at all; toggling the flag mid-session needs the
-	//	same restart R4's compile-time variant needs. The run-time half is m_history_valid, which R4 has no equivalent of
-	//	(its m_saved_viewproj is a function static: empty on the first frame of the process, and after a level load the
-	//	last frame of the previous level); R5 has CaptureFrameHistory's contract, and because the mounted body has no runtime branch to skip
-	//	mblur, the off state is m_previous == m_current (an exactly zero texture-coordinate delta) plus a zero m_blur.
-	//	m_previous is not left holding an unvalidated m_prev_full with only m_blur zeroed: a NaN in that matrix would
-	//	survive the multiply, and NaN * 0 is NaN.
-	Fmatrix mblur_prev = Device.mProject;
-	if (mblur_on)
-	{
-		//	R4's Matrix_previous.mul(m_saved_viewproj, Device.mInvView): m_saved_viewproj there is a static local holding
-		//	last frame's Device.mFullTransform, which CaptureFrameHistory latches into m_prev_full (r5.h/this file) one
-		//	frame lagged. Device.mInvView is this frame's live, shared xrEngine state; R4 reads it live too.
-		mblur_prev.mul(RImplementation.m_prev_full, Device.mInvView);
-	}
-	RCache.set_c("m_current", Device.mProject);
-	RCache.set_c("m_previous", mblur_prev);
-	//	R4_rendertarget_phase_combine.cpp: scale halves ps_r2_mblur to convert an NDC-space (span 2) delta into a UV-space
-	//	(span 1) one, then divides by MBLUR_SAMPLES so the shader's per-step loop walks evenly spaced UV offsets from 0 to
-	//	the full velocity. Y is negated for the NDC-up/UV-down flip.
-	const float mblur_scale = mblur_on ? ps_r2_mblur / 2.f : 0.f;
-	RCache.set_c("m_blur", mblur_scale / 12.f, -mblur_scale / 12.f, 0.f, 0.f);
+	r5_set_final_mblur_constants();
+	r5_set_final_mask_and_tonemap_constants();
 
-	//	R4's "lvutner" upload, straight after m_blur in the same block: the combine_2 closures read mask_control
-	//	(mask-displacement/glass-reflection arms), and with no upload here the name keeps whatever an earlier pass left in
-	//	the constant ring. set_c by name is a no-op for a closure that does not declare it.
-	RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y, ps_r2_mask_control.z,
-	             ps_r2_mask_control.w);
-
-	//	Tonemap (tnmp_*) globals, R4_rendertarget_phase_combine.cpp. ps_r2_tnmp_onoff defaults to 0, and set_c by name is a
-	//	no-op for a name the bound table does not carry, so default visuals are unchanged.
-	RCache.set_c("tnmp_a", ps_r2_tnmp_a);
-	RCache.set_c("tnmp_b", ps_r2_tnmp_b);
-	RCache.set_c("tnmp_c", ps_r2_tnmp_c);
-	RCache.set_c("tnmp_d", ps_r2_tnmp_d);
-	RCache.set_c("tnmp_e", ps_r2_tnmp_e);
-	RCache.set_c("tnmp_f", ps_r2_tnmp_f);
-	RCache.set_c("tnmp_w", ps_r2_tnmp_w);
-	RCache.set_c("tnmp_exposure", ps_r2_tnmp_exposure);
-	RCache.set_c("tnmp_gamma", ps_r2_tnmp_gamma);
-	RCache.set_c("tnmp_onoff", ps_r2_tnmp_onoff);
-
-	//	The bloom-source capture gate, emitted here at the frame's own source pick, because every earlier site can only
-	//	prove the SSFX shader file exists (the o.ssfx_* FS.exist probes in r5_setup_shader_options) or that its targets
-	//	allocated (ssfxbloom_init); neither says which pyramid the composite samples. `owner` is what this draw reads. The
-	//	mounted body's source pick is compile-time, so ssfx_selected reads the reflection rather than the producer's
-	//	readiness latch. The edge-AA bodies carry no such pick and always read core bloom. `produced` is the pyramid's own
-	//	write stamp, not the session latch. Named "bloom source", not "bloom": "VK bloom:" belongs to the core chain's
-	//	own setup lines (composite_bloom_init's reflection failures and "chain ready", phase_bloom's "setup failed"), a
-	//	different record family, and one grep must not return both shapes. On-change only, rate-limited to 1 Hz: a steady
-	//	frame says nothing, a flapping one cannot outrun the throttle, and no change is lost (the cached word advances only
-	//	on an emit).
 	if (RenderDebug::Enabled())
-	{
-		//	Reason codes rather than string compares: the change detector below needs an exact identity, and a code is that.
-		//	The table is the operator-facing wording, nothing else reads it.
-		enum
-		{
-			reason_clean = 0,
-			reason_visualiser,
-			reason_svp_cleared,
-			reason_producer_idle,
-			reason_shader_absent,
-			reason_aa_arm,
-			reason_setup_failed,
-			reason_pre_first_run,
-			reason_chain_unavailable,
-			reason_define_off,
-		};
-		static LPCSTR const reason_text[] = {
-			"",
-			"gbuffer visualiser - bloom bypassed",
-			"svp frame cleared the pyramid",
-			"producer idle this frame",
-			"SSFX bloom option off - core producer owns bloom",
-			"edge-AA reads core bloom",
-			"ssfx producer setup failed",
-			"ssfx producer pre-first-run",
-			"bloom chain unavailable - composite blends nothing",
-			"mounted shader does not reflect SSFX bloom - core producer owns bloom",
-		};
+		r5_log_bloom_source(rt_ssfx_bloom1, dbg, use_aa, m_bloomchain_ready, m_ssfxbloom_ready, m_ssfxbloom_failed,
+		                    m_ssfxbloom_frame);
 
-		//	Two independent facts, deliberately not conflated. Reflection decides whether the SSFX pyramid is this draw's
-		//	source at all: a ready pyramid the compiled body cannot see is not the source. The list predicate decides whether
-		//	core bloom rides the bound list, because s_bloom is carried only by the with-bloom variant.
-		const bool core_bound = m_bloomchain_ready;
-		const bool ssfx_bound = rt_ssfx_bloom1 &&
-			((use_aa ? g_final_aa : g_final_naa)[RImplementation.m_distort_active ? FinalDistort : FinalPlain]
-			     .table.get("s_ssfx_bloom") != nullptr);
-		//	Reflection, not m_ssfxbloom_ready (see this block's header).
-		const bool ssfx_selected = !dbg && !use_aa && ssfx_bound;
-		const bool produced = m_ssfxbloom_frame == Device.dwFrame;
-
-		LPCSTR owner = "none";
-		u32 reason = reason_clean;
-		if (dbg)
-			reason = reason_visualiser;
-		else if (ssfx_selected)
-		{
-			owner = "ssfx";
-			if (!produced)
-				reason = RImplementation.m_svp_frame ? reason_svp_cleared : reason_producer_idle;
-		}
-		else if (!core_bound)
-			reason = reason_chain_unavailable;
-		else
-		{
-			owner = "core";
-			reason = !RImplementation.o.ssfx_bloom ? reason_shader_absent
-			       : use_aa                        ? reason_aa_arm
-			       : !ssfx_bound                   ? reason_define_off
-			       : m_ssfxbloom_failed            ? reason_setup_failed
-			                                       : reason_pre_first_run;
-		}
-
-		const u32 state = (reason << 5) | (use_aa ? 1u : 0u) | (m_ssfxbloom_ready ? 2u : 0u) |
-			(ssfx_bound ? 4u : 0u) | (produced ? 8u : 0u) | (core_bound ? 16u : 0u);
-		static u32 s_bloom_state = 0xFFFFFFFFu;
-		static u32 s_bloom_last = 0;
-		if (state != s_bloom_state && RenderDebug::Throttled(s_bloom_last, 1000))
-		{
-			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			    "VK bloom source: owner=%s%s%s", owner,
-			    reason_text[reason][0] ? " - " : "", reason_text[reason]);
-			s_bloom_state = state;
-		}
-	}
 	//	Gamma/brightness/contrast grading is not applied here: r5_output_grade_apply() grades the swapchain after the UI,
 	//	once per frame. Two draw conventions, one per geometry: both mounted arms issue R4's indexed call (base vertex
 	//	quad_offset, min-index 0, four vertices, start-index 0, two triangles out of RCache.QuadIB). The visualiser keeps
@@ -2406,20 +2350,12 @@ struct R5_TL_2c3uv
 //
 //	The colour-mapped element is optional: an install without that body keeps the plain arm and never colour-maps. A
 //	null module is the "no colour map" state and the draw gates on it. Everything else here fails as a unit.
-static VkShaderModule g_pp_ps = VK_NULL_HANDLE;
-static vkState* g_pp_state = nullptr;
-static R_constant_table g_pp_table;
-static SVS* g_pp_vs = nullptr;
-static STextureList* g_pp_tex = nullptr;
+static R5Pass<> g_pp_plain;
 static ref_geom g_pp_geom;
-static VkShaderModule g_ppcm_ps = VK_NULL_HANDLE;
-static vkState* g_ppcm_state = nullptr;
-static R_constant_table g_ppcm_table;
-static SVS* g_ppcm_vs = nullptr;
 //	Two alternating colour-map lists, never one mutated in place: a texture list is rebound only when its pointer
 //	changes, so an effector repointing the gradients while the colour map stays armed would keep the previous frame's
 //	gradients if only content changed. The plain list is exempt: its content never changes after init.
-static STextureList* g_ppcm_tex[2] = {nullptr, nullptr};
+static R5Pass<STextureList*[2]> g_ppcm;
 static u32 g_ppcm_cur = 0;
 static u32 g_ppcm_grad0_slot = 0, g_ppcm_grad1_slot = 0;
 static ref_texture g_pp_noise;
@@ -2435,11 +2371,11 @@ BOOL CRenderTarget::pp_init()
 
 	//	Postprocess.ps (R4's E[0], the plain element) paired with the mounted r3\stub_notransform_postpr.vs, the .vs
 	//	postprocess.s names. Hard requirement.
-	g_pp_vs = r5_corpus_vs("stub_notransform_postpr", "r5_pp_vs", g_pp_table, g_pp_vs);
-	if (!g_pp_vs)
+	g_pp_plain.vs = r5_corpus_vs("stub_notransform_postpr", "r5_pp_vs", g_pp_plain.table, g_pp_plain.vs);
+	if (!g_pp_plain.vs)
 		return FALSE;
-	g_pp_ps = r5_pp_corpus_compile("postprocess", g_pp_table, "r5_pp");
-	if (VK_NULL_HANDLE == g_pp_ps)
+	g_pp_plain.ps = r5_pp_corpus_compile("postprocess", g_pp_plain.table, "r5_pp");
+	if (VK_NULL_HANDLE == g_pp_plain.ps)
 		return FALSE;
 	//	Smp_rtlinear: clamped bilinear on the LDR image. Bilinear is what makes set_blur a blur at all: the blur term in
 	//	R4's r0/r1 pair lands the read between texels, so the filter averages the 2x2 (postprocess.s asks for clamp +
@@ -2448,7 +2384,7 @@ BOOL CRenderTarget::pp_init()
 	//	one row of fx\fx_noise2 across the frame, and that texture (unlike this file's ~30 render-target fetches) carries a
 	//	mip chain; R4's common_samplers.h declares it MIN/MAG/MIP all LINEAR. r5_pp_prog_samplers programs those two
 	//	recipes by name.
-	if (!r5_pp_fixed_function_state(g_pp_table, "smp_rtlinear", g_pp_state))
+	if (!r5_pp_fixed_function_state(g_pp_plain.table, "smp_rtlinear", g_pp_plain.state))
 		return FALSE;
 
 	//	Postprocess.s's texture, through the ordinary registry.
@@ -2468,7 +2404,6 @@ BOOL CRenderTarget::pp_init()
 	auto bind_base = [this](R_constant_table& table, STextureList* list) -> BOOL
 	{
 		R_constant* c_b0 = table.get("s_base0");
-		R_constant* c_b1 = table.get("s_base1");
 		R_constant* c_nse = table.get("s_noise");
 		if (!c_b0 || !c_nse)
 		{
@@ -2476,14 +2411,13 @@ BOOL CRenderTarget::pp_init()
 			return FALSE;
 		}
 		r5_bind_tex(*list, *c_b0, rt_pp->pTexture);
-		if (c_b1)
-			r5_bind_tex(*list, *c_b1, rt_pp->pTexture);
+		r5_bind_rt(*list, table, "s_base1", rt_pp);
 		r5_bind_tex(*list, *c_nse, g_pp_noise);
 		return TRUE;
 	};
 
-	g_pp_tex = xr_new<STextureList>();
-	if (!bind_base(g_pp_table, g_pp_tex))
+	g_pp_plain.tex = xr_new<STextureList>();
+	if (!bind_base(g_pp_plain.table, g_pp_plain.tex))
 		return FALSE;
 
 	//	R4's g_postprocess: the exact FVF code, the shared dynamic vertex stream and the shared quad index buffer.
@@ -2500,18 +2434,18 @@ BOOL CRenderTarget::pp_init()
 	//	Postprocess_cm.ps (R4's E[4]): its own table/state and its own instance of the same mounted stub, because a different
 	//	body reflects different slots and the vertex stage's reflection has to land in that element's own table; optional,
 	//	per the globals' header.
-	g_ppcm_vs = r5_corpus_vs("stub_notransform_postpr", "r5_pp_cm_vs", g_ppcm_table, g_ppcm_vs);
-	bool cm_ok = nullptr != g_ppcm_vs;
+	g_ppcm.vs = r5_corpus_vs("stub_notransform_postpr", "r5_pp_cm_vs", g_ppcm.table, g_ppcm.vs);
+	bool cm_ok = nullptr != g_ppcm.vs;
 	if (cm_ok)
 	{
-		g_ppcm_ps = r5_pp_corpus_compile("postprocess_cm", g_ppcm_table, "r5_pp_cm");
-		cm_ok = VK_NULL_HANDLE != g_ppcm_ps;
+		g_ppcm.ps = r5_pp_corpus_compile("postprocess_cm", g_ppcm.table, "r5_pp_cm");
+		cm_ok = VK_NULL_HANDLE != g_ppcm.ps;
 	}
-	cm_ok = cm_ok && !!r5_pp_fixed_function_state(g_ppcm_table, "smp_rtlinear", g_ppcm_state);
+	cm_ok = cm_ok && !!r5_pp_fixed_function_state(g_ppcm.table, "smp_rtlinear", g_ppcm.state);
 	if (cm_ok)
 	{
-		R_constant* c_g0 = g_ppcm_table.get("s_grad0");
-		R_constant* c_g1 = g_ppcm_table.get("s_grad1");
+		R_constant* c_g0 = g_ppcm.table.get("s_grad0");
+		R_constant* c_g1 = g_ppcm.table.get("s_grad1");
 		cm_ok = c_g0 && c_g1;
 		if (cm_ok)
 		{
@@ -2520,25 +2454,25 @@ BOOL CRenderTarget::pp_init()
 			//	every frame the CM arm is live.
 			g_ppcm_grad0_slot = u32(c_g0->samp.index);
 			g_ppcm_grad1_slot = u32(c_g1->samp.index);
-			for (STextureList*& list : g_ppcm_tex)
+			for (STextureList*& list : g_ppcm.tex)
 			{
 				list = xr_new<STextureList>();
-				cm_ok = bind_base(g_ppcm_table, list) && cm_ok;
-				list->push_back(std::make_pair(g_ppcm_grad0_slot, r5_pp.get_cm_tex0()));
-				list->push_back(std::make_pair(g_ppcm_grad1_slot, r5_pp.get_cm_tex1()));
+				cm_ok = bind_base(g_ppcm.table, list) && cm_ok;
+				r5_bind_tex(*list, *c_g0, r5_pp.get_cm_tex0());
+				r5_bind_tex(*list, *c_g1, r5_pp.get_cm_tex1());
 			}
 		}
 	}
 	if (!cm_ok)
 	{
-		//	Retired rather than half-live: phase_pp gates the CM arm on g_ppcm_ps, so a null module is the "no colour map"
+		//	Retired rather than half-live: phase_pp gates the CM arm on g_ppcm.ps, so a null module is the "no colour map"
 		//	state.
-		r5_destroy_module(g_ppcm_ps);
-		for (STextureList*& list : g_ppcm_tex)
+		r5_destroy_module(g_ppcm.ps);
+		for (STextureList*& list : g_ppcm.tex)
 			xr_delete(list);
-		g_ppcm_table.clear();
-		r5_release_state(g_ppcm_state);
-		g_ppcm_vs = nullptr;
+		g_ppcm.table.clear();
+		r5_release_state(g_ppcm.state);
+		g_ppcm.vs = nullptr;
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 		    "VK pp: colour-map element unavailable - postprocess runs without it");
 	}
@@ -2639,13 +2573,13 @@ void CRenderTarget::phase_pp()
 
 	//	Pick R4's E[4] element only when armed (its u_need_CM threshold) and refresh its two
 	//	grad entries from whatever cm_tex0/cm_tex1 currently resolve to: ping-ponging the pointer is what makes
-	//	CBackend::set_Textures see a real change (see g_ppcm_tex). A null g_ppcm_ps means the element never compiled, so
+	//	CBackend::set_Textures see a real change (see g_ppcm.tex). A null g_ppcm.ps means the element never compiled, so
 	//	the plain arm runs and the colour map is absent.
-	const bool cm_armed = r5_pp.cm_influence > 0.001f && VK_NULL_HANDLE != g_ppcm_ps;
-	STextureList* pp_tex = g_pp_tex;
+	const bool cm_armed = r5_pp.cm_influence > 0.001f && VK_NULL_HANDLE != g_ppcm.ps;
+	STextureList* pp_tex = g_pp_plain.tex;
 	if (cm_armed)
 	{
-		STextureList* list = g_ppcm_tex[g_ppcm_cur];
+		STextureList* list = g_ppcm.tex[g_ppcm_cur];
 		g_ppcm_cur ^= 1;
 		for (auto& kv : *list)
 		{
@@ -2657,7 +2591,7 @@ void CRenderTarget::phase_pp()
 		pp_tex = list;
 	}
 	RCache.set_RT_present();
-	RCache.set_States(cm_armed ? g_ppcm_state : g_pp_state);
+	RCache.set_States(cm_armed ? g_ppcm.state : g_pp_plain.state);
 	//	R4's TL_2c3uv fill. The quad is in pixel space of the presented target and the mounted stub maps it through
 	//	screen_res (the +0.5 bias and the y flip are the stub's own). gblend/nblend are R4's 8-bit alpha packing, and
 	//	subst_alpha puts them in the two D3DCOLORs the stub swizzles .bgra on the way in.
@@ -2687,9 +2621,9 @@ void CRenderTarget::phase_pp()
 	//	Set_Geometry before set_VS, for the reason r5_corpus_vs's header gives: a mounted VS has a non-empty input
 	//	signature and the pipeline pairs it against the bound declaration.
 	RCache.set_Geometry(g_pp_geom);
-	RCache.set_VS(cm_armed ? g_ppcm_vs : g_pp_vs);
-	RCache.set_PS((ID3DPixelShader*)(cm_armed ? g_ppcm_ps : g_pp_ps), cm_armed ? "r5_pp_cm" : "r5_pp");
-	RCache.set_Constants(cm_armed ? &g_ppcm_table : &g_pp_table);
+	RCache.set_VS(cm_armed ? g_ppcm.vs : g_pp_plain.vs);
+	RCache.set_PS((ID3DPixelShader*)(cm_armed ? g_ppcm.ps : g_pp_plain.ps), cm_armed ? "r5_pp_cm" : "r5_pp");
+	RCache.set_Constants(cm_armed ? &g_ppcm.table : &g_pp_plain.table);
 	RCache.set_Textures(pp_tex);
 	//	The mounted stub reads screen_res.zw to reach clip space. R4 feeds it from Device.dwWidth/dwHeight (cl_screen_res,
 	//	Blender_Recorder_StandartBinding.cpp), also the extent this pass's target has: phase_pp draws into the presented RT.
@@ -2700,59 +2634,15 @@ void CRenderTarget::phase_pp()
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 }
 
-//	Chunk of r5_composite_shutdown, called from it at the same point in the order.
+//	Chunk of r5_composite_shutdown: the quads and textures the post chain holds beside its passes.
 void r5_pp_release_final()
 {
-	r5_destroy_module(g_final_copy_ps);
-	g_final_copy_table.clear();
-	for (STextureList*(&row)[2] : g_final_copy_tex)
-		for (STextureList*& list : row)
-			xr_delete(list);
-	//	Both elements of each mounted final combine (edge-AA and non-AA). The vertex handles are borrowed from the pool its
-	//	own shutdown drains first, so only the dangling pointers are left to clear here.
-	R5FinalPass* const final_families[2] = {g_final_aa, g_final_naa};
-	for (R5FinalPass* passes : final_families)
-		for (u32 element = FinalPlain; element < FinalElementCount; ++element)
-		{
-			R5FinalPass& pass = passes[element];
-			r5_destroy_module(pass.ps);
-			pass.table.clear();
-			for (STextureList*(&row)[2] : pass.tex)
-				for (STextureList*& list : row)
-					xr_delete(list);
-			for (STextureList*(&row)[2] : pass.tex_nb)
-				for (STextureList*& list : row)
-					xr_delete(list);
-			r5_release_state(pass.state);
-			pass.vs = nullptr;
-		}
-	r5_release_state(g_final_copy_state);
 	g_final_geom = 0;
 	g_final_lut_atlas = 0;
 	g_final_lens_dirt = 0;
 	g_final_noise_1 = 0;
-
-	//	The edge-antialias set retires with the rest of the post chain. Its own shutdown leaves the vertex handles and the
-	//	quad alone, so they are cleared here: the pool drain above already reclaimed the slots, which must not be handed
-	//	back as reusable.
-	r5_smaa_shutdown();
 	g_smaa_area = 0;
 	g_smaa_search = 0;
-	g_smaa_ed_vs = nullptr;
-	g_smaa_bc_vs = nullptr;
-	g_smaa_nb_vs = nullptr;
-
-	r5_destroy_module(g_pp_ps);
-	r5_destroy_module(g_ppcm_ps);
-	g_pp_table.clear();
-	g_ppcm_table.clear();
-	xr_delete(g_pp_tex);
-	for (STextureList*& list : g_ppcm_tex)
-		xr_delete(list);
-	r5_release_state(g_pp_state);
-	r5_release_state(g_ppcm_state);
-	g_pp_vs = nullptr;
-	g_ppcm_vs = nullptr;
 	g_pp_geom.destroy();
 	g_pp_noise = 0;
 }
@@ -2825,10 +2715,10 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	if (rt.m_pp_ready)
 	{
 		const SDeclaration* pp_decl = g_pp_geom ? g_pp_geom->dcl._get() : nullptr;
-		r5_pp_prewarm_emit(emit, ctx, g_pp_vs, g_pp_ps, g_pp_state, pp_decl, &g_pp_table, "r5_pp", swap_format);
+		r5_pp_prewarm_emit(emit, ctx, g_pp_plain.vs, g_pp_plain.ps, g_pp_plain.state, pp_decl, &g_pp_plain.table, "r5_pp", swap_format);
 		//	Null module = the colour-map element never compiled (pp_init retired it).
-		if (VK_NULL_HANDLE != g_ppcm_ps)
-			r5_pp_prewarm_emit(emit, ctx, g_ppcm_vs, g_ppcm_ps, g_ppcm_state, pp_decl, &g_ppcm_table, "r5_pp_cm",
+		if (VK_NULL_HANDLE != g_ppcm.ps)
+			r5_pp_prewarm_emit(emit, ctx, g_ppcm.vs, g_ppcm.ps, g_ppcm.state, pp_decl, &g_ppcm.table, "r5_pp_cm",
 			                   swap_format);
 	}
 
@@ -2864,8 +2754,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			}
 			//	G-buffer visualiser arm: vertex-id triangle, no declaration; pp_begin refuses the frame under it, so it draws only to
 			//	the swapchain.
-			r5_pp_prewarm_emit(emit, ctx, g_comp_vs, g_final_copy_ps, g_final_copy_state, nullptr,
-			                   &g_final_copy_table, "r5_combine_final_copy", swap_format);
+			r5_pp_prewarm_emit(emit, ctx, g_comp_vs, g_final_copy.ps, g_final_copy.state, nullptr,
+			                   &g_final_copy.table, "r5_combine_final_copy", swap_format);
 		}
 	}
 
@@ -2899,7 +2789,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 		if (rt.m_ppblur_ready)
 			for (const ref_rt* dst : {&rt.rt_blur_h_2, &rt.rt_blur_2, &rt.rt_blur_h_4, &rt.rt_blur_4, &rt.rt_blur_h_8,
 			                          &rt.rt_blur_8})
-				r5_pp_prewarm_emit(emit, ctx, g_ppblur_vs, g_ppblur_ps, g_ppblur_state, screen_decl, &g_ppblur_table,
+				r5_pp_prewarm_emit(emit, ctx, g_ppblur.vs, g_ppblur.ps, g_ppblur.state, screen_decl, &g_ppblur.table,
 				                   "r5_pp_blur", r5_pp_prewarm_format(*dst));
 		if (!RImplementation.o.ssfx_bloom && rt.rt_pp_bloom)
 		{
@@ -2909,8 +2799,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 					RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: pp_bloom setup failed, pp_bloom disabled");
 				});
 			if (rt.m_ppbloom_ready)
-				r5_pp_prewarm_emit(emit, ctx, g_ppbloom_vs, g_ppbloom_ps, g_ppbloom_state, screen_decl,
-				                   &g_ppbloom_table, "r5_pp_bloom", r5_pp_prewarm_format(rt.rt_pp_bloom));
+				r5_pp_prewarm_emit(emit, ctx, g_ppbloom.vs, g_ppbloom.ps, g_ppbloom.state, screen_decl,
+				                   &g_ppbloom.table, "r5_pp_bloom", r5_pp_prewarm_format(rt.rt_pp_bloom));
 		}
 	}
 
@@ -2926,9 +2816,9 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ppdof_ready)
 		{
-			r5_pp_prewarm_emit(emit, ctx, g_ppdof_vs, g_ppdof_ps, g_ppdof_state, screen_decl, &g_ppdof_table,
+			r5_pp_prewarm_emit(emit, ctx, g_ppdof.vs, g_ppdof.ps, g_ppdof.state, screen_decl, &g_ppdof.table,
 			                   "r5_depth_of_field", r5_pp_prewarm_format(rt.rt_dof));
-			emit_chain(g_ppdofcopy_vs, g_ppdofcopy_ps, g_ppdofcopy_state, &g_ppdofcopy_table, "r5_post_processing");
+			emit_chain(g_ppdofcopy.vs, g_ppdofcopy.ps, g_ppdofcopy.state, &g_ppdofcopy.table, "r5_post_processing");
 		}
 	}
 
@@ -2944,7 +2834,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: gasmask dudv setup failed, mask displacement disabled");
 			});
 		if (rt.m_ppgasmask_dudv_ready)
-			emit_chain(g_ppgasmask_dudv_vs, g_ppgasmask_dudv_ps, g_ppgasmask_dudv_state, &g_ppgasmask_dudv_table,
+			emit_chain(g_ppgasmask_dudv.vs, g_ppgasmask_dudv.ps, g_ppgasmask_dudv.state, &g_ppgasmask_dudv.table,
 			           "r5_gasmask_dudv");
 	}
 	if (screen_decl && r5_pp_prewarm_shader_exists("r3\\gasmask_drops") &&
@@ -2956,7 +2846,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: gasmask drops setup failed, droplets disabled");
 			});
 		if (rt.m_ppgasmask_drops_ready)
-			emit_chain(g_ppgasmask_drops_vs, g_ppgasmask_drops_ps, g_ppgasmask_drops_state, &g_ppgasmask_drops_table,
+			emit_chain(g_ppgasmask_drops.vs, g_ppgasmask_drops.ps, g_ppgasmask_drops.state, &g_ppgasmask_drops.table,
 			           "r5_gasmask_drops");
 	}
 
@@ -2971,8 +2861,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_nightvision_ready)
 			for (u32 gen = 0; gen < 3; ++gen)
-				emit_chain(g_nightvision_vs[gen], g_nightvision_ps[gen], g_nightvision_state[gen],
-				           &g_nightvision_table[gen], "r5_nightvision");
+				emit_chain(g_nightvision[gen].vs, g_nightvision[gen].ps, g_nightvision[gen].state,
+				           &g_nightvision[gen].table, "r5_nightvision");
 	}
 
 	if (screen_decl && r5_pp_prewarm_shader_exists("r3\\heatvision"))
@@ -2984,7 +2874,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				    "install), heat vision disabled");
 			});
 		if (rt.m_heatvision_ready)
-			emit_chain(g_heatvision_vs, g_heatvision_ps, g_heatvision_state, &g_heatvision_table, "r5_heatvision");
+			emit_chain(g_heatvision.vs, g_heatvision.ps, g_heatvision.state, &g_heatvision.table, "r5_heatvision");
 	}
 
 	if (screen_decl && r5_pp_prewarm_shader_exists("r3\\fakescope"))
@@ -2996,6 +2886,6 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				    "install), fake scope disabled");
 			});
 		if (rt.m_fakescope_ready)
-			emit_chain(g_fakescope_vs, g_fakescope_ps, g_fakescope_state, &g_fakescope_table, "r5_fakescope");
+			emit_chain(g_fakescope.vs, g_fakescope.ps, g_fakescope.state, &g_fakescope.table, "r5_fakescope");
 	}
 }

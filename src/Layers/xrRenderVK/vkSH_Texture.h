@@ -91,8 +91,8 @@ inline bool r5_texture_sized_by_ui(const CTexture* t)
 }
 
 // Bare store: `t` was evaluated for a shader descriptor this draw/dispatch. Called from vkDraw.cpp's
-// graphics descriptor assembly (both the full rebuild and the per-part cache-hit reuse check) and its
-// compute dispatch, for every non-null CTexture actually bound, including a slot whose texture has no
+// graphics descriptor assembly (both the full rebuild and the per-part cache-hit reuse check) and from
+// vkDispatch.cpp's compute dispatch, for every non-null CTexture actually bound, including a slot whose texture has no
 // surface yet (the DeferredLoad/still-loading fallback), since it is the CTexture that must not be judged
 // stale, not its surface. CBackend::set_Texture calls CTexture::bind()/apply_* only on a real slot
 // CHANGE, so a texture that stays bound across many frames would otherwise never refresh
@@ -133,7 +133,7 @@ u32 r5_dds_original_mips(LPCSTR name);
 // Session-lifetime (never-reset) skip census totals: the cumulative counterpart to the windowed 1 s
 // histograms of r5_skip_census_note (vkSH_Texture.cpp). Output buckets mirror its windowed shape
 // (content_skip[0..2], pressure_skip[0..4], total_skip[0..6]) but are never zeroed by that file's 1 s
-// flush. vkResidency.cpp's per-sweep record ("VK vram sweep:") reads this once per completed sweep and
+// flush. vkResidencyAuto.cpp's per-sweep record ("VK vram sweep:") reads this once per completed sweep and
 // subtracts its previous-sweep snapshot to report a per-sweep DELTA over that record's window_ms; loader
 // worker threads keep incrementing between sweeps, so the delta is not an instantaneous sample.
 // Torn-read-safe: every counter is read via CompareExchange(&x, 0, 0).

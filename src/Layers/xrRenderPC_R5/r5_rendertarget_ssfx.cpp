@@ -66,41 +66,36 @@ extern int ps_ssfx_is_underground;
 //	what the shader reads. R4 resets the range before the first blur, as does this.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxao_build_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxao_build_vs = nullptr;
-static VkShaderModule g_ssfxao_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxao_blur_vs = nullptr;
-static vkState* g_ssfxao_build_state = nullptr;
-static vkState* g_ssfxao_blur_state = nullptr;
-static R_constant_table g_ssfxao_build_table;
-static R_constant_table g_ssfxao_blur_table;
-static STextureList* g_ssfxao_build_tex = nullptr;
-static STextureList* g_ssfxao_blur_tex_from_temp = nullptr;
-static STextureList* g_ssfxao_blur_tex_from_temp3 = nullptr;
+static R5Pass<> g_ssfxao_build;
+//	Lists: [0] reads rt_ssfx_temp, [1] reads rt_ssfx_temp3.
+static R5Pass<STextureList*[2]> g_ssfxao_blur;
 
 //	Shared copy stage: a one-line passthrough draw that backs the history saves and
 //	scratch refreshes of AO, IL, SSR, SSS, fog scattering, the scene/generic_temp pair and
 //	rt_ssfx_prevPos. R4 does these with CopyResource. Callers try r5_ssfx_copy_direct
 //	(vkCmdCopyImage) first and fall back to this draw, which also serves a pair that
 //	transfer declines.
-static VkShaderModule g_ssfx_copy_ps = VK_NULL_HANDLE;
-static vkState* g_ssfx_copy_state = nullptr;
-static R_constant_table g_ssfx_copy_table;
-static STextureList* g_ssfx_copy_tex_from_temp = nullptr;
-static STextureList* g_ssfx_copy_tex_from_position = nullptr;
-//	IL's history-save source (rt_ssfx_temp2).
-static STextureList* g_ssfx_copy_tex_from_temp2 = nullptr;
-//	SSR's history-save source (rt_ssfx).
-static STextureList* g_ssfx_copy_tex_from_ssfx = nullptr;
-//	R4's rt_Generic_temp<-rt_Generic_0 copy: the composited scene, source for
-//	phase_ssfx_ssr's "s_rimage" read via ssfx_generic_temp_update().
-static STextureList* g_ssfx_copy_tex_from_scene = nullptr;
-//	Fog scattering's dest_rt ping-pong copy-back source (rt_ssfx_generic_temp).
-static STextureList* g_ssfx_copy_tex_from_generic_temp = nullptr;
-//	SSS ext arm's history-save source (rt_ssfx_sss_tmp, the ext producer's shared build
-//	scratch). Used twice per frame (slot 0 -> rt_ssfx_sss_ext, slot 1 ->
-//	rt_ssfx_sss_ext2); only the destination differs.
-static STextureList* g_ssfx_copy_tex_from_ssfx_sss_tmp = nullptr;
+//	The copy stage's source lists.
+enum R5CopySource : u32
+{
+	R5_COPY_TEMP,
+	R5_COPY_POSITION,
+	//	IL's history-save source (rt_ssfx_temp2).
+	R5_COPY_TEMP2,
+	//	SSR's history-save source (rt_ssfx).
+	R5_COPY_SSFX,
+	//	R4's rt_Generic_temp<-rt_Generic_0 copy: the composited scene, source for
+	//	phase_ssfx_ssr's "s_rimage" read via ssfx_generic_temp_update().
+	R5_COPY_SCENE,
+	//	Fog scattering's dest_rt ping-pong copy-back source (rt_ssfx_generic_temp).
+	R5_COPY_GENERIC_TEMP,
+	//	SSS ext arm's history-save source (rt_ssfx_sss_tmp, the ext producer's shared build
+	//	scratch). Used twice per frame (slot 0 -> rt_ssfx_sss_ext, slot 1 ->
+	//	rt_ssfx_sss_ext2); only the destination differs.
+	R5_COPY_SSS_TMP,
+	R5_COPY_SOURCES,
+};
+static R5Pass<STextureList*[R5_COPY_SOURCES]> g_ssfx_copy;
 static LPCSTR g_SsfxCopyPS =
 	"Texture2D s_image;\n"
 	"sampler smp_nofilter;\n"
@@ -109,32 +104,6 @@ static LPCSTR g_SsfxCopyPS =
 	"{\n"
 	"    return s_image.Sample(smp_nofilter, i.uv);\n"
 	"}\n";
-
-void r5_ssfxao_shutdown()
-{
-	r5_destroy_module(g_ssfxao_build_ps);
-	g_ssfxao_build_vs = nullptr;
-	r5_destroy_module(g_ssfxao_blur_ps);
-	g_ssfxao_blur_vs = nullptr;
-	g_ssfxao_build_table.clear();
-	g_ssfxao_blur_table.clear();
-	xr_delete(g_ssfxao_build_tex);
-	xr_delete(g_ssfxao_blur_tex_from_temp);
-	xr_delete(g_ssfxao_blur_tex_from_temp3);
-	r5_release_state(g_ssfxao_build_state);
-	r5_release_state(g_ssfxao_blur_state);
-
-	r5_destroy_module(g_ssfx_copy_ps);
-	g_ssfx_copy_table.clear();
-	xr_delete(g_ssfx_copy_tex_from_temp);
-	xr_delete(g_ssfx_copy_tex_from_position);
-	xr_delete(g_ssfx_copy_tex_from_temp2);
-	xr_delete(g_ssfx_copy_tex_from_ssfx);
-	xr_delete(g_ssfx_copy_tex_from_scene);
-	xr_delete(g_ssfx_copy_tex_from_generic_temp);
-	xr_delete(g_ssfx_copy_tex_from_ssfx_sss_tmp);
-	r5_release_state(g_ssfx_copy_state);
-}
 
 //	Fixed-function tail + sampler bank shared by every SSFX AO/IL corpus draw: the common
 //	bank (r5_pp_prog_samplers: smp_nofilter/smp_rtlinear/smp_linear/smp_base) plus
@@ -162,52 +131,52 @@ BOOL CRenderTarget::ssfx_copy_init()
 	if (!r5_fullscreen_vs())
 		return FALSE;
 	VK_StageReflection ps_stage;
-	g_ssfx_copy_ps = r5_comp_compile(g_SsfxCopyPS, "ps_5_0", RC_dest_pixel, ps_stage,
-	                                 g_ssfx_copy_table, "r5_ssfx_copy");
-	if (VK_NULL_HANDLE == g_ssfx_copy_ps)
+	g_ssfx_copy.ps = r5_comp_compile(g_SsfxCopyPS, "ps_5_0", RC_dest_pixel, ps_stage,
+	                                 g_ssfx_copy.table, "r5_ssfx_copy");
+	if (VK_NULL_HANDLE == g_ssfx_copy.ps)
 		return FALSE;
 
-	if (!r5_pp_fixed_function_state(g_ssfx_copy_table, "smp_nofilter", g_ssfx_copy_state))
+	if (!r5_pp_fixed_function_state(g_ssfx_copy.table, "smp_nofilter", g_ssfx_copy.state))
 		return FALSE;
 
-	const R_constant* c_img = r5_require_constant(g_ssfx_copy_table, "s_image", "VK ssfx: 's_image' missing from ssfx copy reflection");
+	const R_constant* c_img = r5_require_constant(g_ssfx_copy.table, "s_image", "VK ssfx: 's_image' missing from ssfx copy reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfx_copy_tex_from_temp);
-	xr_delete(g_ssfx_copy_tex_from_position);
-	xr_delete(g_ssfx_copy_tex_from_temp2);
-	xr_delete(g_ssfx_copy_tex_from_ssfx);
-	xr_delete(g_ssfx_copy_tex_from_scene);
-	xr_delete(g_ssfx_copy_tex_from_generic_temp);
-	xr_delete(g_ssfx_copy_tex_from_ssfx_sss_tmp);
-	g_ssfx_copy_tex_from_temp = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfx_copy_tex_from_temp, *c_img, rt_ssfx_temp->pTexture);
-	g_ssfx_copy_tex_from_position = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfx_copy_tex_from_position, *c_img, rt_Position->pTexture);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_TEMP]);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_POSITION]);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_TEMP2]);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_SSFX]);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_SCENE]);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP]);
+	xr_delete(g_ssfx_copy.tex[R5_COPY_SSS_TMP]);
+	g_ssfx_copy.tex[R5_COPY_TEMP] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_TEMP], *c_img, rt_ssfx_temp->pTexture);
+	g_ssfx_copy.tex[R5_COPY_POSITION] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_POSITION], *c_img, rt_Position->pTexture);
 	if (r5_rt_has_image(rt_ssfx_temp2))
 	{
-		g_ssfx_copy_tex_from_temp2 = xr_new<STextureList>();
-		r5_bind_tex(*g_ssfx_copy_tex_from_temp2, *c_img, rt_ssfx_temp2->pTexture);
+		g_ssfx_copy.tex[R5_COPY_TEMP2] = xr_new<STextureList>();
+		r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_TEMP2], *c_img, rt_ssfx_temp2->pTexture);
 	}
 	if (r5_rt_has_image(rt_ssfx))
 	{
-		g_ssfx_copy_tex_from_ssfx = xr_new<STextureList>();
-		r5_bind_tex(*g_ssfx_copy_tex_from_ssfx, *c_img, rt_ssfx->pTexture);
+		g_ssfx_copy.tex[R5_COPY_SSFX] = xr_new<STextureList>();
+		r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_SSFX], *c_img, rt_ssfx->pTexture);
 	}
 	if (r5_rt_has_image(rt_scene))
 	{
-		g_ssfx_copy_tex_from_scene = xr_new<STextureList>();
-		r5_bind_tex(*g_ssfx_copy_tex_from_scene, *c_img, rt_scene->pTexture);
+		g_ssfx_copy.tex[R5_COPY_SCENE] = xr_new<STextureList>();
+		r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_SCENE], *c_img, rt_scene->pTexture);
 	}
 	if (r5_rt_has_image(rt_ssfx_generic_temp))
 	{
-		g_ssfx_copy_tex_from_generic_temp = xr_new<STextureList>();
-		r5_bind_tex(*g_ssfx_copy_tex_from_generic_temp, *c_img, rt_ssfx_generic_temp->pTexture);
+		g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP] = xr_new<STextureList>();
+		r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP], *c_img, rt_ssfx_generic_temp->pTexture);
 	}
 	if (r5_rt_has_image(rt_ssfx_sss_tmp))
 	{
-		g_ssfx_copy_tex_from_ssfx_sss_tmp = xr_new<STextureList>();
-		r5_bind_tex(*g_ssfx_copy_tex_from_ssfx_sss_tmp, *c_img, rt_ssfx_sss_tmp->pTexture);
+		g_ssfx_copy.tex[R5_COPY_SSS_TMP] = xr_new<STextureList>();
+		r5_bind_tex(*g_ssfx_copy.tex[R5_COPY_SSS_TMP], *c_img, rt_ssfx_sss_tmp->pTexture);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx: copy stage ready");
@@ -219,7 +188,7 @@ BOOL CRenderTarget::ssfx_copy_init()
 //	this owns the pass, the reflection and the draw.
 STextureList* r5_ssfx_copy_list(const ref_texture& src)
 {
-	const R_constant* C = g_ssfx_copy_table.get("s_image");
+	const R_constant* C = g_ssfx_copy.table.get("s_image");
 	if (!C || !src)
 		return nullptr;
 	STextureList* list = xr_new<STextureList>();
@@ -232,7 +201,7 @@ void r5_ssfx_copy_blit(STextureList* src)
 		//	The stage owns its vertex binding rather than inheriting the caller's, so a
 		//	mounted pass ahead of it cannot leave its own vertex body in force.
 	RCache.set_VS(g_comp_vs);
-	r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table, src);
+	r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table, src);
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 }
 
@@ -278,8 +247,8 @@ void CRenderTarget::ssfx_prevpos_update()
 	r5_set_single_RT(rt_ssfx_prevPos->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_prevPos, "ssfx prevpos update");
 	RCache.set_VS(g_comp_vs);
-	r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-	            g_ssfx_copy_tex_from_position);
+	r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+	            g_ssfx_copy.tex[R5_COPY_POSITION]);
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 }
 
@@ -304,13 +273,13 @@ void CRenderTarget::ssfx_generic_temp_update()
 			{
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx: copy stage setup failed, rt_ssfx_generic_temp will not refresh");
 			});
-		if (!m_ssfx_copy_ready || !g_ssfx_copy_tex_from_scene)
+		if (!m_ssfx_copy_ready || !g_ssfx_copy.tex[R5_COPY_SCENE])
 			return;
 		r5_set_single_RT(rt_ssfx_generic_temp->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_generic_temp, "ssfx generic_temp update");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_scene);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_SCENE]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 		//	Chain trace: stamp rt_ssfx_generic_temp's last writer (see
@@ -387,18 +356,18 @@ void CRenderTarget::phase_3DSSReticle()
 		return;
 
 		//	Step 1: Position -> rt_vol_spot ("$user$generic2"), through the shared copy stage
-		//	(g_ssfx_copy_state/g_ssfx_copy_ps/g_ssfx_copy_table, g_ssfx_copy_tex_from_position)
+		//	(g_ssfx_copy.state/g_ssfx_copy.ps/g_ssfx_copy.table, g_ssfx_copy.tex[R5_COPY_POSITION])
 		//	with a different destination.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
 	if (!r5_ssfx_copy_direct(rt_Position, rt_vol_spot))
 	{
-		if (m_ssfx_copy_ready && g_ssfx_copy_tex_from_position)
+		if (m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_POSITION])
 		{
 			r5_set_single_RT(rt_vol_spot->pRT, nullptr);
 			r5_open_overwrite(rt_vol_spot, "3dss generic2 update");
 			RCache.set_VS(g_comp_vs);
-			r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-			            g_ssfx_copy_tex_from_position);
+			r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+			            g_ssfx_copy.tex[R5_COPY_POSITION]);
 			RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 		}
 		else if (RenderDebug::Enabled())
@@ -619,48 +588,48 @@ BOOL CRenderTarget::ssfxao_init()
 		return FALSE;
 
 	//	Build - r3\ssfx_ao.ps (CBlender_ssfx_ao E[0], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_ao", "r5_ssfx_ao", g_ssfxao_build_table, g_ssfxao_build_ps, g_ssfxao_build_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_ao", "r5_ssfx_ao", g_ssfxao_build.table, g_ssfxao_build.ps, g_ssfxao_build.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxao_build_table, "smp_nofilter", g_ssfxao_build_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxao_build.table, "smp_nofilter", g_ssfxao_build.state))
 		return FALSE;
 
 	//	Blur - r3\ssfx_ao_blur.ps, ONE shader, reused four times (E[1]/E[2]
 	//	both compile "ssfx_ao_blur" - blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_ao_blur", "r5_ssfx_ao_blur", g_ssfxao_blur_table, g_ssfxao_blur_ps, g_ssfxao_blur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_ao_blur", "r5_ssfx_ao_blur", g_ssfxao_blur.table, g_ssfxao_blur.ps, g_ssfxao_blur.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxao_blur_table, "smp_nofilter", g_ssfxao_blur_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxao_blur.table, "smp_nofilter", g_ssfxao_blur.state))
 		return FALSE;
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxao_build_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxao_build.table, "s_position",
 		"VK ssfx_ao: 's_position' missing from ssfx_ao reflection");
 	if (!c_pos)
 		return FALSE;
-	xr_delete(g_ssfxao_build_tex);
-	g_ssfxao_build_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxao_build_tex, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxao_build_tex, g_ssfxao_build_table, "s_motion_vectors", rt_MotionVectors);
-	r5_bind_rt(*g_ssfxao_build_tex, g_ssfxao_build_table, "ssfx_ao", rt_ssfx_ao);
-	r5_bind_rt(*g_ssfxao_build_tex, g_ssfxao_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	r5_bind_pos_special(g_ssfxao_build_tex, g_ssfxao_build_table);
-	r5_bind_tex(*g_ssfxao_build_tex, g_ssfxao_build_table, "jitter0", r5_shared_ssao_jitter(0));
+	xr_delete(g_ssfxao_build.tex);
+	g_ssfxao_build.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxao_build.tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxao_build.tex, g_ssfxao_build.table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxao_build.tex, g_ssfxao_build.table, "ssfx_ao", rt_ssfx_ao);
+	r5_bind_rt(*g_ssfxao_build.tex, g_ssfxao_build.table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxao_build.tex, g_ssfxao_build.table);
+	r5_bind_tex(*g_ssfxao_build.tex, g_ssfxao_build.table, "jitter0", r5_shared_ssao_jitter(0));
 
-	R_constant* c_pos_b = g_ssfxao_blur_table.get("s_position");
-	R_constant* c_img_b = g_ssfxao_blur_table.get("ao_image");
+	R_constant* c_pos_b = g_ssfxao_blur.table.get("s_position");
+	R_constant* c_img_b = g_ssfxao_blur.table.get("ao_image");
 	if (!c_pos_b || !c_img_b)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_ao: 's_position'/'ao_image' missing from ssfx_ao_blur reflection");
 		return FALSE;
 	}
-	xr_delete(g_ssfxao_blur_tex_from_temp);
-	xr_delete(g_ssfxao_blur_tex_from_temp3);
-	g_ssfxao_blur_tex_from_temp = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxao_blur_tex_from_temp, *c_img_b, rt_ssfx_temp->pTexture);
-	r5_bind_tex(*g_ssfxao_blur_tex_from_temp, *c_pos_b, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxao_blur_tex_from_temp, g_ssfxao_blur_table, "s_motion_vectors", rt_MotionVectors);
-	g_ssfxao_blur_tex_from_temp3 = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxao_blur_tex_from_temp3, *c_img_b, rt_ssfx_temp3->pTexture);
-	r5_bind_tex(*g_ssfxao_blur_tex_from_temp3, *c_pos_b, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxao_blur_tex_from_temp3, g_ssfxao_blur_table, "s_motion_vectors", rt_MotionVectors);
+	xr_delete(g_ssfxao_blur.tex[0]);
+	xr_delete(g_ssfxao_blur.tex[1]);
+	g_ssfxao_blur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxao_blur.tex[0], *c_img_b, rt_ssfx_temp->pTexture);
+	r5_bind_tex(*g_ssfxao_blur.tex[0], *c_pos_b, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxao_blur.tex[0], g_ssfxao_blur.table, "s_motion_vectors", rt_MotionVectors);
+	g_ssfxao_blur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxao_blur.tex[1], *c_img_b, rt_ssfx_temp3->pTexture);
+	r5_bind_tex(*g_ssfxao_blur.tex[1], *c_pos_b, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxao_blur.tex[1], g_ssfxao_blur.table, "s_motion_vectors", rt_MotionVectors);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_ao: ready");
 	return TRUE;
@@ -705,7 +674,7 @@ BOOL CRenderTarget::phase_ssfx_ao()
 
 	//	Build and history save. The blur scope below nests in this one, so the two are reported apart.
 	R5_PHASE(R5P_ssfx_ao);
-	RCache.set_VS(g_ssfxao_build_vs);
+	RCache.set_VS(g_ssfxao_build.vs);
 
 		//	R4's reduced-viewport build: the scale factor (clamped to [1,8]) shrinks both the
 		//	rasterized viewport and the quad's coordinate range; the mounted body multiplies the
@@ -717,12 +686,12 @@ BOOL CRenderTarget::phase_ssfx_ao()
 	//	Overwrites the whole target only at ScaleFactor == 1: above that the
 	//	reduced viewport rasterizes a corner and the rest must stay cleared.
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_ao build", ScaleFactor == 1.0f, scale_X, scale_Y);
-	r5_set_pass(g_ssfxao_build_state, g_ssfxao_build_ps, "r5_ssfx_ao", &g_ssfxao_build_table,
-	            g_ssfxao_build_tex);
+	r5_set_pass(g_ssfxao_build.state, g_ssfxao_build.ps, "r5_ssfx_ao", &g_ssfxao_build.table,
+	            g_ssfxao_build.tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	RCache.set_c("ao_setup", ps_ssfx_ao.x, ps_ssfx_ao.y, ps_ssfx_ao.z, ps_ssfx_ao.w);
 	// The same value the standard binder for this name uploads.
-	if (g_ssfxao_build_table.get("ssfx_ao_setup2"))
+	if (g_ssfxao_build.table.get("ssfx_ao_setup2"))
 		RCache.set_c("ssfx_ao_setup2", ps_ssfx_ao_setup1.x, ps_ssfx_ao_setup1.y,
 		             ps_ssfx_ao_setup1.z, ps_ssfx_ao_setup1.w);
 	RCache.set_c("m_current", Device.mProject);
@@ -753,8 +722,8 @@ BOOL CRenderTarget::phase_ssfx_ao()
 		r5_set_single_RT(rt_ssfx_ao->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_ao, "ssfx_ao history save");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_temp);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_TEMP]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 
@@ -775,8 +744,8 @@ BOOL CRenderTarget::phase_ssfx_ao()
 		r5_set_single_RT(dst->pRT, nullptr);
 		//	Full viewport on all four phases (the build's override was reset above).
 		r5_open_overwrite(dst, "ssfx_ao blur");
-		RCache.set_VS(g_ssfxao_blur_vs);
-		r5_set_pass(g_ssfxao_blur_state, g_ssfxao_blur_ps, "r5_ssfx_ao_blur", &g_ssfxao_blur_table, tex);
+		RCache.set_VS(g_ssfxao_blur.vs);
+		r5_set_pass(g_ssfxao_blur.state, g_ssfxao_blur.ps, "r5_ssfx_ao_blur", &g_ssfxao_blur.table, tex);
 		RCache.set_c("blur_setup", blur_x, y, scale_X, scale_Y);
 		RCache.set_c("ao_setup", ps_ssfx_ao.x, ps_ssfx_ao.y, ps_ssfx_ao.z, ps_ssfx_ao.w);
 		//	R4 resets the coordinate range to the full [0,1] before blur 1, so the
@@ -786,10 +755,10 @@ BOOL CRenderTarget::phase_ssfx_ao()
 	};
 	{
 		R5_PHASE(R5P_ssfx_ao_blur);
-		blur_pass(rt_ssfx_temp3, g_ssfxao_blur_tex_from_temp, ScaleFactor, 0.25f);
-		blur_pass(rt_ssfx_temp, g_ssfxao_blur_tex_from_temp3, 1.f, 0.5f);
-		blur_pass(rt_ssfx_temp3, g_ssfxao_blur_tex_from_temp, 1.f, 0.75f);
-		blur_pass(rt_ssfx_temp, g_ssfxao_blur_tex_from_temp3, 1.f, 1.f);
+		blur_pass(rt_ssfx_temp3, g_ssfxao_blur.tex[0], ScaleFactor, 0.25f);
+		blur_pass(rt_ssfx_temp, g_ssfxao_blur.tex[1], 1.f, 0.5f);
+		blur_pass(rt_ssfx_temp3, g_ssfxao_blur.tex[0], 1.f, 0.75f);
+		blur_pass(rt_ssfx_temp, g_ssfxao_blur.tex[1], 1.f, 1.f);
 	}
 
 	return TRUE;
@@ -806,32 +775,9 @@ BOOL CRenderTarget::phase_ssfx_ao()
 //	"nothing is in range" and the bounce output goes black.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxil_build_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxil_build_vs = nullptr;
-static VkShaderModule g_ssfxil_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxil_blur_vs = nullptr;
-static vkState* g_ssfxil_build_state = nullptr;
-static vkState* g_ssfxil_blur_state = nullptr;
-static R_constant_table g_ssfxil_build_table;
-static R_constant_table g_ssfxil_blur_table;
-static STextureList* g_ssfxil_build_tex = nullptr;
-static STextureList* g_ssfxil_blur_tex_from_temp2 = nullptr;
-static STextureList* g_ssfxil_blur_tex_from_temp3 = nullptr;
-
-void r5_ssfxil_shutdown()
-{
-	r5_destroy_module(g_ssfxil_build_ps);
-	g_ssfxil_build_vs = nullptr;
-	r5_destroy_module(g_ssfxil_blur_ps);
-	g_ssfxil_blur_vs = nullptr;
-	g_ssfxil_build_table.clear();
-	g_ssfxil_blur_table.clear();
-	xr_delete(g_ssfxil_build_tex);
-	xr_delete(g_ssfxil_blur_tex_from_temp2);
-	xr_delete(g_ssfxil_blur_tex_from_temp3);
-	r5_release_state(g_ssfxil_build_state);
-	r5_release_state(g_ssfxil_blur_state);
-}
+static R5Pass<> g_ssfxil_build;
+//	Lists: [0] reads rt_ssfx_temp2, [1] reads rt_ssfx_temp3.
+static R5Pass<STextureList*[2]> g_ssfxil_blur;
 
 BOOL CRenderTarget::ssfxil_init()
 {
@@ -841,43 +787,43 @@ BOOL CRenderTarget::ssfxil_init()
 		return FALSE;
 
 	//	Build - r3\ssfx_il.ps (CBlender_ssfx_ao E[3], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_il", "r5_ssfx_il", g_ssfxil_build_table, g_ssfxil_build_ps, g_ssfxil_build_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_il", "r5_ssfx_il", g_ssfxil_build.table, g_ssfxil_build.ps, g_ssfxil_build.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxil_build_table, "smp_nofilter", g_ssfxil_build_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxil_build.table, "smp_nofilter", g_ssfxil_build.state))
 		return FALSE;
 
 	//	Blur - r3\ssfx_il_blur.ps, ONE shader, reused four times (E[4]/E[5]
 	//	both compile "ssfx_il_blur" - blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_il_blur", "r5_ssfx_il_blur", g_ssfxil_blur_table, g_ssfxil_blur_ps, g_ssfxil_blur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_il_blur", "r5_ssfx_il_blur", g_ssfxil_blur.table, g_ssfxil_blur.ps, g_ssfxil_blur.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxil_blur_table, "smp_nofilter", g_ssfxil_blur_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxil_blur.table, "smp_nofilter", g_ssfxil_blur.state))
 		return FALSE;
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxil_build_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxil_build.table, "s_position",
 		"VK ssfx_il: 's_position' missing from ssfx_il reflection");
 	if (!c_pos)
 		return FALSE;
-	xr_delete(g_ssfxil_build_tex);
-	g_ssfxil_build_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxil_build_tex, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "s_accumulator", rt_Accumulator);
-	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "s_motion_vectors", rt_MotionVectors);
-	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "ssfx_ao", rt_ssfx_il);
-	r5_bind_rt(*g_ssfxil_build_tex, g_ssfxil_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	r5_bind_tex(*g_ssfxil_build_tex, g_ssfxil_build_table, "jitter0", r5_shared_ssao_jitter(0));
+	xr_delete(g_ssfxil_build.tex);
+	g_ssfxil_build.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxil_build.tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxil_build.tex, g_ssfxil_build.table, "s_accumulator", rt_Accumulator);
+	r5_bind_rt(*g_ssfxil_build.tex, g_ssfxil_build.table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxil_build.tex, g_ssfxil_build.table, "ssfx_ao", rt_ssfx_il);
+	r5_bind_rt(*g_ssfxil_build.tex, g_ssfxil_build.table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_tex(*g_ssfxil_build.tex, g_ssfxil_build.table, "jitter0", r5_shared_ssao_jitter(0));
 
-	const R_constant* c_img_b = r5_require_constant(g_ssfxil_blur_table, "ao_image",
+	const R_constant* c_img_b = r5_require_constant(g_ssfxil_blur.table, "ao_image",
 		"VK ssfx_il: 'ao_image' missing from ssfx_il_blur reflection");
 	if (!c_img_b)
 		return FALSE;
-	xr_delete(g_ssfxil_blur_tex_from_temp2);
-	xr_delete(g_ssfxil_blur_tex_from_temp3);
-	g_ssfxil_blur_tex_from_temp2 = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxil_blur_tex_from_temp2, *c_img_b, rt_ssfx_temp2->pTexture);
-	r5_bind_rt(*g_ssfxil_blur_tex_from_temp2, g_ssfxil_blur_table, "s_motion_vectors", rt_MotionVectors);
-	g_ssfxil_blur_tex_from_temp3 = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxil_blur_tex_from_temp3, *c_img_b, rt_ssfx_temp3->pTexture);
-	r5_bind_rt(*g_ssfxil_blur_tex_from_temp3, g_ssfxil_blur_table, "s_motion_vectors", rt_MotionVectors);
+	xr_delete(g_ssfxil_blur.tex[0]);
+	xr_delete(g_ssfxil_blur.tex[1]);
+	g_ssfxil_blur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxil_blur.tex[0], *c_img_b, rt_ssfx_temp2->pTexture);
+	r5_bind_rt(*g_ssfxil_blur.tex[0], g_ssfxil_blur.table, "s_motion_vectors", rt_MotionVectors);
+	g_ssfxil_blur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxil_blur.tex[1], *c_img_b, rt_ssfx_temp3->pTexture);
+	r5_bind_rt(*g_ssfxil_blur.tex[1], g_ssfxil_blur.table, "s_motion_vectors", rt_MotionVectors);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_il: ready");
 	return TRUE;
@@ -897,7 +843,7 @@ BOOL CRenderTarget::phase_ssfx_il()
 		return FALSE;
 
 	R5_PHASE(R5P_ssfx_il);
-	RCache.set_VS(g_ssfxil_build_vs);
+	RCache.set_VS(g_ssfxil_build.vs);
 
 		//	Same reduced-viewport build as the AO arm above.
 	const float ScaleFactor = r5_clamp_finite(ps_ssfx_il.x, 1.0f, 8.0f);
@@ -906,8 +852,8 @@ BOOL CRenderTarget::phase_ssfx_il()
 	r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
 	//	ScaleFactor == 1 only, as for AO's build above.
 	r5_open_overwrite(rt_ssfx_temp2, "ssfx_il build", ScaleFactor == 1.0f, scale_X, scale_Y);
-	r5_set_pass(g_ssfxil_build_state, g_ssfxil_build_ps, "r5_ssfx_il", &g_ssfxil_build_table,
-	            g_ssfxil_build_tex);
+	r5_set_pass(g_ssfxil_build.state, g_ssfxil_build.ps, "r5_ssfx_il", &g_ssfxil_build.table,
+	            g_ssfxil_build.tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	RCache.set_c("ao_setup", ps_ssfx_il.x, ps_ssfx_il.y, ps_ssfx_il.z, ps_ssfx_il.w);
 	RCache.set_c("m_current", Device.mProject);
@@ -928,14 +874,14 @@ BOOL CRenderTarget::phase_ssfx_il()
 		//	for it or the history buffer receives only the sub-rect. It is restored right after
 		//	because the blurs below still need it.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
-	if (!r5_ssfx_copy_direct(rt_ssfx_temp2, rt_ssfx_il) && m_ssfx_copy_ready && g_ssfx_copy_tex_from_temp2)
+	if (!r5_ssfx_copy_direct(rt_ssfx_temp2, rt_ssfx_il) && m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_TEMP2])
 	{
 		RCache.reset_ViewportSizeOverride();
 		r5_set_single_RT(rt_ssfx_il->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_il, "ssfx_il history save");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_temp2);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_TEMP2]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 		RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	}
@@ -952,8 +898,8 @@ BOOL CRenderTarget::phase_ssfx_il()
 		//	The build's reduced viewport is still in force here (and read live by
 		//	the helper), so only ScaleFactor == 1 is a whole-target write.
 		r5_open_overwrite(dst, "ssfx_il blur", ScaleFactor == 1.0f);
-		RCache.set_VS(g_ssfxil_blur_vs);
-		r5_set_pass(g_ssfxil_blur_state, g_ssfxil_blur_ps, "r5_ssfx_il_blur", &g_ssfxil_blur_table, tex);
+		RCache.set_VS(g_ssfxil_blur.vs);
+		r5_set_pass(g_ssfxil_blur.state, g_ssfxil_blur.ps, "r5_ssfx_il_blur", &g_ssfxil_blur.table, tex);
 		//	R4's own literal: the re-locate divisor is 1 on every phase, because
 		//	the quad above already carries the reduced range.
 		RCache.set_c("blur_setup", 1.f, y, scale_X, scale_Y);
@@ -964,10 +910,10 @@ BOOL CRenderTarget::phase_ssfx_il()
 		                    Fvector2().set(0.f, 0.f),
 		                    Fvector2().set(1.f / ScaleFactor, 1.f / ScaleFactor), color_rgba(0, 0, 0, 255));
 	};
-	blur_pass(rt_ssfx_temp3, g_ssfxil_blur_tex_from_temp2, 0.25f);
-	blur_pass(rt_ssfx_temp2, g_ssfxil_blur_tex_from_temp3, 0.5f);
-	blur_pass(rt_ssfx_temp3, g_ssfxil_blur_tex_from_temp2, 0.75f);
-	blur_pass(rt_ssfx_temp2, g_ssfxil_blur_tex_from_temp3, 1.f);
+	blur_pass(rt_ssfx_temp3, g_ssfxil_blur.tex[0], 0.25f);
+	blur_pass(rt_ssfx_temp2, g_ssfxil_blur.tex[1], 0.5f);
+	blur_pass(rt_ssfx_temp3, g_ssfxil_blur.tex[0], 0.75f);
+	blur_pass(rt_ssfx_temp2, g_ssfxil_blur.tex[1], 1.f);
 
 	//	R4 resets only here, after the last blur: the reduced viewport is held
 	//	across all four.
@@ -999,36 +945,16 @@ BOOL CRenderTarget::phase_ssfx_il()
 //	active body reads them.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxbloom_build_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxbloom_build_vs = nullptr;
-static VkShaderModule g_ssfxbloom_combine_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxbloom_combine_vs = nullptr;
-static VkShaderModule g_ssfxbloom_flares_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxbloom_flares_vs = nullptr;
-static VkShaderModule g_ssfxbloom_downsample_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxbloom_downsample_vs = nullptr;
-static VkShaderModule g_ssfxbloom_upsample_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxbloom_upsample_vs = nullptr;
-static vkState* g_ssfxbloom_build_state = nullptr;
-static vkState* g_ssfxbloom_combine_state = nullptr;
-static vkState* g_ssfxbloom_flares_state = nullptr;
-static vkState* g_ssfxbloom_downsample_state = nullptr;
-static vkState* g_ssfxbloom_upsample_state = nullptr;
-static R_constant_table g_ssfxbloom_build_table;
-static R_constant_table g_ssfxbloom_combine_table;
-static R_constant_table g_ssfxbloom_flares_table;
-static R_constant_table g_ssfxbloom_downsample_table;
-static R_constant_table g_ssfxbloom_upsample_table;
-static STextureList* g_ssfxbloom_build_tex = nullptr;
-static STextureList* g_ssfxbloom_combine_tex = nullptr;
-static STextureList* g_ssfxbloom_flares_tex = nullptr;
+static R5Pass<> g_ssfxbloom_build;
+static R5Pass<> g_ssfxbloom_combine;
+static R5Pass<> g_ssfxbloom_flares;
 //	R4's rt_Down[6]/case0-5 - blender_bloom_build.cpp.
-static STextureList* g_ssfxbloom_downsample_tex[6] = {};
+static R5Pass<STextureList*[6]> g_ssfxbloom_downsample;
 //	R4's rt_Up[5]/case0-4 - blender_bloom_build.cpp.
-static STextureList* g_ssfxbloom_upsample_tex[5] = {};
+static R5Pass<STextureList*[5]> g_ssfxbloom_upsample;
 //	R4's rt_LensBlur[2]/CBlender_ssfx_bloom_lens E[1]/E[2] -
-//	blender_bloom_build.cpp.
-static STextureList* g_ssfxbloom_lensblur_tex[2] = {};
+//	blender_bloom_build.cpp. Source lists only: the upsample pass draws them.
+static R5Pass<STextureList*[2]> g_ssfxbloom_lensblur;
 
 //	Shared static file assets both ssfx_bloom_combine.ps ("s_starburst"/
 //	"s_lenscolors"/"s_ssfx_lensdirt") and ssfx_bloom_flares.ps ("s_lenscolors")
@@ -1067,35 +993,6 @@ static u32 r5_ssfxbloom_bind_assets(STextureList* list, R_constant_table& table)
 
 void r5_ssfxbloom_shutdown()
 {
-	r5_destroy_module(g_ssfxbloom_build_ps);
-	g_ssfxbloom_build_vs = nullptr;
-	r5_destroy_module(g_ssfxbloom_combine_ps);
-	g_ssfxbloom_combine_vs = nullptr;
-	r5_destroy_module(g_ssfxbloom_flares_ps);
-	g_ssfxbloom_flares_vs = nullptr;
-	r5_destroy_module(g_ssfxbloom_downsample_ps);
-	g_ssfxbloom_downsample_vs = nullptr;
-	r5_destroy_module(g_ssfxbloom_upsample_ps);
-	g_ssfxbloom_upsample_vs = nullptr;
-	g_ssfxbloom_build_table.clear();
-	g_ssfxbloom_combine_table.clear();
-	g_ssfxbloom_flares_table.clear();
-	g_ssfxbloom_downsample_table.clear();
-	g_ssfxbloom_upsample_table.clear();
-	xr_delete(g_ssfxbloom_build_tex);
-	xr_delete(g_ssfxbloom_combine_tex);
-	xr_delete(g_ssfxbloom_flares_tex);
-	for (STextureList*& t : g_ssfxbloom_downsample_tex)
-		xr_delete(t);
-	for (STextureList*& t : g_ssfxbloom_upsample_tex)
-		xr_delete(t);
-	for (STextureList*& t : g_ssfxbloom_lensblur_tex)
-		xr_delete(t);
-	r5_release_state(g_ssfxbloom_build_state);
-	r5_release_state(g_ssfxbloom_combine_state);
-	r5_release_state(g_ssfxbloom_flares_state);
-	r5_release_state(g_ssfxbloom_downsample_state);
-	r5_release_state(g_ssfxbloom_upsample_state);
 	for (ref_texture& t : g_ssfxbloom_asset_tex)
 		t.destroy();
 }
@@ -1109,34 +1006,34 @@ BOOL CRenderTarget::ssfxbloom_init()
 		if (!r5_rt_has_image(*rt))
 			return FALSE;
 
-	if (!pp_stage_init("stub_screen_space", "ssfx_bloom", "r5_ssfx_bloom", g_ssfxbloom_build_table, g_ssfxbloom_build_ps, g_ssfxbloom_build_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_bloom", "r5_ssfx_bloom", g_ssfxbloom_build.table, g_ssfxbloom_build.ps, g_ssfxbloom_build.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxbloom_build_table, "smp_linear", g_ssfxbloom_build_state))
+	if (!r5_pp_fixed_function_state(g_ssfxbloom_build.table, "smp_linear", g_ssfxbloom_build.state))
 		return FALSE;
-	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_combine", "r5_ssfx_bloom_combine", g_ssfxbloom_combine_table, g_ssfxbloom_combine_ps, g_ssfxbloom_combine_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_combine", "r5_ssfx_bloom_combine", g_ssfxbloom_combine.table, g_ssfxbloom_combine.ps, g_ssfxbloom_combine.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxbloom_combine_table, "smp_rtlinear", g_ssfxbloom_combine_state))
+	if (!r5_pp_fixed_function_state(g_ssfxbloom_combine.table, "smp_rtlinear", g_ssfxbloom_combine.state))
 		return FALSE;
-	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_flares", "r5_ssfx_bloom_flares", g_ssfxbloom_flares_table, g_ssfxbloom_flares_ps, g_ssfxbloom_flares_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_flares", "r5_ssfx_bloom_flares", g_ssfxbloom_flares.table, g_ssfxbloom_flares.ps, g_ssfxbloom_flares.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxbloom_flares_table, "smp_rtlinear", g_ssfxbloom_flares_state))
+	if (!r5_pp_fixed_function_state(g_ssfxbloom_flares.table, "smp_rtlinear", g_ssfxbloom_flares.state))
 		return FALSE;
-	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_downsample", "r5_ssfx_bloom_downsample", g_ssfxbloom_downsample_table, g_ssfxbloom_downsample_ps, g_ssfxbloom_downsample_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_downsample", "r5_ssfx_bloom_downsample", g_ssfxbloom_downsample.table, g_ssfxbloom_downsample.ps, g_ssfxbloom_downsample.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxbloom_downsample_table, "smp_rtlinear", g_ssfxbloom_downsample_state))
+	if (!r5_pp_fixed_function_state(g_ssfxbloom_downsample.table, "smp_rtlinear", g_ssfxbloom_downsample.state))
 		return FALSE;
-	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_upsample", "r5_ssfx_bloom_upsample", g_ssfxbloom_upsample_table, g_ssfxbloom_upsample_ps, g_ssfxbloom_upsample_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_bloom_upsample", "r5_ssfx_bloom_upsample", g_ssfxbloom_upsample.table, g_ssfxbloom_upsample.ps, g_ssfxbloom_upsample.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxbloom_upsample_table, "smp_rtlinear", g_ssfxbloom_upsample_state))
+	if (!r5_pp_fixed_function_state(g_ssfxbloom_upsample.table, "smp_rtlinear", g_ssfxbloom_upsample.state))
 		return FALSE;
 
 	//	Build: CBlender_ssfx_bloom_build E[0].
-	xr_delete(g_ssfxbloom_build_tex);
-	g_ssfxbloom_build_tex = xr_new<STextureList>();
-	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_position", rt_Position);
-	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_scene", rt_blur_2);
-	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_emissive", rt_ssfx_bloom_emissive);
-	r5_bind_rt(*g_ssfxbloom_build_tex, g_ssfxbloom_build_table, "s_hud_mask", rt_MotionVectors);
+	xr_delete(g_ssfxbloom_build.tex);
+	g_ssfxbloom_build.tex = xr_new<STextureList>();
+	r5_bind_rt(*g_ssfxbloom_build.tex, g_ssfxbloom_build.table, "s_position", rt_Position);
+	r5_bind_rt(*g_ssfxbloom_build.tex, g_ssfxbloom_build.table, "s_scene", rt_blur_2);
+	r5_bind_rt(*g_ssfxbloom_build.tex, g_ssfxbloom_build.table, "s_emissive", rt_ssfx_bloom_emissive);
+	r5_bind_rt(*g_ssfxbloom_build.tex, g_ssfxbloom_build.table, "s_hud_mask", rt_MotionVectors);
 
 	//	Combine: E[1]. R4's blender names the completed pyramid s_bloom, while the GAMMA SSS24 and Atmospherics
 	//	ssfx_bloom_combine.ps declare s_ssfx_bloom, so both names are bound and the one the body lacks is skipped.
@@ -1144,14 +1041,14 @@ BOOL CRenderTarget::ssfxbloom_init()
 	//	(FS.exist-checked; absence degrades only that slot). s_emissive is offered as R4 registers it on E[1], but
 	//	the GAMMA body does not declare it: the emissive contribution reaches this pass in the alpha of the bloom
 	//	pyramid.
-	xr_delete(g_ssfxbloom_combine_tex);
-	g_ssfxbloom_combine_tex = xr_new<STextureList>();
-	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom", rt_ssfx_bloom_tmp2);
-	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_ssfx_bloom", rt_ssfx_bloom_tmp2);
-	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_bloom_lens", rt_ssfx_bloom_lens);
-	r5_bind_rt(*g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table, "s_emissive", rt_ssfx_bloom_emissive);
+	xr_delete(g_ssfxbloom_combine.tex);
+	g_ssfxbloom_combine.tex = xr_new<STextureList>();
+	r5_bind_rt(*g_ssfxbloom_combine.tex, g_ssfxbloom_combine.table, "s_bloom", rt_ssfx_bloom_tmp2);
+	r5_bind_rt(*g_ssfxbloom_combine.tex, g_ssfxbloom_combine.table, "s_ssfx_bloom", rt_ssfx_bloom_tmp2);
+	r5_bind_rt(*g_ssfxbloom_combine.tex, g_ssfxbloom_combine.table, "s_bloom_lens", rt_ssfx_bloom_lens);
+	r5_bind_rt(*g_ssfxbloom_combine.tex, g_ssfxbloom_combine.table, "s_emissive", rt_ssfx_bloom_emissive);
 	{
-		const u32 missing = r5_ssfxbloom_bind_assets(g_ssfxbloom_combine_tex, g_ssfxbloom_combine_table);
+		const u32 missing = r5_ssfxbloom_bind_assets(g_ssfxbloom_combine.tex, g_ssfxbloom_combine.table);
 		if (missing)
 			RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated, "VK ssfx_bloom: %u/3 lens assets (starburst/lens_colors/lens_dirt) not found under "
 			    "$game_textures$\\fx, those slots read the stand-in",
@@ -1160,19 +1057,19 @@ BOOL CRenderTarget::ssfxbloom_init()
 
 		//	Flares: CBlender_ssfx_bloom_lens E[0]. s_lenscolors is the same "fx\lens_colors" asset
 		//	as combine above (shared g_ssfxbloom_asset_tex via r5_ssfxbloom_bind_assets).
-	xr_delete(g_ssfxbloom_flares_tex);
-	g_ssfxbloom_flares_tex = xr_new<STextureList>();
-	r5_bind_rt(*g_ssfxbloom_flares_tex, g_ssfxbloom_flares_table, "s_emissive", rt_ssfx_bloom_emissive);
-	r5_ssfxbloom_bind_assets(g_ssfxbloom_flares_tex, g_ssfxbloom_flares_table);
+	xr_delete(g_ssfxbloom_flares.tex);
+	g_ssfxbloom_flares.tex = xr_new<STextureList>();
+	r5_bind_rt(*g_ssfxbloom_flares.tex, g_ssfxbloom_flares.table, "s_emissive", rt_ssfx_bloom_emissive);
+	r5_ssfxbloom_bind_assets(g_ssfxbloom_flares.tex, g_ssfxbloom_flares.table);
 
 	//	Downsample, R4's six sources: bloom1, tmp2, tmp4, tmp8, tmp16, tmp32.
 	ref_rt* down_src[6] = {&rt_ssfx_bloom1, &rt_ssfx_bloom_tmp2, &rt_ssfx_bloom_tmp4,
 	                       &rt_ssfx_bloom_tmp8, &rt_ssfx_bloom_tmp16, &rt_ssfx_bloom_tmp32};
 	for (u32 i = 0; i < 6; ++i)
 	{
-		xr_delete(g_ssfxbloom_downsample_tex[i]);
-		g_ssfxbloom_downsample_tex[i] = xr_new<STextureList>();
-		r5_bind_rt(*g_ssfxbloom_downsample_tex[i], g_ssfxbloom_downsample_table, "s_bloom", *down_src[i]);
+		xr_delete(g_ssfxbloom_downsample.tex[i]);
+		g_ssfxbloom_downsample.tex[i] = xr_new<STextureList>();
+		r5_bind_rt(*g_ssfxbloom_downsample.tex[i], g_ssfxbloom_downsample.table, "s_bloom", *down_src[i]);
 	}
 
 	//	Upsample, R4's five (s_downsample, s_bloom) pairs.
@@ -1182,10 +1079,10 @@ BOOL CRenderTarget::ssfxbloom_init()
 	                    &rt_ssfx_bloom_tmp8_2, &rt_ssfx_bloom_tmp4_2};
 	for (u32 i = 0; i < 5; ++i)
 	{
-		xr_delete(g_ssfxbloom_upsample_tex[i]);
-		g_ssfxbloom_upsample_tex[i] = xr_new<STextureList>();
-		r5_bind_rt(*g_ssfxbloom_upsample_tex[i], g_ssfxbloom_upsample_table, "s_downsample", *up_ds[i]);
-		r5_bind_rt(*g_ssfxbloom_upsample_tex[i], g_ssfxbloom_upsample_table, "s_bloom", *up_bl[i]);
+		xr_delete(g_ssfxbloom_upsample.tex[i]);
+		g_ssfxbloom_upsample.tex[i] = xr_new<STextureList>();
+		r5_bind_rt(*g_ssfxbloom_upsample.tex[i], g_ssfxbloom_upsample.table, "s_downsample", *up_ds[i]);
+		r5_bind_rt(*g_ssfxbloom_upsample.tex[i], g_ssfxbloom_upsample.table, "s_bloom", *up_bl[i]);
 	}
 
 	//	Lens blur, R4's two (s_downsample==s_bloom) self-blur phases: tmp4 then
@@ -1193,10 +1090,10 @@ BOOL CRenderTarget::ssfxbloom_init()
 	ref_rt* lens_src[2] = {&rt_ssfx_bloom_tmp4, &rt_ssfx_bloom_tmp4_2};
 	for (u32 i = 0; i < 2; ++i)
 	{
-		xr_delete(g_ssfxbloom_lensblur_tex[i]);
-		g_ssfxbloom_lensblur_tex[i] = xr_new<STextureList>();
-		r5_bind_rt(*g_ssfxbloom_lensblur_tex[i], g_ssfxbloom_upsample_table, "s_downsample", *lens_src[i]);
-		r5_bind_rt(*g_ssfxbloom_lensblur_tex[i], g_ssfxbloom_upsample_table, "s_bloom", *lens_src[i]);
+		xr_delete(g_ssfxbloom_lensblur.tex[i]);
+		g_ssfxbloom_lensblur.tex[i] = xr_new<STextureList>();
+		r5_bind_rt(*g_ssfxbloom_lensblur.tex[i], g_ssfxbloom_upsample.table, "s_downsample", *lens_src[i]);
+		r5_bind_rt(*g_ssfxbloom_lensblur.tex[i], g_ssfxbloom_upsample.table, "s_bloom", *lens_src[i]);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_bloom: ready");
@@ -1218,7 +1115,7 @@ void CRenderTarget::phase_ssfx_bloom()
 
 	const float w = float(Device.dwWidth);
 	const float h = float(Device.dwHeight);
-	RCache.set_VS(g_ssfxbloom_build_vs);
+	RCache.set_VS(g_ssfxbloom_build.vs);
 
 		//	The emissive source has a producer: CRender::render_scene_emissive redraws its
 		//	collected list into rt_ssfx_bloom_emissive earlier this frame (R5P_emissive), under
@@ -1229,8 +1126,8 @@ void CRenderTarget::phase_ssfx_bloom()
 	//	BUILD - CBlender_ssfx_bloom_build E[0].
 	r5_set_single_RT(rt_ssfx_bloom1->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_bloom1, "ssfx_bloom build");
-	r5_set_pass(g_ssfxbloom_build_state, g_ssfxbloom_build_ps, "r5_ssfx_bloom", &g_ssfxbloom_build_table,
-	            g_ssfxbloom_build_tex);
+	r5_set_pass(g_ssfxbloom_build.state, g_ssfxbloom_build.ps, "r5_ssfx_bloom", &g_ssfxbloom_build.table,
+	            g_ssfxbloom_build.tex);
 	r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 	                    color_rgba(0, 0, 0, 0));
 
@@ -1243,22 +1140,22 @@ void CRenderTarget::phase_ssfx_bloom()
 		//	path).
 	if (ps_r2_mask_control.x > 0.f)
 	{
-		RCache.set_VS(g_ssfxbloom_flares_vs);
+		RCache.set_VS(g_ssfxbloom_flares.vs);
 		r5_set_single_RT(rt_ssfx_bloom_tmp4->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_bloom_tmp4, "ssfx_bloom flares");
-		r5_set_pass(g_ssfxbloom_flares_state, g_ssfxbloom_flares_ps, "r5_ssfx_bloom_flares",
-		            &g_ssfxbloom_flares_table, g_ssfxbloom_flares_tex);
+		r5_set_pass(g_ssfxbloom_flares.state, g_ssfxbloom_flares.ps, "r5_ssfx_bloom_flares",
+		            &g_ssfxbloom_flares.table, g_ssfxbloom_flares.tex);
 		r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 		                    color_rgba(0, 0, 0, 0));
 
 		ref_rt* lens_dst[2] = {&rt_ssfx_bloom_tmp4_2, &rt_ssfx_bloom_lens};
-		RCache.set_VS(g_ssfxbloom_upsample_vs);
+		RCache.set_VS(g_ssfxbloom_upsample.vs);
 		for (u32 lensblur = 0; lensblur < 2; ++lensblur)
 		{
 			r5_set_single_RT((*lens_dst[lensblur])->pRT, nullptr);
 			r5_open_overwrite(*lens_dst[lensblur], "ssfx_bloom lens blur");
-			r5_set_pass(g_ssfxbloom_upsample_state, g_ssfxbloom_upsample_ps, "r5_ssfx_bloom_upsample",
-			            &g_ssfxbloom_upsample_table, g_ssfxbloom_lensblur_tex[lensblur]);
+			r5_set_pass(g_ssfxbloom_upsample.state, g_ssfxbloom_upsample.ps, "r5_ssfx_bloom_upsample",
+			            &g_ssfxbloom_upsample.table, g_ssfxbloom_lensblur.tex[lensblur]);
 			RCache.set_c("blur_setup", w / 4.f, h / 4.f, 0.f, 2.f + 3.f * float(lensblur));
 			r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 			                    color_rgba(0, 0, 0, 0));
@@ -1268,14 +1165,14 @@ void CRenderTarget::phase_ssfx_bloom()
 	//	DOWNSAMPLE - CBlender_ssfx_bloom_downsample E[0-5].
 	ref_rt* down_dst[6] = {&rt_ssfx_bloom_tmp2, &rt_ssfx_bloom_tmp4, &rt_ssfx_bloom_tmp8,
 	                       &rt_ssfx_bloom_tmp16, &rt_ssfx_bloom_tmp32, &rt_ssfx_bloom_tmp64};
-	RCache.set_VS(g_ssfxbloom_downsample_vs);
+	RCache.set_VS(g_ssfxbloom_downsample.vs);
 	for (u32 i = 0; i < 6; ++i)
 	{
 		const float scale = float(1u << (i + 1));
 		r5_set_single_RT((*down_dst[i])->pRT, nullptr);
 		r5_open_overwrite(*down_dst[i], "ssfx_bloom downsample");
-		r5_set_pass(g_ssfxbloom_downsample_state, g_ssfxbloom_downsample_ps, "r5_ssfx_bloom_downsample",
-		            &g_ssfxbloom_downsample_table, g_ssfxbloom_downsample_tex[i]);
+		r5_set_pass(g_ssfxbloom_downsample.state, g_ssfxbloom_downsample.ps, "r5_ssfx_bloom_downsample",
+		            &g_ssfxbloom_downsample.table, g_ssfxbloom_downsample.tex[i]);
 		RCache.set_c("blur_setup", w / scale, h / scale, 0.f, ps_ssfx_bloom_2.x);
 		r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 		                    color_rgba(0, 0, 0, 0));
@@ -1286,14 +1183,14 @@ void CRenderTarget::phase_ssfx_bloom()
 		//	source), R4's reuse (rt_Up[4] = &rt_ssfx_bloom_tmp2).
 	ref_rt* up_dst[5] = {&rt_ssfx_bloom_tmp32_2, &rt_ssfx_bloom_tmp16_2, &rt_ssfx_bloom_tmp8_2,
 	                     &rt_ssfx_bloom_tmp4_2, &rt_ssfx_bloom_tmp2};
-	RCache.set_VS(g_ssfxbloom_upsample_vs);
+	RCache.set_VS(g_ssfxbloom_upsample.vs);
 	for (u32 i = 0; i < 5; ++i)
 	{
 		const float scale = float(1u << (5 - i));
 		r5_set_single_RT((*up_dst[i])->pRT, nullptr);
 		r5_open_overwrite(*up_dst[i], "ssfx_bloom upsample");
-		r5_set_pass(g_ssfxbloom_upsample_state, g_ssfxbloom_upsample_ps, "r5_ssfx_bloom_upsample",
-		            &g_ssfxbloom_upsample_table, g_ssfxbloom_upsample_tex[i]);
+		r5_set_pass(g_ssfxbloom_upsample.state, g_ssfxbloom_upsample.ps, "r5_ssfx_bloom_upsample",
+		            &g_ssfxbloom_upsample.table, g_ssfxbloom_upsample.tex[i]);
 		RCache.set_c("blur_setup", w / scale, h / scale, 0.f, ps_ssfx_bloom_2.x);
 		r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 		                    color_rgba(0, 0, 0, 0));
@@ -1301,12 +1198,12 @@ void CRenderTarget::phase_ssfx_bloom()
 
 		//	COMBINE - CBlender_ssfx_bloom_build E[1]. Overwrites rt_ssfx_bloom1, whose build
 		//	content the downsample cascade has fully consumed (iteration 0's source).
-	RCache.set_VS(g_ssfxbloom_combine_vs);
+	RCache.set_VS(g_ssfxbloom_combine.vs);
 	r5_set_single_RT(rt_ssfx_bloom1->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_bloom1, "ssfx_bloom combine");
-	r5_set_pass(g_ssfxbloom_combine_state, g_ssfxbloom_combine_ps, "r5_ssfx_bloom_combine",
-	            &g_ssfxbloom_combine_table, g_ssfxbloom_combine_tex);
-	if (g_ssfxbloom_combine_table.get("ssfx_bloom_2"))
+	r5_set_pass(g_ssfxbloom_combine.state, g_ssfxbloom_combine.ps, "r5_ssfx_bloom_combine",
+	            &g_ssfxbloom_combine.table, g_ssfxbloom_combine.tex);
+	if (g_ssfxbloom_combine.table.get("ssfx_bloom_2"))
 		RCache.set_c("ssfx_bloom_2", ps_ssfx_bloom_2.x, ps_ssfx_bloom_2.y, ps_ssfx_bloom_2.z, ps_ssfx_bloom_2.w);
 	RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y, ps_r2_mask_control.z,
 	             ps_r2_mask_control.w);
@@ -1329,12 +1226,8 @@ void CRenderTarget::phase_ssfx_bloom()
 //	Otherwise the resize shader provides the local-only upsample path.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxvolblur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxvolblur_vs = nullptr;
-static vkState* g_ssfxvolblur_state = nullptr;
-static R_constant_table g_ssfxvolblur_table;
-static STextureList* g_ssfxvolblur_tex_from_vol = nullptr;
-static STextureList* g_ssfxvolblur_tex_from_tmp = nullptr;
+//	Lists: [0] reads rt_ssfx_volumetric, [1] reads rt_ssfx_volumetric_tmp.
+static R5Pass<STextureList*[2]> g_ssfxvolblur;
 
 //	Filtered upsample for installs without the mounted combine. smp_rtlinear, unlike
 //	g_SsfxCopyPS's smp_nofilter (AO/IL's same-resolution history copy, where point vs
@@ -1347,29 +1240,7 @@ static LPCSTR g_SsfxResizePS =
 	"{\n"
 	"    return s_image.Sample(smp_rtlinear, i.uv);\n"
 	"}\n";
-static VkShaderModule g_ssfxresize_ps = VK_NULL_HANDLE;
-static vkState* g_ssfxresize_state = nullptr;
-static R_constant_table g_ssfxresize_table;
-static STextureList* g_ssfxresize_tex_from_volumetric = nullptr;
-
-void r5_ssfxvolblur_shutdown()
-{
-	r5_destroy_module(g_ssfxvolblur_ps);
-	g_ssfxvolblur_vs = nullptr;
-	g_ssfxvolblur_table.clear();
-	xr_delete(g_ssfxvolblur_tex_from_vol);
-	xr_delete(g_ssfxvolblur_tex_from_tmp);
-	r5_release_state(g_ssfxvolblur_state);
-	r5_destroy_module(g_ssfxresize_ps);
-	g_ssfxresize_table.clear();
-	xr_delete(g_ssfxresize_tex_from_volumetric);
-	r5_release_state(g_ssfxresize_state);
-	r5_destroy_module(g_ssfxvolcombine_ps);
-	g_ssfxvolcombine_vs = nullptr;
-	r5_shared_ssfxvolcombine_table().clear();
-	xr_delete(g_ssfxvolcombine_tex);
-	r5_release_state(g_ssfxvolcombine_state);
-}
+static R5Pass<> g_ssfxresize;
 
 //	Every failure here is MainAndDedicated: a silent latch drops the frame to the
 //	local-only upsample path, which is unclamped and visibly different, and a later paired
@@ -1384,29 +1255,29 @@ BOOL CRenderTarget::ssfxvolcombine_init()
 		return FALSE;
 	}
 	if (!pp_stage_init("stub_screen_space", "ssfx_volumetric_combine",
-	                   "r5_ssfx_volumetric_combine", r5_shared_ssfxvolcombine_table(),
-	                   g_ssfxvolcombine_ps, g_ssfxvolcombine_vs))
+	                   "r5_ssfx_volumetric_combine", g_ssfxvolcombine.table,
+	                   g_ssfxvolcombine.ps, g_ssfxvolcombine.vs))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volcombine: ssfx_volumetric_combine body unavailable, mounted combine disabled");
 		return FALSE;
 	}
-	if (!r5_pp_fixed_function_state(r5_shared_ssfxvolcombine_table(), "smp_rtlinear",
-	                                 g_ssfxvolcombine_state))
+	if (!r5_pp_fixed_function_state(g_ssfxvolcombine.table, "smp_rtlinear",
+	                                 g_ssfxvolcombine.state))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volcombine: fixed-function state creation failed, mounted combine disabled");
 		return FALSE;
 	}
-	R_constant* c_buffer = r5_shared_ssfxvolcombine_table().get("vol_buffer");
-	R_constant* c_point = r5_shared_ssfxvolcombine_table().get("vol_point");
+	R_constant* c_buffer = g_ssfxvolcombine.table.get("vol_buffer");
+	R_constant* c_point = g_ssfxvolcombine.table.get("vol_point");
 	if (!c_buffer || !c_point)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volcombine: 'vol_buffer'/'vol_point' missing from ssfx_volumetric_combine reflection, mounted combine disabled");
 		return FALSE;
 	}
-	xr_delete(g_ssfxvolcombine_tex);
-	g_ssfxvolcombine_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxvolcombine_tex, *c_buffer, rt_ssfx_accum->pTexture);
-	r5_bind_tex(*g_ssfxvolcombine_tex, *c_point, rt_ssfx_volumetric->pTexture);
+	xr_delete(g_ssfxvolcombine.tex);
+	g_ssfxvolcombine.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxvolcombine.tex, *c_buffer, rt_ssfx_accum->pTexture);
+	r5_bind_tex(*g_ssfxvolcombine.tex, *c_point, rt_ssfx_volumetric->pTexture);
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_volcombine: ready");
 	return TRUE;
 }
@@ -1417,36 +1288,36 @@ BOOL CRenderTarget::ssfxvolblur_init()
 	    !r5_rt_has_image(rt_vol_spot))
 		return FALSE;
 
-	if (!pp_stage_init("stub_screen_space", "ssfx_volumetric_blur", "r5_ssfx_volumetric_blur", g_ssfxvolblur_table, g_ssfxvolblur_ps, g_ssfxvolblur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_volumetric_blur", "r5_ssfx_volumetric_blur", g_ssfxvolblur.table, g_ssfxvolblur.ps, g_ssfxvolblur.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxvolblur_table, "smp_rtlinear", g_ssfxvolblur_state))
+	if (!r5_pp_fixed_function_state(g_ssfxvolblur.table, "smp_rtlinear", g_ssfxvolblur.state))
 		return FALSE;
-	const R_constant* c_vol = r5_require_constant(g_ssfxvolblur_table, "vol_buffer",
+	const R_constant* c_vol = r5_require_constant(g_ssfxvolblur.table, "vol_buffer",
 		"VK ssfx_volblur: 'vol_buffer' missing from ssfx_volumetric_blur reflection");
 	if (!c_vol)
 		return FALSE;
-	xr_delete(g_ssfxvolblur_tex_from_vol);
-	xr_delete(g_ssfxvolblur_tex_from_tmp);
-	g_ssfxvolblur_tex_from_vol = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxvolblur_tex_from_vol, *c_vol, rt_ssfx_volumetric->pTexture);
-	g_ssfxvolblur_tex_from_tmp = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxvolblur_tex_from_tmp, *c_vol, rt_ssfx_volumetric_tmp->pTexture);
+	xr_delete(g_ssfxvolblur.tex[0]);
+	xr_delete(g_ssfxvolblur.tex[1]);
+	g_ssfxvolblur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxvolblur.tex[0], *c_vol, rt_ssfx_volumetric->pTexture);
+	g_ssfxvolblur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxvolblur.tex[1], *c_vol, rt_ssfx_volumetric_tmp->pTexture);
 
 	if (!r5_fullscreen_vs())
 		return FALSE;
 	VK_StageReflection resize_stage;
-	g_ssfxresize_ps = r5_comp_compile(g_SsfxResizePS, "ps_5_0", RC_dest_pixel, resize_stage,
-	                                  g_ssfxresize_table, "r5_ssfx_resize");
-	if (VK_NULL_HANDLE == g_ssfxresize_ps)
+	g_ssfxresize.ps = r5_comp_compile(g_SsfxResizePS, "ps_5_0", RC_dest_pixel, resize_stage,
+	                                  g_ssfxresize.table, "r5_ssfx_resize");
+	if (VK_NULL_HANDLE == g_ssfxresize.ps)
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxresize_table, "smp_rtlinear", g_ssfxresize_state))
+	if (!r5_pp_fixed_function_state(g_ssfxresize.table, "smp_rtlinear", g_ssfxresize.state))
 		return FALSE;
-	R_constant* c_img = g_ssfxresize_table.get("s_image");
+	R_constant* c_img = g_ssfxresize.table.get("s_image");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfxresize_tex_from_volumetric);
-	g_ssfxresize_tex_from_volumetric = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxresize_tex_from_volumetric, *c_img, rt_ssfx_volumetric->pTexture);
+	xr_delete(g_ssfxresize.tex);
+	g_ssfxresize.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxresize.tex, *c_img, rt_ssfx_volumetric->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_volblur: ready");
 	return TRUE;
@@ -1495,11 +1366,11 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 	for (u32 b = 0; b < 4; ++b)
 	{
 		ref_rt& dst = (b % 2) ? rt_ssfx_volumetric : rt_ssfx_volumetric_tmp;
-		STextureList* src = (b % 2) ? g_ssfxvolblur_tex_from_tmp : g_ssfxvolblur_tex_from_vol;
+		STextureList* src = (b % 2) ? g_ssfxvolblur.tex[1] : g_ssfxvolblur.tex[0];
 		r5_set_single_RT(dst->pRT, nullptr);
 		r5_open_overwrite(dst, "ssfx_volblur blur");
-		RCache.set_VS(g_ssfxvolblur_vs);
-		r5_set_pass(g_ssfxvolblur_state, g_ssfxvolblur_ps, "r5_ssfx_volumetric_blur", &g_ssfxvolblur_table, src);
+		RCache.set_VS(g_ssfxvolblur.vs);
+		r5_set_pass(g_ssfxvolblur.state, g_ssfxvolblur.ps, "r5_ssfx_volumetric_blur", &g_ssfxvolblur.table, src);
 		RCache.set_c("blur_setup", vw, vh, float(pixelsize[b]), pixelscale[b]);
 		//	R4's own screen quad in device pixels: the mounted vertex body maps
 		//	them to clip space through the extent uploaded with them.
@@ -1518,8 +1389,8 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 		r5_set_single_RT(rt_vol_spot->pRT, nullptr);
 		r5_open_overwrite(rt_vol_spot, "ssfx_volblur upsample");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfxresize_state, g_ssfxresize_ps, "r5_ssfx_resize", &g_ssfxresize_table,
-		            g_ssfxresize_tex_from_volumetric);
+		r5_set_pass(g_ssfxresize.state, g_ssfxresize.ps, "r5_ssfx_resize", &g_ssfxresize.table,
+		            g_ssfxresize.tex);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 		m_vol_spot_written_this_frame = TRUE;
 	}
@@ -1546,27 +1417,11 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 //	them from the same cvars.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxssr_build_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxssr_build_vs = nullptr;
-static VkShaderModule g_ssfxssr_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxssr_blur_vs = nullptr;
-static VkShaderModule g_ssfxssr_combine_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxssr_combine_vs = nullptr;
-static VkShaderModule g_ssfxssr_gloss_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxssr_gloss_vs = nullptr;
-static vkState* g_ssfxssr_build_state = nullptr;
-static vkState* g_ssfxssr_blur_state = nullptr;
-static vkState* g_ssfxssr_combine_state = nullptr;
-static vkState* g_ssfxssr_gloss_state = nullptr;
-static R_constant_table g_ssfxssr_build_table;
-static R_constant_table g_ssfxssr_blur_table;
-static R_constant_table g_ssfxssr_combine_table;
-static R_constant_table g_ssfxssr_gloss_table;
-static STextureList* g_ssfxssr_build_tex = nullptr;
-static STextureList* g_ssfxssr_blur_tex_from_ssfx = nullptr;
-static STextureList* g_ssfxssr_blur_tex_from_temp = nullptr;
-static STextureList* g_ssfxssr_combine_tex = nullptr;
-static STextureList* g_ssfxssr_gloss_tex = nullptr;
+static R5Pass<> g_ssfxssr_build;
+//	Lists: [0] reads rt_ssfx, [1] reads rt_ssfx_temp.
+static R5Pass<STextureList*[2]> g_ssfxssr_blur;
+static R5Pass<> g_ssfxssr_combine;
+static R5Pass<> g_ssfxssr_gloss;
 //	Gloss.ps's env/sky cubemap pairs. env_s0/env_s1 reuse the composite's g_env0/g_env1
 //	(refreshed per frame by dxEnvironmentRender.cpp's OnFrame, shared xrRender);
 //	sky_s0/sky_s1 are this section's handles onto r2_T_sky0/r2_T_sky1, the registry names
@@ -1577,27 +1432,6 @@ static ref_texture g_ssfxssr_blue_noise;
 
 void r5_ssfxssr_shutdown()
 {
-	r5_destroy_module(g_ssfxssr_build_ps);
-	g_ssfxssr_build_vs = nullptr;
-	r5_destroy_module(g_ssfxssr_blur_ps);
-	g_ssfxssr_blur_vs = nullptr;
-	r5_destroy_module(g_ssfxssr_combine_ps);
-	g_ssfxssr_combine_vs = nullptr;
-	r5_destroy_module(g_ssfxssr_gloss_ps);
-	g_ssfxssr_gloss_vs = nullptr;
-	g_ssfxssr_build_table.clear();
-	g_ssfxssr_blur_table.clear();
-	g_ssfxssr_combine_table.clear();
-	g_ssfxssr_gloss_table.clear();
-	xr_delete(g_ssfxssr_build_tex);
-	xr_delete(g_ssfxssr_blur_tex_from_ssfx);
-	xr_delete(g_ssfxssr_blur_tex_from_temp);
-	xr_delete(g_ssfxssr_combine_tex);
-	xr_delete(g_ssfxssr_gloss_tex);
-	r5_release_state(g_ssfxssr_build_state);
-	r5_release_state(g_ssfxssr_blur_state);
-	r5_release_state(g_ssfxssr_combine_state);
-	r5_release_state(g_ssfxssr_gloss_state);
 	g_ssfxssr_sky0.destroy();
 	g_ssfxssr_sky1.destroy();
 	g_ssfxssr_blue_noise.destroy();
@@ -1610,28 +1444,28 @@ BOOL CRenderTarget::ssfxssr_init()
 		return FALSE;
 
 	//	Build - r3\ssfx_ssr.ps (E[0], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_ssr", "r5_ssfx_ssr", g_ssfxssr_build_table, g_ssfxssr_build_ps, g_ssfxssr_build_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_ssr", "r5_ssfx_ssr", g_ssfxssr_build.table, g_ssfxssr_build.ps, g_ssfxssr_build.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxssr_build_table, "smp_nofilter", g_ssfxssr_build_state))
+	if (!r5_pp_fixed_function_state(g_ssfxssr_build.table, "smp_nofilter", g_ssfxssr_build.state))
 		return FALSE;
 
 	//	Blur - r3\ssfx_ssr_blur.ps, ONE shader, reused twice (E[1]/E[2],
 	//	blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_blur", "r5_ssfx_ssr_blur", g_ssfxssr_blur_table, g_ssfxssr_blur_ps, g_ssfxssr_blur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_blur", "r5_ssfx_ssr_blur", g_ssfxssr_blur.table, g_ssfxssr_blur.ps, g_ssfxssr_blur.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxssr_blur_table, "smp_nofilter", g_ssfxssr_blur_state))
+	if (!r5_pp_fixed_function_state(g_ssfxssr_blur.table, "smp_nofilter", g_ssfxssr_blur.state))
 		return FALSE;
 
 	//	Combine - r3\ssfx_ssr_combine.ps (E[3], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_combine", "r5_ssfx_ssr_combine", g_ssfxssr_combine_table, g_ssfxssr_combine_ps, g_ssfxssr_combine_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_combine", "r5_ssfx_ssr_combine", g_ssfxssr_combine.table, g_ssfxssr_combine.ps, g_ssfxssr_combine.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxssr_combine_table, "smp_linear", g_ssfxssr_combine_state))
+	if (!r5_pp_fixed_function_state(g_ssfxssr_combine.table, "smp_linear", g_ssfxssr_combine.state))
 		return FALSE;
 
 	//	Gloss - r3\ssfx_ssr_gloss.ps (E[5], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_gloss", "r5_ssfx_ssr_gloss", g_ssfxssr_gloss_table, g_ssfxssr_gloss_ps, g_ssfxssr_gloss_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_gloss", "r5_ssfx_ssr_gloss", g_ssfxssr_gloss.table, g_ssfxssr_gloss.ps, g_ssfxssr_gloss.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxssr_gloss_table, "smp_nofilter", g_ssfxssr_gloss_state))
+	if (!r5_pp_fixed_function_state(g_ssfxssr_gloss.table, "smp_nofilter", g_ssfxssr_gloss.state))
 		return FALSE;
 
 	if (!r5_shared_env0())
@@ -1645,20 +1479,20 @@ BOOL CRenderTarget::ssfxssr_init()
 	if (!g_ssfxssr_blue_noise)
 		g_ssfxssr_blue_noise.create("fx\\blue_noise");
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxssr_build_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxssr_build.table, "s_position",
 		"VK ssfx_ssr: 's_position' missing from ssfx_ssr reflection");
 	if (!c_pos)
 		return FALSE;
-	xr_delete(g_ssfxssr_build_tex);
-	g_ssfxssr_build_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxssr_build_tex, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "ssr_image", rt_ssfx_ssr);
-	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_rimage", rt_ssfx_generic_temp);
-	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_motion_vectors", rt_MotionVectors);
-	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	r5_bind_rt(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "s_gloss_data", rt_ssfx_temp3);
+	xr_delete(g_ssfxssr_build.tex);
+	g_ssfxssr_build.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxssr_build.tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "ssr_image", rt_ssfx_ssr);
+	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_rimage", rt_ssfx_generic_temp);
+	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_gloss_data", rt_ssfx_temp3);
 	if (g_ssfxssr_blue_noise)
-		r5_bind_tex(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "blue_noise", g_ssfxssr_blue_noise);
+		r5_bind_tex(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "blue_noise", g_ssfxssr_blue_noise);
 		//	The sky cubes the BUILD pass declares (also bound on the gloss table below). Unbound,
 		//	r5_ssfx_ssr would draw with sky_s0/t36 and sky_s1/t37 declared and nothing bound, and
 		//	the draw-time diagnostic (vkDraw.cpp) reports both as reading the cube stand-in, a flat
@@ -1666,28 +1500,28 @@ BOOL CRenderTarget::ssfxssr_init()
 		//	r5_bind_tex no-ops when the reflected table lacks the name, so this is inert for
 		//	corpora whose build body does not declare them.
 	if (g_ssfxssr_sky0)
-		r5_bind_tex(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "sky_s0", g_ssfxssr_sky0);
+		r5_bind_tex(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "sky_s0", g_ssfxssr_sky0);
 	if (g_ssfxssr_sky1)
-		r5_bind_tex(*g_ssfxssr_build_tex, g_ssfxssr_build_table, "sky_s1", g_ssfxssr_sky1);
+		r5_bind_tex(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "sky_s1", g_ssfxssr_sky1);
 
 	//	The blur needs 'ssr_image'. Its other inputs depend on the mounted shader: SSS 24's samples the albedo
 	//	as 's_diffuse', the Atmospherics rewrite samples 's_position' and no albedo. R4's blender names ssr_image
 	//	and s_diffuse for both blur passes, and DX11 ignores a name the shader does not declare. It never names
 	//	s_position, so that one gets the position buffer the build pass reads.
-	const R_constant* c_img = r5_require_constant(g_ssfxssr_blur_table, "ssr_image",
+	const R_constant* c_img = r5_require_constant(g_ssfxssr_blur.table, "ssr_image",
 		"VK ssfx_ssr: 'ssr_image' missing from ssfx_ssr_blur reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfxssr_blur_tex_from_ssfx);
-	xr_delete(g_ssfxssr_blur_tex_from_temp);
-	g_ssfxssr_blur_tex_from_ssfx = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxssr_blur_tex_from_ssfx, *c_img, rt_ssfx->pTexture);
-	g_ssfxssr_blur_tex_from_temp = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxssr_blur_tex_from_temp, *c_img, rt_ssfx_temp->pTexture);
-	for (STextureList* blur_inputs : {g_ssfxssr_blur_tex_from_ssfx, g_ssfxssr_blur_tex_from_temp})
+	xr_delete(g_ssfxssr_blur.tex[0]);
+	xr_delete(g_ssfxssr_blur.tex[1]);
+	g_ssfxssr_blur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxssr_blur.tex[0], *c_img, rt_ssfx->pTexture);
+	g_ssfxssr_blur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxssr_blur.tex[1], *c_img, rt_ssfx_temp->pTexture);
+	for (STextureList* blur_inputs : {g_ssfxssr_blur.tex[0], g_ssfxssr_blur.tex[1]})
 	{
-		r5_bind_rt(*blur_inputs, g_ssfxssr_blur_table, "s_diffuse", rt_Color);
-		r5_bind_rt(*blur_inputs, g_ssfxssr_blur_table, "s_position", rt_Position);
+		r5_bind_rt(*blur_inputs, g_ssfxssr_blur.table, "s_diffuse", rt_Color);
+		r5_bind_rt(*blur_inputs, g_ssfxssr_blur.table, "s_position", rt_Position);
 	}
 
 		//	R3\ssfx_ssr_combine.ps (deployed corpus) declares 'ssr_image'/'s_gloss_data' itself
@@ -1700,34 +1534,34 @@ BOOL CRenderTarget::ssfxssr_init()
 		//	screenspace_common.h SSFX_get_position/get_depth/get_scene helpers, none of which the
 		//	combine body calls, so DXC strips it from reflection; bind it only if present (R4
 		//	binds s_position->r2_RT_P unconditionally, for corpus variants that use it).
-	R_constant* c_img_c = g_ssfxssr_combine_table.get("ssr_image");
-	R_constant* c_gloss_c = g_ssfxssr_combine_table.get("s_gloss_data");
-	R_constant* c_rimage_c = g_ssfxssr_combine_table.get("s_rimage");
+	R_constant* c_img_c = g_ssfxssr_combine.table.get("ssr_image");
+	R_constant* c_gloss_c = g_ssfxssr_combine.table.get("s_gloss_data");
+	R_constant* c_rimage_c = g_ssfxssr_combine.table.get("s_rimage");
 	if (!c_img_c || !c_gloss_c || !c_rimage_c)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_ssr: 'ssr_image'/'s_gloss_data'/'s_rimage' missing from ssfx_ssr_combine reflection");
 		return FALSE;
 	}
-	xr_delete(g_ssfxssr_combine_tex);
-	g_ssfxssr_combine_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxssr_combine_tex, *c_img_c, rt_ssfx_temp2->pTexture);
-	r5_bind_tex(*g_ssfxssr_combine_tex, *c_gloss_c, rt_ssfx_temp3->pTexture);
-	r5_bind_tex(*g_ssfxssr_combine_tex, *c_rimage_c, rt_ssfx_generic_temp->pTexture);
-	r5_bind_rt(*g_ssfxssr_combine_tex, g_ssfxssr_combine_table, "s_position", rt_Position);
+	xr_delete(g_ssfxssr_combine.tex);
+	g_ssfxssr_combine.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxssr_combine.tex, *c_img_c, rt_ssfx_temp2->pTexture);
+	r5_bind_tex(*g_ssfxssr_combine.tex, *c_gloss_c, rt_ssfx_temp3->pTexture);
+	r5_bind_tex(*g_ssfxssr_combine.tex, *c_rimage_c, rt_ssfx_generic_temp->pTexture);
+	r5_bind_rt(*g_ssfxssr_combine.tex, g_ssfxssr_combine.table, "s_position", rt_Position);
 
-	xr_delete(g_ssfxssr_gloss_tex);
-	g_ssfxssr_gloss_tex = xr_new<STextureList>();
-	r5_bind_rt(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_position", rt_Position);
-	r5_bind_rt(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_diffuse", rt_Color);
-	r5_bind_rt(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "s_motion_vectors", rt_MotionVectors);
+	xr_delete(g_ssfxssr_gloss.tex);
+	g_ssfxssr_gloss.tex = xr_new<STextureList>();
+	r5_bind_rt(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "s_position", rt_Position);
+	r5_bind_rt(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "s_diffuse", rt_Color);
+	r5_bind_rt(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "s_motion_vectors", rt_MotionVectors);
 	if (r5_shared_env0())
-		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "env_s0", r5_shared_env0());
+		r5_bind_tex(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "env_s0", r5_shared_env0());
 	if (r5_shared_env1())
-		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "env_s1", r5_shared_env1());
+		r5_bind_tex(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "env_s1", r5_shared_env1());
 	if (g_ssfxssr_sky0)
-		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "sky_s0", g_ssfxssr_sky0);
+		r5_bind_tex(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "sky_s0", g_ssfxssr_sky0);
 	if (g_ssfxssr_sky1)
-		r5_bind_tex(*g_ssfxssr_gloss_tex, g_ssfxssr_gloss_table, "sky_s1", g_ssfxssr_sky1);
+		r5_bind_tex(*g_ssfxssr_gloss.tex, g_ssfxssr_gloss.table, "sky_s1", g_ssfxssr_sky1);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_ssr: ready");
 	return TRUE;
@@ -1749,13 +1583,13 @@ void CRenderTarget::phase_ssfx_ssr()
 	const float scale_X = float(Device.dwWidth) / ScaleFactor;
 	const float scale_Y = float(Device.dwHeight) / ScaleFactor;
 
-	RCache.set_VS(g_ssfxssr_gloss_vs);
+	RCache.set_VS(g_ssfxssr_gloss.vs);
 
 		//	GLOSS - R4's first step, fed to the build and combine passes as "s_gloss_data".
 	r5_set_single_RT(rt_ssfx_temp3->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_temp3, "ssfx_ssr gloss");
-	r5_set_pass(g_ssfxssr_gloss_state, g_ssfxssr_gloss_ps, "r5_ssfx_ssr_gloss", &g_ssfxssr_gloss_table,
-	            g_ssfxssr_gloss_tex);
+	r5_set_pass(g_ssfxssr_gloss.state, g_ssfxssr_gloss.ps, "r5_ssfx_ssr_gloss", &g_ssfxssr_gloss.table,
+	            g_ssfxssr_gloss.tex);
 	RCache.set_c("ssfx_ssr_2", ps_ssfx_ssr_2);
 	RCache.set_c("ssfx_is_underground", float(ps_ssfx_is_underground), 0.f, 0.f, 0.f);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -1763,12 +1597,12 @@ void CRenderTarget::phase_ssfx_ssr()
 
 	//	Build. R4 rasterizes this and both blurs at 1/scale when the console var
 	//	exceeds 1, restoring full resolution only for combine.
-	RCache.set_VS(g_ssfxssr_build_vs);
+	RCache.set_VS(g_ssfxssr_build.vs);
 	r5_set_single_RT(rt_ssfx->pRT, nullptr);
 	//	ScaleFactor == 1 only, as for AO's build.
 	r5_open_overwrite(rt_ssfx, "ssfx_ssr build", ScaleFactor == 1.0f, scale_X, scale_Y);
-	r5_set_pass(g_ssfxssr_build_state, g_ssfxssr_build_ps, "r5_ssfx_ssr", &g_ssfxssr_build_table,
-	            g_ssfxssr_build_tex);
+	r5_set_pass(g_ssfxssr_build.state, g_ssfxssr_build.ps, "r5_ssfx_ssr", &g_ssfxssr_build.table,
+	            g_ssfxssr_build.tex);
 	RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	RCache.set_c("m_current", Device.mProject);
@@ -1791,14 +1625,14 @@ void CRenderTarget::phase_ssfx_ssr()
 		//	R4's resource copy cannot be clipped by a viewport; R5's stand-in is a real draw, so
 		//	the reduced viewport is lifted for it and restored immediately: the blurs below still
 		//	need it.
-	if (!r5_ssfx_copy_direct(rt_ssfx, rt_ssfx_ssr) && m_ssfx_copy_ready && g_ssfx_copy_tex_from_ssfx)
+	if (!r5_ssfx_copy_direct(rt_ssfx, rt_ssfx_ssr) && m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_SSFX])
 	{
 		RCache.reset_ViewportSizeOverride();
 		r5_set_single_RT(rt_ssfx_ssr->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_ssr, "ssfx_ssr history save");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_ssfx);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_SSFX]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 		RCache.set_ViewportSizeOverride(scale_X, scale_Y);
 	}
@@ -1808,12 +1642,12 @@ void CRenderTarget::phase_ssfx_ssr()
 		//	output with a RAW coordinate and no compensating scale, so the range must arrive from
 		//	the vertex data, as R4 supplies it. blur_params.zw is the reduced extent on phase 1
 		//	and the full buffer size on phase 2, as R4 uploads them.
-	RCache.set_VS(g_ssfxssr_blur_vs);
+	RCache.set_VS(g_ssfxssr_blur.vs);
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 	//	Both blurs hold the build's reduced viewport: whole-target only at scale 1.
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_ssr blur 1", ScaleFactor == 1.0f);
-	r5_set_pass(g_ssfxssr_blur_state, g_ssfxssr_blur_ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur_table,
-	            g_ssfxssr_blur_tex_from_ssfx);
+	r5_set_pass(g_ssfxssr_blur.state, g_ssfxssr_blur.ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur.table,
+	            g_ssfxssr_blur.tex[0]);
 	RCache.set_c("blur_params", 1.f, 0.f, scale_X, scale_Y);
 	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -1821,8 +1655,8 @@ void CRenderTarget::phase_ssfx_ssr()
 
 	r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_temp2, "ssfx_ssr blur 2", ScaleFactor == 1.0f);
-	r5_set_pass(g_ssfxssr_blur_state, g_ssfxssr_blur_ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur_table,
-	            g_ssfxssr_blur_tex_from_temp);
+	r5_set_pass(g_ssfxssr_blur.state, g_ssfxssr_blur.ps, "r5_ssfx_ssr_blur", &g_ssfxssr_blur.table,
+	            g_ssfxssr_blur.tex[1]);
 	RCache.set_c("blur_params", 0.f, 1.f, float(Device.dwWidth), float(Device.dwHeight));
 	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -1832,11 +1666,11 @@ void CRenderTarget::phase_ssfx_ssr()
 		//	directly, the same target the forward pass binds right after this call. R4 restores
 		//	the full viewport before combine, which writes the full frame.
 	RCache.reset_ViewportSizeOverride();
-	RCache.set_VS(g_ssfxssr_combine_vs);
+	RCache.set_VS(g_ssfxssr_combine.vs);
 	r5_set_single_RT(rt_scene->pRT, nullptr);
 	r5_open_overwrite(rt_scene, "ssfx_ssr combine");
-	r5_set_pass(g_ssfxssr_combine_state, g_ssfxssr_combine_ps, "r5_ssfx_ssr_combine", &g_ssfxssr_combine_table,
-	            g_ssfxssr_combine_tex);
+	r5_set_pass(g_ssfxssr_combine.state, g_ssfxssr_combine.ps, "r5_ssfx_ssr_combine", &g_ssfxssr_combine.table,
+	            g_ssfxssr_combine.tex);
 	RCache.set_c("ssr_setup", ps_ssfx_ssr);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
@@ -1849,32 +1683,9 @@ void CRenderTarget::phase_ssfx_ssr()
 //	the seam).
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxsss_build_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxsss_build_vs = nullptr;
-static VkShaderModule g_ssfxsss_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxsss_blur_vs = nullptr;
-static vkState* g_ssfxsss_build_state = nullptr;
-static vkState* g_ssfxsss_blur_state = nullptr;
-static R_constant_table g_ssfxsss_build_table;
-static R_constant_table g_ssfxsss_blur_table;
-static STextureList* g_ssfxsss_build_tex = nullptr;
-static STextureList* g_ssfxsss_blur_tex_from_ssfx = nullptr;
-static STextureList* g_ssfxsss_blur_tex_from_temp = nullptr;
-
-void r5_ssfxsss_shutdown()
-{
-	r5_destroy_module(g_ssfxsss_build_ps);
-	g_ssfxsss_build_vs = nullptr;
-	r5_destroy_module(g_ssfxsss_blur_ps);
-	g_ssfxsss_blur_vs = nullptr;
-	g_ssfxsss_build_table.clear();
-	g_ssfxsss_blur_table.clear();
-	xr_delete(g_ssfxsss_build_tex);
-	xr_delete(g_ssfxsss_blur_tex_from_ssfx);
-	xr_delete(g_ssfxsss_blur_tex_from_temp);
-	r5_release_state(g_ssfxsss_build_state);
-	r5_release_state(g_ssfxsss_blur_state);
-}
+static R5Pass<> g_ssfxsss_build;
+//	Lists: [0] reads rt_ssfx, [1] reads rt_ssfx_temp.
+static R5Pass<STextureList*[2]> g_ssfxsss_blur;
 
 BOOL CRenderTarget::ssfxsss_init()
 {
@@ -1884,41 +1695,41 @@ BOOL CRenderTarget::ssfxsss_init()
 		return FALSE;
 
 	//	Build - r3\ssfx_sss.ps (E[0], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_sss", "r5_ssfx_sss", g_ssfxsss_build_table, g_ssfxsss_build_ps, g_ssfxsss_build_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_sss", "r5_ssfx_sss", g_ssfxsss_build.table, g_ssfxsss_build.ps, g_ssfxsss_build.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxsss_build_table, "smp_nofilter", g_ssfxsss_build_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxsss_build.table, "smp_nofilter", g_ssfxsss_build.state))
 		return FALSE;
 
 	//	Blur - r3\ssfx_sss_blur.ps, ONE shader, reused twice (E[1]/E[2],
 	//	blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_sss_blur", "r5_ssfx_sss_blur", g_ssfxsss_blur_table, g_ssfxsss_blur_ps, g_ssfxsss_blur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_sss_blur", "r5_ssfx_sss_blur", g_ssfxsss_blur.table, g_ssfxsss_blur.ps, g_ssfxsss_blur.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxsss_blur_table, "smp_nofilter", g_ssfxsss_blur_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxsss_blur.table, "smp_nofilter", g_ssfxsss_blur.state))
 		return FALSE;
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxsss_build_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxsss_build.table, "s_position",
 		"VK ssfx_sss: 's_position' missing from ssfx_sss reflection");
 	if (!c_pos)
 		return FALSE;
-	xr_delete(g_ssfxsss_build_tex);
-	g_ssfxsss_build_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxsss_build_tex, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_motion_vectors", rt_MotionVectors);
-	r5_bind_rt(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "sss_image", rt_ssfx_sss);
-	r5_bind_rt(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	r5_bind_pos_special(g_ssfxsss_build_tex, g_ssfxsss_build_table);
-	r5_bind_tex(*g_ssfxsss_build_tex, g_ssfxsss_build_table, "jitter0", r5_shared_ssao_jitter(0));
+	xr_delete(g_ssfxsss_build.tex);
+	g_ssfxsss_build.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxsss_build.tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxsss_build.tex, g_ssfxsss_build.table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxsss_build.tex, g_ssfxsss_build.table, "sss_image", rt_ssfx_sss);
+	r5_bind_rt(*g_ssfxsss_build.tex, g_ssfxsss_build.table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsss_build.tex, g_ssfxsss_build.table);
+	r5_bind_tex(*g_ssfxsss_build.tex, g_ssfxsss_build.table, "jitter0", r5_shared_ssao_jitter(0));
 
-	const R_constant* c_img = r5_require_constant(g_ssfxsss_blur_table, "sss_image",
+	const R_constant* c_img = r5_require_constant(g_ssfxsss_blur.table, "sss_image",
 		"VK ssfx_sss: 'sss_image' missing from ssfx_sss_blur reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfxsss_blur_tex_from_ssfx);
-	xr_delete(g_ssfxsss_blur_tex_from_temp);
-	g_ssfxsss_blur_tex_from_ssfx = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxsss_blur_tex_from_ssfx, *c_img, rt_ssfx->pTexture);
-	g_ssfxsss_blur_tex_from_temp = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxsss_blur_tex_from_temp, *c_img, rt_ssfx_temp->pTexture);
+	xr_delete(g_ssfxsss_blur.tex[0]);
+	xr_delete(g_ssfxsss_blur.tex[1]);
+	g_ssfxsss_blur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxsss_blur.tex[0], *c_img, rt_ssfx->pTexture);
+	g_ssfxsss_blur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxsss_blur.tex[1], *c_img, rt_ssfx_temp->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_sss: ready");
 	return TRUE;
@@ -1934,13 +1745,13 @@ BOOL CRenderTarget::phase_ssfx_sss()
 	if (!m_ssfxsss_ready)
 		return FALSE;
 
-	RCache.set_VS(g_ssfxsss_build_vs);
+	RCache.set_VS(g_ssfxsss_build.vs);
 
 	//	Build (E[0], rendertarget_phase_blur.cpp).
 	r5_set_single_RT(rt_ssfx->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx, "ssfx_sss build");
-	r5_set_pass(g_ssfxsss_build_state, g_ssfxsss_build_ps, "r5_ssfx_sss", &g_ssfxsss_build_table,
-	            g_ssfxsss_build_tex);
+	r5_set_pass(g_ssfxsss_build.state, g_ssfxsss_build.ps, "r5_ssfx_sss", &g_ssfxsss_build.table,
+	            g_ssfxsss_build.tex);
 	RCache.set_c("m_current", Device.mProject);
 	{
 				//	Same mblur/AO/SSR recipe as phase_ssfx_ao's "m_previous".
@@ -1961,9 +1772,9 @@ BOOL CRenderTarget::phase_ssfx_sss()
 		//	history input, which the build has finished reading by now.
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_sss blur 1");
-	RCache.set_VS(g_ssfxsss_blur_vs);
-	r5_set_pass(g_ssfxsss_blur_state, g_ssfxsss_blur_ps, "r5_ssfx_sss_blur", &g_ssfxsss_blur_table,
-	            g_ssfxsss_blur_tex_from_ssfx);
+	RCache.set_VS(g_ssfxsss_blur.vs);
+	r5_set_pass(g_ssfxsss_blur.state, g_ssfxsss_blur.ps, "r5_ssfx_sss_blur", &g_ssfxsss_blur.table,
+	            g_ssfxsss_blur.tex[0]);
 	RCache.set_c("blur_setup", 0.f, 1.f, 0.f, 0.f);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.
@@ -1972,9 +1783,9 @@ BOOL CRenderTarget::phase_ssfx_sss()
 
 	r5_set_single_RT(rt_ssfx_sss->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_sss, "ssfx_sss blur 2");
-	RCache.set_VS(g_ssfxsss_blur_vs);
-	r5_set_pass(g_ssfxsss_blur_state, g_ssfxsss_blur_ps, "r5_ssfx_sss_blur", &g_ssfxsss_blur_table,
-	            g_ssfxsss_blur_tex_from_temp);
+	RCache.set_VS(g_ssfxsss_blur.vs);
+	r5_set_pass(g_ssfxsss_blur.state, g_ssfxsss_blur.ps, "r5_ssfx_sss_blur", &g_ssfxsss_blur.table,
+	            g_ssfxsss_blur.tex[1]);
 	RCache.set_c("blur_setup", 1.f, 0.f, 2.f, 0.f);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.
@@ -2012,17 +1823,9 @@ void CRenderTarget::ssfx_sss_clear()
 //	target to their reflections and phase_accumulate uploads each light's slot by name.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxsssext_build_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxsssext_build_vs = nullptr;
-static VkShaderModule g_ssfxsssext_combine_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxsssext_combine_vs = nullptr;
-static vkState* g_ssfxsssext_build_state = nullptr;
-static vkState* g_ssfxsssext_combine_state = nullptr;
-static R_constant_table g_ssfxsssext_build_table;
-static R_constant_table g_ssfxsssext_combine_table;
-static STextureList* g_ssfxsssext_build_tex_ext = nullptr;
-static STextureList* g_ssfxsssext_build_tex_ext2 = nullptr;
-static STextureList* g_ssfxsssext_combine_tex = nullptr;
+//	Lists: [0] builds against rt_ssfx_sss_ext, [1] against rt_ssfx_sss_ext2.
+static R5Pass<STextureList*[2]> g_ssfxsssext_build;
+static R5Pass<> g_ssfxsssext_combine;
 
 //	Eight-slot occupant table (see the section header for why it lives here rather than on
 //	CLight_R5). The frame mirrors R4's sss_currentframe (slot admission is re-evaluated only
@@ -2083,17 +1886,6 @@ static void r5_clear_rt_white(const ref_rt& rt, LPCSTR label)
 
 void r5_ssfxsssext_shutdown()
 {
-	r5_destroy_module(g_ssfxsssext_build_ps);
-	g_ssfxsssext_build_vs = nullptr;
-	r5_destroy_module(g_ssfxsssext_combine_ps);
-	g_ssfxsssext_combine_vs = nullptr;
-	g_ssfxsssext_build_table.clear();
-	g_ssfxsssext_combine_table.clear();
-	xr_delete(g_ssfxsssext_build_tex_ext);
-	xr_delete(g_ssfxsssext_build_tex_ext2);
-	xr_delete(g_ssfxsssext_combine_tex);
-	r5_release_state(g_ssfxsssext_build_state);
-	r5_release_state(g_ssfxsssext_combine_state);
 	for (int slot = 0; slot < 8; slot++)
 		g_ssfxsssext_slot[slot] = nullptr;
 	g_ssfxsssext_frame = 0;
@@ -2122,20 +1914,20 @@ BOOL CRenderTarget::ssfxsssext_init()
 		return FALSE;
 		//	Build - r3\ssfx_sss_ext.ps (E[0]/E[1], blender_blur.cpp; same pass name/shader for
 		//	both, only the "sss_image" texture and the "id_offset" constant differ).
-	if (!pp_stage_init("stub_screen_space", "ssfx_sss_ext", "r5_ssfx_sss_ext", g_ssfxsssext_build_table, g_ssfxsssext_build_ps, g_ssfxsssext_build_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_sss_ext", "r5_ssfx_sss_ext", g_ssfxsssext_build.table, g_ssfxsssext_build.ps, g_ssfxsssext_build.vs))
 		return FALSE;
-	if (!r5_ssfx_ao_il_state(g_ssfxsssext_build_table, "smp_nofilter", g_ssfxsssext_build_state))
+	if (!r5_ssfx_ao_il_state(g_ssfxsssext_build.table, "smp_nofilter", g_ssfxsssext_build.state))
 		return FALSE;
 
 		//	Combine - r3\ssfx_sss_ext_combine.ps (E[2], blender_blur.cpp). No smp_jitter on this
 		//	element (R4 declares only smp_nofilter/smp_linear here): plain fixed-function state,
 		//	not the AO/IL/SSS jitter variant.
-	if (!pp_stage_init("stub_screen_space", "ssfx_sss_ext_combine", "r5_ssfx_sss_ext_combine", g_ssfxsssext_combine_table, g_ssfxsssext_combine_ps, g_ssfxsssext_combine_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_sss_ext_combine", "r5_ssfx_sss_ext_combine", g_ssfxsssext_combine.table, g_ssfxsssext_combine.ps, g_ssfxsssext_combine.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxsssext_combine_table, "smp_nofilter", g_ssfxsssext_combine_state))
+	if (!r5_pp_fixed_function_state(g_ssfxsssext_combine.table, "smp_nofilter", g_ssfxsssext_combine.state))
 		return FALSE;
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxsssext_build_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxsssext_build.table, "s_position",
 		"VK ssfx_sss_ext: 's_position' missing from ssfx_sss_ext reflection");
 	if (!c_pos)
 		return FALSE;
@@ -2143,43 +1935,43 @@ BOOL CRenderTarget::ssfxsssext_init()
 		//	would still draw (and copy out a history frame) with every light's contribution
 		//	silently dropped. Required, not optional, because that is "runs but wrong", not the
 		//	logged no-op the guard is for.
-	if (!g_ssfxsssext_build_table.get("lights_data") || !g_ssfxsssext_build_table.get("id_offset"))
+	if (!g_ssfxsssext_build.table.get("lights_data") || !g_ssfxsssext_build.table.get("id_offset"))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_sss_ext: 'lights_data'/'id_offset' missing from ssfx_sss_ext reflection");
 		return FALSE;
 	}
-	xr_delete(g_ssfxsssext_build_tex_ext);
-	xr_delete(g_ssfxsssext_build_tex_ext2);
-	g_ssfxsssext_build_tex_ext = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxsssext_build_tex_ext, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
-	r5_bind_rt(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext);
-	r5_bind_rt(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	r5_bind_pos_special(g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table);
-	r5_bind_tex(*g_ssfxsssext_build_tex_ext, g_ssfxsssext_build_table, "jitter0", r5_shared_ssao_jitter(0));
+	xr_delete(g_ssfxsssext_build.tex[0]);
+	xr_delete(g_ssfxsssext_build.tex[1]);
+	g_ssfxsssext_build.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxsssext_build.tex[0], *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxsssext_build.tex[0], g_ssfxsssext_build.table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxsssext_build.tex[0], g_ssfxsssext_build.table, "sss_image", rt_ssfx_sss_ext);
+	r5_bind_rt(*g_ssfxsssext_build.tex[0], g_ssfxsssext_build.table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsssext_build.tex[0], g_ssfxsssext_build.table);
+	r5_bind_tex(*g_ssfxsssext_build.tex[0], g_ssfxsssext_build.table, "jitter0", r5_shared_ssao_jitter(0));
 
-	g_ssfxsssext_build_tex_ext2 = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxsssext_build_tex_ext2, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_motion_vectors", rt_MotionVectors);
-	r5_bind_rt(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "sss_image", rt_ssfx_sss_ext2);
-	r5_bind_rt(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "s_prev_pos", rt_ssfx_prevPos);
-	r5_bind_pos_special(g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table);
-	r5_bind_tex(*g_ssfxsssext_build_tex_ext2, g_ssfxsssext_build_table, "jitter0", r5_shared_ssao_jitter(0));
+	g_ssfxsssext_build.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxsssext_build.tex[1], *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxsssext_build.tex[1], g_ssfxsssext_build.table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxsssext_build.tex[1], g_ssfxsssext_build.table, "sss_image", rt_ssfx_sss_ext2);
+	r5_bind_rt(*g_ssfxsssext_build.tex[1], g_ssfxsssext_build.table, "s_prev_pos", rt_ssfx_prevPos);
+	r5_bind_pos_special(g_ssfxsssext_build.tex[1], g_ssfxsssext_build.table);
+	r5_bind_tex(*g_ssfxsssext_build.tex[1], g_ssfxsssext_build.table, "jitter0", r5_shared_ssao_jitter(0));
 
 		//	Both halves of the combine are required: a combine element missing either input would
 		//	still draw with the other treated as absent (an unbound optional slot reads transparent
 		//	black), producing a wrong-looking mask instead of the logged no-op the guard asks for.
-	R_constant* c_img1 = g_ssfxsssext_combine_table.get("sss_image_1");
-	R_constant* c_img2 = g_ssfxsssext_combine_table.get("sss_image_2");
+	R_constant* c_img1 = g_ssfxsssext_combine.table.get("sss_image_1");
+	R_constant* c_img2 = g_ssfxsssext_combine.table.get("sss_image_2");
 	if (!c_img1 || !c_img2)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_sss_ext: 'sss_image_1'/'sss_image_2' missing from ssfx_sss_ext_combine reflection");
 		return FALSE;
 	}
-	xr_delete(g_ssfxsssext_combine_tex);
-	g_ssfxsssext_combine_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxsssext_combine_tex, *c_img1, rt_ssfx_sss_ext->pTexture);
-	r5_bind_tex(*g_ssfxsssext_combine_tex, *c_img2, rt_ssfx_sss_ext2->pTexture);
+	xr_delete(g_ssfxsssext_combine.tex);
+	g_ssfxsssext_combine.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxsssext_combine.tex, *c_img1, rt_ssfx_sss_ext->pTexture);
+	r5_bind_tex(*g_ssfxsssext_combine.tex, *c_img2, rt_ssfx_sss_ext2->pTexture);
 
 	//	Targets are zero-initialised on creation: force the white clear before any read.
 	g_ssfxsssext_bank_dirty[0] = g_ssfxsssext_bank_dirty[1] = true;
@@ -2480,13 +2272,13 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
 		if (r5_ssfx_copy_direct(rt_ssfx_sss_tmp, dst))
 			return;
-		if (!m_ssfx_copy_ready || !g_ssfx_copy_tex_from_ssfx_sss_tmp)
+		if (!m_ssfx_copy_ready || !g_ssfx_copy.tex[R5_COPY_SSS_TMP])
 			return;
 		r5_set_single_RT(dst->pRT, nullptr);
 		r5_open_overwrite(dst, label);
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_ssfx_sss_tmp);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_SSS_TMP]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	};
 
@@ -2498,8 +2290,8 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 	{
 		r5_set_single_RT(rt_ssfx_sss_tmp->pRT, nullptr);
 		RenderScopeVK.ClearNextOpen(build_label, 0.f);
-		RCache.set_VS(g_ssfxsssext_build_vs);
-		r5_set_pass(g_ssfxsssext_build_state, g_ssfxsssext_build_ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build_table, tex);
+		RCache.set_VS(g_ssfxsssext_build.vs);
+		r5_set_pass(g_ssfxsssext_build.state, g_ssfxsssext_build.ps, "r5_ssfx_sss_ext", &g_ssfxsssext_build.table, tex);
 		RCache.set_c("m_current", Device.mProject);
 		RCache.set_c("m_previous", m_previous_sssext);
 		RCache.set_c("m_prev_to_curr", RImplementation.m_prev_to_curr);
@@ -2515,12 +2307,12 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 	};
 	if (bank_active[0])
 	{
-		build_bank(0, g_ssfxsssext_build_tex_ext, rt_ssfx_sss_ext, "ssfx_sss_ext build 0", "ssfx_sss_ext history save 0");
+		build_bank(0, g_ssfxsssext_build.tex[0], rt_ssfx_sss_ext, "ssfx_sss_ext build 0", "ssfx_sss_ext history save 0");
 		g_ssfxsssext_bank_dirty[0] = true;
 	}
 	if (bank_active[1])
 	{
-		build_bank(1, g_ssfxsssext_build_tex_ext2, rt_ssfx_sss_ext2, "ssfx_sss_ext build 1", "ssfx_sss_ext history save 1");
+		build_bank(1, g_ssfxsssext_build.tex[1], rt_ssfx_sss_ext2, "ssfx_sss_ext build 1", "ssfx_sss_ext history save 1");
 		g_ssfxsssext_bank_dirty[1] = true;
 	}
 
@@ -2529,9 +2321,9 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 	//	no constants, R4's own draw has none either.
 	r5_set_single_RT(rt_ssfx_sss_tmp->pRT, nullptr);
 	RenderScopeVK.ClearNextOpen("ssfx_sss_ext combine", 0.f);
-	RCache.set_VS(g_ssfxsssext_combine_vs);
-	r5_set_pass(g_ssfxsssext_combine_state, g_ssfxsssext_combine_ps, "r5_ssfx_sss_ext_combine",
-	            &g_ssfxsssext_combine_table, g_ssfxsssext_combine_tex);
+	RCache.set_VS(g_ssfxsssext_combine.vs);
+	r5_set_pass(g_ssfxsssext_combine.state, g_ssfxsssext_combine.ps, "r5_ssfx_sss_ext_combine",
+	            &g_ssfxsssext_combine.table, g_ssfxsssext_combine.tex);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -2926,12 +2718,12 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 		//	"Save Frame": copies the reflection the build above left in rt_ssfx_temp into
 		//	rt_ssfx_water, R4's persistent slot for the final water material's later read.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
-	if (!r5_ssfx_copy_direct(rt_ssfx_temp, rt_ssfx_water) && m_ssfx_copy_ready && g_ssfx_copy_tex_from_temp)
+	if (!r5_ssfx_copy_direct(rt_ssfx_temp, rt_ssfx_water) && m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_TEMP])
 	{
 		r5_set_single_RT(rt_ssfx_water->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_water, "ssfx_water_ssr save frame");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table, g_ssfx_copy_tex_from_temp);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table, g_ssfx_copy.tex[R5_COPY_TEMP]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 
@@ -2939,44 +2731,16 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 }
 
 
-static VkShaderModule g_ssfxwater_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxwater_blur_vs = nullptr;
-static VkShaderModule g_ssfxwater_noblur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxwater_noblur_vs = nullptr;
-static VkShaderModule g_ssfxwater_waves_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxwater_waves_vs = nullptr;
-static vkState* g_ssfxwater_blur_state = nullptr;
-static vkState* g_ssfxwater_noblur_state = nullptr;
-static vkState* g_ssfxwater_waves_state = nullptr;
-static R_constant_table g_ssfxwater_blur_table;
-static R_constant_table g_ssfxwater_noblur_table;
-static R_constant_table g_ssfxwater_waves_table;
-static STextureList* g_ssfxwater_blur_tex_from_temp = nullptr;
-static STextureList* g_ssfxwater_blur_tex_from_temp2 = nullptr;
-static STextureList* g_ssfxwater_noblur_tex = nullptr;
-static STextureList* g_ssfxwater_waves_tex = nullptr;
+//	Lists: [0] reads rt_ssfx_temp, [1] reads rt_ssfx_temp2.
+static R5Pass<STextureList*[2]> g_ssfxwater_blur;
+static R5Pass<> g_ssfxwater_noblur;
+static R5Pass<> g_ssfxwater_waves;
 //	R4's "fx\\water_height" - a plain registry asset, not a $user$ render
 //	target.
 static ref_texture g_ssfxwater_height;
 
 void r5_ssfxwater_shutdown()
 {
-	r5_destroy_module(g_ssfxwater_blur_ps);
-	g_ssfxwater_blur_vs = nullptr;
-	r5_destroy_module(g_ssfxwater_noblur_ps);
-	g_ssfxwater_noblur_vs = nullptr;
-	r5_destroy_module(g_ssfxwater_waves_ps);
-	g_ssfxwater_waves_vs = nullptr;
-	g_ssfxwater_blur_table.clear();
-	g_ssfxwater_noblur_table.clear();
-	g_ssfxwater_waves_table.clear();
-	xr_delete(g_ssfxwater_blur_tex_from_temp);
-	xr_delete(g_ssfxwater_blur_tex_from_temp2);
-	xr_delete(g_ssfxwater_noblur_tex);
-	xr_delete(g_ssfxwater_waves_tex);
-	r5_release_state(g_ssfxwater_blur_state);
-	r5_release_state(g_ssfxwater_noblur_state);
-	r5_release_state(g_ssfxwater_waves_state);
 	g_ssfxwater_height.destroy();
 }
 
@@ -2990,68 +2754,68 @@ BOOL CRenderTarget::ssfxwater_init()
 
 	//	Blur - r3\ssfx_water_blur.ps, ONE shader, reused twice (E[0]/E[1],
 	//	blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_water_blur", "r5_ssfx_water_blur", g_ssfxwater_blur_table, g_ssfxwater_blur_ps, g_ssfxwater_blur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_water_blur", "r5_ssfx_water_blur", g_ssfxwater_blur.table, g_ssfxwater_blur.ps, g_ssfxwater_blur.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxwater_blur_table, "smp_linear", g_ssfxwater_blur_state))
+	if (!r5_pp_fixed_function_state(g_ssfxwater_blur.table, "smp_linear", g_ssfxwater_blur.state))
 		return FALSE;
 
 	//	No blur - r3\ssfx_water_noblur.ps (E[2], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_water_noblur", "r5_ssfx_water_noblur", g_ssfxwater_noblur_table, g_ssfxwater_noblur_ps, g_ssfxwater_noblur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_water_noblur", "r5_ssfx_water_noblur", g_ssfxwater_noblur.table, g_ssfxwater_noblur.ps, g_ssfxwater_noblur.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxwater_noblur_table, "smp_linear", g_ssfxwater_noblur_state))
+	if (!r5_pp_fixed_function_state(g_ssfxwater_noblur.table, "smp_linear", g_ssfxwater_noblur.state))
 		return FALSE;
 
 	//	Waves - r3\ssfx_water_waves.ps (E[5], blender_blur.cpp). Single-pass SSS23 path only;
 	//	the SSS24 module draws its own two passes.
 	if (!waves_owned)
 	{
-		if (!pp_stage_init("stub_screen_space", "ssfx_water_waves", "r5_ssfx_water_waves", g_ssfxwater_waves_table, g_ssfxwater_waves_ps, g_ssfxwater_waves_vs))
+		if (!pp_stage_init("stub_screen_space", "ssfx_water_waves", "r5_ssfx_water_waves", g_ssfxwater_waves.table, g_ssfxwater_waves.ps, g_ssfxwater_waves.vs))
 			return FALSE;
-		if (!r5_pp_fixed_function_state(g_ssfxwater_waves_table, "smp_linear", g_ssfxwater_waves_state))
+		if (!r5_pp_fixed_function_state(g_ssfxwater_waves.table, "smp_linear", g_ssfxwater_waves.state))
 			return FALSE;
 	}
 
 	if (!g_ssfxwater_height)
 		g_ssfxwater_height.create("fx\\water_height");
 
-	const R_constant* c_blur = r5_require_constant(g_ssfxwater_blur_table, "water_buffer",
+	const R_constant* c_blur = r5_require_constant(g_ssfxwater_blur.table, "water_buffer",
 		"VK ssfx_water: 'water_buffer' missing from ssfx_water_blur reflection");
 	if (!c_blur)
 		return FALSE;
-	xr_delete(g_ssfxwater_blur_tex_from_temp);
-	xr_delete(g_ssfxwater_blur_tex_from_temp2);
-	g_ssfxwater_blur_tex_from_temp = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxwater_blur_tex_from_temp, *c_blur, rt_ssfx_temp->pTexture);
-	g_ssfxwater_blur_tex_from_temp2 = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxwater_blur_tex_from_temp2, *c_blur, rt_ssfx_temp2->pTexture);
+	xr_delete(g_ssfxwater_blur.tex[0]);
+	xr_delete(g_ssfxwater_blur.tex[1]);
+	g_ssfxwater_blur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxwater_blur.tex[0], *c_blur, rt_ssfx_temp->pTexture);
+	g_ssfxwater_blur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxwater_blur.tex[1], *c_blur, rt_ssfx_temp2->pTexture);
 
-	const R_constant* c_noblur = r5_require_constant(g_ssfxwater_noblur_table, "water_buffer",
+	const R_constant* c_noblur = r5_require_constant(g_ssfxwater_noblur.table, "water_buffer",
 		"VK ssfx_water: 'water_buffer' missing from ssfx_water_noblur reflection");
 	if (!c_noblur)
 		return FALSE;
-	xr_delete(g_ssfxwater_noblur_tex);
-	g_ssfxwater_noblur_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxwater_noblur_tex, *c_noblur, rt_ssfx_temp2->pTexture);
+	xr_delete(g_ssfxwater_noblur.tex);
+	g_ssfxwater_noblur.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxwater_noblur.tex, *c_noblur, rt_ssfx_temp2->pTexture);
 
 		//	The waves list is what phase_ssfx_water_waves gates its draw on. A body that generates
 		//	the waves procedurally (SSS24's Voronoi ssfx_water_waves.ps reflects no resource) has
 		//	nothing to bind, so its list is empty but present; a body that reads 'water_waves'
 		//	needs the height texture and is not drawn without it.
-	xr_delete(g_ssfxwater_waves_tex);
+	xr_delete(g_ssfxwater_waves.tex);
 	if (waves_owned)
 	{
 		//	No list: phase_ssfx_water_waves forwards to the module before it looks at one.
 	}
-	else if (const R_constant* c_waves = g_ssfxwater_waves_table.get("water_waves"))
+	else if (const R_constant* c_waves = g_ssfxwater_waves.table.get("water_waves"))
 	{
 		if (g_ssfxwater_height)
 		{
-			g_ssfxwater_waves_tex = xr_new<STextureList>();
-			r5_bind_tex(*g_ssfxwater_waves_tex, *c_waves, g_ssfxwater_height);
+			g_ssfxwater_waves.tex = xr_new<STextureList>();
+			r5_bind_tex(*g_ssfxwater_waves.tex, *c_waves, g_ssfxwater_height);
 		}
 	}
 	else
-		g_ssfxwater_waves_tex = xr_new<STextureList>();
+		g_ssfxwater_waves.tex = xr_new<STextureList>();
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_water: ready");
 	return TRUE;
@@ -3092,11 +2856,11 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 	RCache.set_ViewportSizeOverride(half_w, half_h);
 	if (ps_ssfx_water.y > 0.f)
 	{
-		RCache.set_VS(g_ssfxwater_blur_vs);
+		RCache.set_VS(g_ssfxwater_blur.vs);
 		r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
 		RenderScopeVK.ClearNextOpen("ssfx_water blur 1", 0.f);
-		r5_set_pass(g_ssfxwater_blur_state, g_ssfxwater_blur_ps, "r5_ssfx_water_blur", &g_ssfxwater_blur_table,
-		            g_ssfxwater_blur_tex_from_temp);
+		r5_set_pass(g_ssfxwater_blur.state, g_ssfxwater_blur.ps, "r5_ssfx_water_blur", &g_ssfxwater_blur.table,
+		            g_ssfxwater_blur.tex[0]);
 		RCache.set_c("blur_setup", 1.f, 0.f, 0.f, 2.f / ps_ssfx_water.x);
 		RCache.set_c("ssfx_water", ps_ssfx_water);
 		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -3104,8 +2868,8 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 
 		r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 		RenderScopeVK.ClearNextOpen("ssfx_water blur 2", 0.f);
-		r5_set_pass(g_ssfxwater_blur_state, g_ssfxwater_blur_ps, "r5_ssfx_water_blur", &g_ssfxwater_blur_table,
-		            g_ssfxwater_blur_tex_from_temp2);
+		r5_set_pass(g_ssfxwater_blur.state, g_ssfxwater_blur.ps, "r5_ssfx_water_blur", &g_ssfxwater_blur.table,
+		            g_ssfxwater_blur.tex[1]);
 		RCache.set_c("blur_setup", 0.f, 1.f, 0.f, 1.f);
 		RCache.set_c("ssfx_water", ps_ssfx_water);
 		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -3118,14 +2882,14 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 		//	the halved viewport is lifted for this blit and restored after.
 		if (!r5_ssfx_copy_direct(rt_ssfx_temp, rt_ssfx_temp2))
 		{
-			if (m_ssfx_copy_ready && g_ssfx_copy_tex_from_temp)
+			if (m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_TEMP])
 			{
 				RCache.reset_ViewportSizeOverride();
 				r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
 				r5_open_overwrite(rt_ssfx_temp2, "ssfx_water copy temp2<-temp");
 				RCache.set_VS(g_comp_vs);
-				r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-				            g_ssfx_copy_tex_from_temp);
+				r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+				            g_ssfx_copy.tex[R5_COPY_TEMP]);
 				RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 				RCache.set_ViewportSizeOverride(half_w, half_h);
 			}
@@ -3137,11 +2901,11 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 			}
 		}
 
-		RCache.set_VS(g_ssfxwater_noblur_vs);
+		RCache.set_VS(g_ssfxwater_noblur.vs);
 		r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 		RenderScopeVK.ClearNextOpen("ssfx_water noblur", 0.f);
-		r5_set_pass(g_ssfxwater_noblur_state, g_ssfxwater_noblur_ps, "r5_ssfx_water_noblur",
-		            &g_ssfxwater_noblur_table, g_ssfxwater_noblur_tex);
+		r5_set_pass(g_ssfxwater_noblur.state, g_ssfxwater_noblur.ps, "r5_ssfx_water_noblur",
+		            &g_ssfxwater_noblur.table, g_ssfxwater_noblur.tex);
 		RCache.set_c("blur_setup", 0.f, 0.f, 0.f, 2.f / ps_ssfx_water.x);
 		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 		                    Fvector2().set(0.f, 0.f), Fvector2().set(0.5f, 0.5f), color_rgba(0, 0, 0, 255));
@@ -3175,16 +2939,16 @@ void CRenderTarget::phase_ssfx_water_waves()
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_water: setup failed, SSFX water waves disabled");
 		});
-	if (!m_ssfxwater_ready || !g_ssfxwater_waves_tex || RImplementation.m_water.empty())
+	if (!m_ssfxwater_ready || !g_ssfxwater_waves.tex || RImplementation.m_water.empty())
 		return;
 
 		//	rt_ssfx_water_waves is 512x512 on this path and r5_set_single_RT takes the viewport
 		//	from it (the policy stated in the bloom section). R4 draws its waves at 256x256.
-	RCache.set_VS(g_ssfxwater_waves_vs);
+	RCache.set_VS(g_ssfxwater_waves.vs);
 	r5_set_single_RT(rt_ssfx_water_waves->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_water_waves, "ssfx_water waves");
-	r5_set_pass(g_ssfxwater_waves_state, g_ssfxwater_waves_ps, "r5_ssfx_water_waves", &g_ssfxwater_waves_table,
-	            g_ssfxwater_waves_tex);
+	r5_set_pass(g_ssfxwater_waves.state, g_ssfxwater_waves.ps, "r5_ssfx_water_waves", &g_ssfxwater_waves.table,
+	            g_ssfxwater_waves.tex);
 	RCache.set_c("wind_setup", g_pGamePersistent->Environment().wind_anim.w,
 	             g_pGamePersistent->Environment().CurrentEnv->wind_velocity, 0.f, 0.f);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
@@ -3199,32 +2963,9 @@ void CRenderTarget::phase_ssfx_water_waves()
 //	phase_ssfx_fog_scattering's declaration).
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxfog_main_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxfog_main_vs = nullptr;
-static VkShaderModule g_ssfxfog_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxfog_blur_vs = nullptr;
-static vkState* g_ssfxfog_main_state = nullptr;
-static vkState* g_ssfxfog_blur_state = nullptr;
-static R_constant_table g_ssfxfog_main_table;
-static R_constant_table g_ssfxfog_blur_table;
-static STextureList* g_ssfxfog_main_tex = nullptr;
-static STextureList* g_ssfxfog_blur_tex_from_scene = nullptr;
-static STextureList* g_ssfxfog_blur_tex_from_blur4 = nullptr;
-
-void r5_ssfxfog_shutdown()
-{
-	r5_destroy_module(g_ssfxfog_main_ps);
-	g_ssfxfog_main_vs = nullptr;
-	r5_destroy_module(g_ssfxfog_blur_ps);
-	g_ssfxfog_blur_vs = nullptr;
-	g_ssfxfog_main_table.clear();
-	g_ssfxfog_blur_table.clear();
-	xr_delete(g_ssfxfog_main_tex);
-	xr_delete(g_ssfxfog_blur_tex_from_scene);
-	xr_delete(g_ssfxfog_blur_tex_from_blur4);
-	r5_release_state(g_ssfxfog_main_state);
-	r5_release_state(g_ssfxfog_blur_state);
-}
+static R5Pass<> g_ssfxfog_main;
+//	Lists: [0] reads rt_scene, [1] reads rt_blur_4.
+static R5Pass<STextureList*[2]> g_ssfxfog_blur;
 
 BOOL CRenderTarget::ssfxfog_init()
 {
@@ -3232,38 +2973,38 @@ BOOL CRenderTarget::ssfxfog_init()
 		return FALSE;
 
 	//	Main - r3\ssfx_fog_scattering.ps (E[0], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_fog_scattering", "r5_ssfx_fog", g_ssfxfog_main_table, g_ssfxfog_main_ps, g_ssfxfog_main_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_fog_scattering", "r5_ssfx_fog", g_ssfxfog_main.table, g_ssfxfog_main.ps, g_ssfxfog_main.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxfog_main_table, "smp_nofilter", g_ssfxfog_main_state))
+	if (!r5_pp_fixed_function_state(g_ssfxfog_main.table, "smp_nofilter", g_ssfxfog_main.state))
 		return FALSE;
 
 	//	Blur - r3\ssfx_fog_scattering_blur.ps, ONE shader, reused twice
 	//	(E[2]/E[3], blender_blur.cpp).
-	if (!pp_stage_init("stub_screen_space", "ssfx_fog_scattering_blur", "r5_ssfx_fog_blur", g_ssfxfog_blur_table, g_ssfxfog_blur_ps, g_ssfxfog_blur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_fog_scattering_blur", "r5_ssfx_fog_blur", g_ssfxfog_blur.table, g_ssfxfog_blur.ps, g_ssfxfog_blur.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxfog_blur_table, "smp_rtlinear", g_ssfxfog_blur_state))
+	if (!r5_pp_fixed_function_state(g_ssfxfog_blur.table, "smp_rtlinear", g_ssfxfog_blur.state))
 		return FALSE;
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxfog_main_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxfog_main.table, "s_position",
 		"VK ssfx_fog: 's_position' missing from ssfx_fog_scattering reflection");
 	if (!c_pos)
 		return FALSE;
-	xr_delete(g_ssfxfog_main_tex);
-	g_ssfxfog_main_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxfog_main_tex, *c_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxfog_main_tex, g_ssfxfog_main_table, "s_image", rt_scene);
-	r5_bind_rt(*g_ssfxfog_main_tex, g_ssfxfog_main_table, "s_blur_2", rt_blur_2);
+	xr_delete(g_ssfxfog_main.tex);
+	g_ssfxfog_main.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxfog_main.tex, *c_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxfog_main.tex, g_ssfxfog_main.table, "s_image", rt_scene);
+	r5_bind_rt(*g_ssfxfog_main.tex, g_ssfxfog_main.table, "s_blur_2", rt_blur_2);
 
-	const R_constant* c_img = r5_require_constant(g_ssfxfog_blur_table, "s_image",
+	const R_constant* c_img = r5_require_constant(g_ssfxfog_blur.table, "s_image",
 		"VK ssfx_fog: 's_image' missing from ssfx_fog_scattering_blur reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfxfog_blur_tex_from_scene);
-	xr_delete(g_ssfxfog_blur_tex_from_blur4);
-	g_ssfxfog_blur_tex_from_scene = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxfog_blur_tex_from_scene, *c_img, rt_scene->pTexture);
-	g_ssfxfog_blur_tex_from_blur4 = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxfog_blur_tex_from_blur4, *c_img, rt_blur_4->pTexture);
+	xr_delete(g_ssfxfog_blur.tex[0]);
+	xr_delete(g_ssfxfog_blur.tex[1]);
+	g_ssfxfog_blur.tex[0] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxfog_blur.tex[0], *c_img, rt_scene->pTexture);
+	g_ssfxfog_blur.tex[1] = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxfog_blur.tex[1], *c_img, rt_blur_4->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_fog: ready");
 	return TRUE;
@@ -3279,15 +3020,15 @@ BOOL CRenderTarget::phase_ssfx_fog_scattering()
 	if (!m_ssfxfog_ready)
 		return FALSE;
 
-	RCache.set_VS(g_ssfxfog_blur_vs);
+	RCache.set_VS(g_ssfxfog_blur.vs);
 
 		//	Blur pyramid (E[2]/E[3], rendertarget_phase_blur.cpp): rt_scene -> rt_blur_4 (1/4 res)
 		//	-> rt_blur_2 (1/2 res). Both targets are created at their own size in Create(), so
 		//	r5_set_single_RT gives the right viewport.
 	r5_set_single_RT(rt_blur_4->pRT, nullptr);
 	r5_open_overwrite(rt_blur_4, "ssfx_fog blur 4");
-	r5_set_pass(g_ssfxfog_blur_state, g_ssfxfog_blur_ps, "r5_ssfx_fog_blur", &g_ssfxfog_blur_table,
-	            g_ssfxfog_blur_tex_from_scene);
+	r5_set_pass(g_ssfxfog_blur.state, g_ssfxfog_blur.ps, "r5_ssfx_fog_blur", &g_ssfxfog_blur.table,
+	            g_ssfxfog_blur.tex[0]);
 	RCache.set_c("blur_setup", float(rt_blur_4->dwWidth), float(rt_blur_4->dwHeight), 0.f, 0.f);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.
@@ -3296,8 +3037,8 @@ BOOL CRenderTarget::phase_ssfx_fog_scattering()
 
 	r5_set_single_RT(rt_blur_2->pRT, nullptr);
 	r5_open_overwrite(rt_blur_2, "ssfx_fog blur 2");
-	r5_set_pass(g_ssfxfog_blur_state, g_ssfxfog_blur_ps, "r5_ssfx_fog_blur", &g_ssfxfog_blur_table,
-	            g_ssfxfog_blur_tex_from_blur4);
+	r5_set_pass(g_ssfxfog_blur.state, g_ssfxfog_blur.ps, "r5_ssfx_fog_blur", &g_ssfxfog_blur.table,
+	            g_ssfxfog_blur.tex[1]);
 	RCache.set_c("blur_setup", float(rt_blur_2->dwWidth), float(rt_blur_2->dwHeight), 0.f, 0.f);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.
@@ -3309,8 +3050,8 @@ BOOL CRenderTarget::phase_ssfx_fog_scattering()
 		//	rt_scene (R4's CopyResource(rt_Generic_0<-dest_rt)).
 	r5_set_single_RT(rt_ssfx_generic_temp->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_generic_temp, "ssfx_fog main");
-	RCache.set_VS(g_ssfxfog_main_vs);
-	r5_set_pass(g_ssfxfog_main_state, g_ssfxfog_main_ps, "r5_ssfx_fog", &g_ssfxfog_main_table, g_ssfxfog_main_tex);
+	RCache.set_VS(g_ssfxfog_main.vs);
+	r5_set_pass(g_ssfxfog_main.state, g_ssfxfog_main.ps, "r5_ssfx_fog", &g_ssfxfog_main.table, g_ssfxfog_main.tex);
 	RCache.set_c("ssfx_scattering_setup", ps_ssfx_fog_scattering, 0.f, 0.f, 0.f);
 		//	"ssfx_fog" (screenspace_fog.h's SSFX_CALC_FOG: height/density/sun colour) is R4's
 		//	standard-binding global (Blender_Recorder_StandartBinding.cpp, `r_Constant("ssfx_fog",
@@ -3327,13 +3068,13 @@ BOOL CRenderTarget::phase_ssfx_fog_scattering()
 	g_generic_temp_last_writer_frame = Device.dwFrame;
 
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
-	if (!r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_scene) && m_ssfx_copy_ready && g_ssfx_copy_tex_from_generic_temp)
+	if (!r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_scene) && m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP])
 	{
 		r5_set_single_RT(rt_scene->pRT, nullptr);
 		r5_open_overwrite(rt_scene, "ssfx_fog copy back");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_generic_temp);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 
@@ -3355,20 +3096,7 @@ BOOL CRenderTarget::phase_ssfx_fog_scattering()
 //	R4 lacks would be the parity bug.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxmblur_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxmblur_vs = nullptr;
-static vkState* g_ssfxmblur_state = nullptr;
-static R_constant_table g_ssfxmblur_table;
-static STextureList* g_ssfxmblur_tex = nullptr;
-
-void r5_ssfxmblur_shutdown()
-{
-	r5_destroy_module(g_ssfxmblur_ps);
-	g_ssfxmblur_vs = nullptr;
-	g_ssfxmblur_table.clear();
-	xr_delete(g_ssfxmblur_tex);
-	r5_release_state(g_ssfxmblur_state);
-}
+static R5Pass<> g_ssfxmblur;
 
 BOOL CRenderTarget::ssfxmblur_init()
 {
@@ -3376,26 +3104,26 @@ BOOL CRenderTarget::ssfxmblur_init()
 		return FALSE;
 
 		//	R4's E[0], the only element R4's call site selects.
-	if (!pp_stage_init("stub_screen_space", "ssfx_motion_blur", "r5_ssfx_mblur", g_ssfxmblur_table, g_ssfxmblur_ps, g_ssfxmblur_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_motion_blur", "r5_ssfx_mblur", g_ssfxmblur.table, g_ssfxmblur.ps, g_ssfxmblur.vs))
 		return FALSE;
 		//	The shader body samples s_position/s_image/ssfx_motion_vectors with smp_nofilter only.
 		//	It also declares an unreferenced local `sampler smp_point` that R4's blender never
 		//	binds either (blender_blur.cpp declares only smp_nofilter/smp_linear); left unbound
 		//	here too.
-	if (!r5_pp_fixed_function_state(g_ssfxmblur_table, "smp_nofilter", g_ssfxmblur_state))
+	if (!r5_pp_fixed_function_state(g_ssfxmblur.table, "smp_nofilter", g_ssfxmblur.state))
 		return FALSE;
 
-	const R_constant* c_pos = r5_require_constant(g_ssfxmblur_table, "s_position",
+	const R_constant* c_pos = r5_require_constant(g_ssfxmblur.table, "s_position",
 		"VK ssfx_mblur: 's_position' missing from ssfx_motion_blur reflection");
 	if (!c_pos)
 		return FALSE;
-	xr_delete(g_ssfxmblur_tex);
-	g_ssfxmblur_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxmblur_tex, *c_pos, rt_Position->pTexture);
+	xr_delete(g_ssfxmblur.tex);
+	g_ssfxmblur.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxmblur.tex, *c_pos, rt_Position->pTexture);
 		//	R4's r2_RT_generic0 is R5's rt_scene (the substitute used in the fog section too).
-	r5_bind_rt(*g_ssfxmblur_tex, g_ssfxmblur_table, "s_image", rt_scene);
+	r5_bind_rt(*g_ssfxmblur.tex, g_ssfxmblur.table, "s_image", rt_scene);
 		//	R4's r2_RT_ssfx_motion_vectors is R5's rt_MotionVectors.
-	r5_bind_rt(*g_ssfxmblur_tex, g_ssfxmblur_table, "ssfx_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxmblur.tex, g_ssfxmblur.table, "ssfx_motion_vectors", rt_MotionVectors);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_mblur: ready");
 	return TRUE;
@@ -3419,11 +3147,11 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 	if (!RImplementation.m_history_valid)
 		return FALSE;
 
-	RCache.set_VS(g_ssfxmblur_vs);
+	RCache.set_VS(g_ssfxmblur.vs);
 
 	r5_set_single_RT(rt_ssfx_generic_temp->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_generic_temp, "ssfx_mblur");
-	r5_set_pass(g_ssfxmblur_state, g_ssfxmblur_ps, "r5_ssfx_mblur", &g_ssfxmblur_table, g_ssfxmblur_tex);
+	r5_set_pass(g_ssfxmblur.state, g_ssfxmblur.ps, "r5_ssfx_mblur", &g_ssfxmblur.table, g_ssfxmblur.tex);
 
 		//	R4's Matrix_current/Matrix_previous: THIS frame's projection alone, and last frame's
 		//	full transform composed with THIS frame's inverse view, as in phase_combine_final.
@@ -3455,13 +3183,13 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 		//	note so a persistent failure is diagnosable, when neither copy path is available.
 	if (r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_scene))
 		return TRUE;
-	if (m_ssfx_copy_ready && g_ssfx_copy_tex_from_generic_temp)
+	if (m_ssfx_copy_ready && g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP])
 	{
 		r5_set_single_RT(rt_scene->pRT, nullptr);
 		r5_open_overwrite(rt_scene, "ssfx_mblur copy back");
 		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_generic_temp);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfx_copy.tex[R5_COPY_GENERIC_TEMP]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 		return TRUE;
 	}
@@ -3486,20 +3214,7 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 //	simultaneously and independently, and so does this.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxrain_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxrain_vs = nullptr;
-static vkState* g_ssfxrain_state = nullptr;
-static R_constant_table g_ssfxrain_table;
-static STextureList* g_ssfxrain_tex = nullptr;
-
-void r5_ssfxrain_shutdown()
-{
-	r5_destroy_module(g_ssfxrain_ps);
-	g_ssfxrain_vs = nullptr;
-	g_ssfxrain_table.clear();
-	xr_delete(g_ssfxrain_tex);
-	r5_release_state(g_ssfxrain_state);
-}
+static R5Pass<> g_ssfxrain;
 
 BOOL CRenderTarget::ssfxrain_init()
 {
@@ -3507,37 +3222,37 @@ BOOL CRenderTarget::ssfxrain_init()
 		return FALSE;
 
 	//	R4's E[0] - R5's non-MSAA shape.
-	if (!pp_stage_init("stub_screen_space", "ssfx_rain", "r5_ssfx_rain", g_ssfxrain_table, g_ssfxrain_ps, g_ssfxrain_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_rain", "r5_ssfx_rain", g_ssfxrain.table, g_ssfxrain.ps, g_ssfxrain.vs))
 		return FALSE;
 		//	The deployed corpus shader samples only through smp_rtlinear; smp_nofilter is declared
 		//	by R4's blender but unreferenced by this shader version.
-	if (!r5_pp_fixed_function_state(g_ssfxrain_table, "smp_rtlinear", g_ssfxrain_state))
+	if (!r5_pp_fixed_function_state(g_ssfxrain.table, "smp_rtlinear", g_ssfxrain.state))
 		return FALSE;
 
 	//	Ssfx_color_buffer is the one input the shader body definitely samples -
 	//	the required check anchor.
-	const R_constant* c_img = r5_require_constant(g_ssfxrain_table, "ssfx_color_buffer",
+	const R_constant* c_img = r5_require_constant(g_ssfxrain.table, "ssfx_color_buffer",
 		"VK ssfx_rain: 'ssfx_color_buffer' missing from ssfx_rain reflection");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfxrain_tex);
-	g_ssfxrain_tex = xr_new<STextureList>();
+	xr_delete(g_ssfxrain.tex);
+	g_ssfxrain.tex = xr_new<STextureList>();
 		//	R4's r2_RT_generic0 is R5's rt_scene (substitute as in the fog/motion-blur sections).
-	r5_bind_tex(*g_ssfxrain_tex, *c_img, rt_scene->pTexture);
+	r5_bind_tex(*g_ssfxrain.tex, *c_img, rt_scene->pTexture);
 		//	s_position: declared by R4's blender for every element but, in this shader version,
 		//	sampled only through screenspace_common.h's included helpers, if at all. Optional,
 		//	not a hard requirement.
-	r5_bind_rt(*g_ssfxrain_tex, g_ssfxrain_table, "s_position", rt_Position);
+	r5_bind_rt(*g_ssfxrain.tex, g_ssfxrain.table, "s_position", rt_Position);
 		//	R4's r2_RT_ssfx_volumetric is R5's rt_ssfx_volumetric, populated earlier this frame by
 		//	phase_ssfx_volumetric_blur's CRender::Render call site (R4's ordering: r4_R_render.cpp
 		//	runs volumetric blur well before phase_combine's rain slot).
-	r5_bind_rt(*g_ssfxrain_tex, g_ssfxrain_table, "volumetric_buffer", rt_ssfx_volumetric);
+	r5_bind_rt(*g_ssfxrain.tex, g_ssfxrain.table, "volumetric_buffer", rt_ssfx_volumetric);
 		//	R4's r2_RT_ssfx_bloom1: exists only when o.ssfx_bloom created it; declared by R4's
 		//	blender but unreferenced by the deployed ssfx_rain.ps either way, so the
 		//	missing-reflection skip covers the common case. This guard only avoids dereferencing an
 		//	uncreated ref_rt on an install with SSFX rain but not SSFX bloom.
 	if (rt_ssfx_bloom1)
-		r5_bind_rt(*g_ssfxrain_tex, g_ssfxrain_table, "bloom_buffer", rt_ssfx_bloom1);
+		r5_bind_rt(*g_ssfxrain.tex, g_ssfxrain.table, "bloom_buffer", rt_ssfx_bloom1);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_rain: ready");
 	return TRUE;
@@ -3553,7 +3268,7 @@ BOOL CRenderTarget::phase_ssfx_rain()
 	if (!m_ssfxrain_ready)
 		return FALSE;
 
-	RCache.set_VS(g_ssfxrain_vs);
+	RCache.set_VS(g_ssfxrain.vs);
 
 		//	R4's set_viewport_size(w/8, h/8) + u_setrt(rt_ssfx_rain): r5_set_single_RT derives the
 		//	same 1/8 viewport from rt_ssfx_rain's create-time dims. R4 restores the full-res
@@ -3562,7 +3277,7 @@ BOOL CRenderTarget::phase_ssfx_rain()
 		//	and viewport unconditionally.
 	r5_set_single_RT(rt_ssfx_rain->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_rain, "ssfx_rain");
-	r5_set_pass(g_ssfxrain_state, g_ssfxrain_ps, "r5_ssfx_rain", &g_ssfxrain_table, g_ssfxrain_tex);
+	r5_set_pass(g_ssfxrain.state, g_ssfxrain.ps, "r5_ssfx_rain", &g_ssfxrain.table, g_ssfxrain.tex);
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
@@ -3579,53 +3294,16 @@ BOOL CRenderTarget::phase_ssfx_rain()
 //	motion-vector input.
 //////////////////////////////////////////////////////////////////////////
 
-static VkShaderModule g_ssfxtaa_prep_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxtaa_prep_vs = nullptr;
-static VkShaderModule g_ssfxtaa_resolve_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxtaa_resolve_vs = nullptr;
-static VkShaderModule g_ssfxtaa_sharp_ps = VK_NULL_HANDLE;
-static SVS* g_ssfxtaa_sharp_vs = nullptr;
-static vkState* g_ssfxtaa_prep_state = nullptr;
-static vkState* g_ssfxtaa_resolve_state = nullptr;
-static vkState* g_ssfxtaa_sharp_state = nullptr;
-static R_constant_table g_ssfxtaa_prep_table;
-static R_constant_table g_ssfxtaa_resolve_table;
-static R_constant_table g_ssfxtaa_sharp_table;
-static STextureList* g_ssfxtaa_prep_tex = nullptr;
+static R5Pass<> g_ssfxtaa_prep;
 //	The resolve always reads rt_scene: TAA is the first stage after the
 //	combine and runs before the pp chain and SMAA, so neither ping-pong flag
 //	has moved yet.
-static STextureList* g_ssfxtaa_resolve_tex_scene = nullptr;
-static STextureList* g_ssfxtaa_sharp_tex = nullptr;
-static STextureList* g_ssfxtaa_copy_from_accum = nullptr;
-//	Source list for the mid-pass copy that refreshes rt_prev_color from the PRE-sharpen
-//	resolve, between E[1] and E[2] (see phase_ssfx_taa at that copy).
-static STextureList* g_ssfxtaa_copy_from_resolve = nullptr;
-
-static void r5_ssfxupscale_shutdown();
-
-void r5_ssfxtaa_shutdown()
-{
-	//	Both resolves own an ssfx_taa_sharp stage, so one teardown serves them.
-	r5_ssfxupscale_shutdown();
-	r5_destroy_module(g_ssfxtaa_prep_ps);
-	g_ssfxtaa_prep_vs = nullptr;
-	r5_destroy_module(g_ssfxtaa_resolve_ps);
-	g_ssfxtaa_resolve_vs = nullptr;
-	r5_destroy_module(g_ssfxtaa_sharp_ps);
-	g_ssfxtaa_sharp_vs = nullptr;
-	g_ssfxtaa_prep_table.clear();
-	g_ssfxtaa_resolve_table.clear();
-	g_ssfxtaa_sharp_table.clear();
-	xr_delete(g_ssfxtaa_prep_tex);
-	xr_delete(g_ssfxtaa_resolve_tex_scene);
-	xr_delete(g_ssfxtaa_sharp_tex);
-	xr_delete(g_ssfxtaa_copy_from_accum);
-	xr_delete(g_ssfxtaa_copy_from_resolve);
-	r5_release_state(g_ssfxtaa_prep_state);
-	r5_release_state(g_ssfxtaa_resolve_state);
-	r5_release_state(g_ssfxtaa_sharp_state);
-}
+static R5Pass<> g_ssfxtaa_resolve;
+static R5Pass<> g_ssfxtaa_sharp;
+//	Source lists only, drawn by the shared copy stage: [0] reads rt_ssfx_accum,
+//	[1] refreshes rt_prev_color from the PRE-sharpen resolve, between E[1] and
+//	E[2] (see phase_ssfx_taa at that copy).
+static R5Pass<STextureList*[2]> g_ssfxtaa_copy;
 
 BOOL CRenderTarget::ssfxtaa_init()
 {
@@ -3636,67 +3314,67 @@ BOOL CRenderTarget::ssfxtaa_init()
 	//	E[0] "ssfx_taa_prepare": reads last frame's rt_ssfx_taa + this frame's
 	//	rt_Position/rt_MotionVectors, writes a refined MV+depth+smoothed-
 	//	magnitude buffer.
-	if (!pp_stage_init("stub_screen_space", "ssfx_taa_prepare", "r5_ssfx_taa_prep", g_ssfxtaa_prep_table, g_ssfxtaa_prep_ps, g_ssfxtaa_prep_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_taa_prepare", "r5_ssfx_taa_prep", g_ssfxtaa_prep.table, g_ssfxtaa_prep.ps, g_ssfxtaa_prep.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxtaa_prep_table, "smp_linear", g_ssfxtaa_prep_state))
+	if (!r5_pp_fixed_function_state(g_ssfxtaa_prep.table, "smp_linear", g_ssfxtaa_prep.state))
 		return FALSE;
-	const R_constant* c_prep_pos = r5_require_constant(g_ssfxtaa_prep_table, "s_position",
+	const R_constant* c_prep_pos = r5_require_constant(g_ssfxtaa_prep.table, "s_position",
 		"VK ssfx_taa: 's_position' missing from ssfx_taa_prepare reflection");
 	if (!c_prep_pos)
 		return FALSE;
-	xr_delete(g_ssfxtaa_prep_tex);
-	g_ssfxtaa_prep_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxtaa_prep_tex, *c_prep_pos, rt_Position->pTexture);
-	r5_bind_rt(*g_ssfxtaa_prep_tex, g_ssfxtaa_prep_table, "s_ssfx_taa", rt_ssfx_taa);
-	r5_bind_rt(*g_ssfxtaa_prep_tex, g_ssfxtaa_prep_table, "s_motion_vectors", rt_MotionVectors);
+	xr_delete(g_ssfxtaa_prep.tex);
+	g_ssfxtaa_prep.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxtaa_prep.tex, *c_prep_pos, rt_Position->pTexture);
+	r5_bind_rt(*g_ssfxtaa_prep.tex, g_ssfxtaa_prep.table, "s_ssfx_taa", rt_ssfx_taa);
+	r5_bind_rt(*g_ssfxtaa_prep.tex, g_ssfxtaa_prep.table, "s_motion_vectors", rt_MotionVectors);
 
 		//	E[1] "ssfx_taa": the resolve. smp_point is REQUIRED here (unlike motion blur's dead
 		//	declaration): ssfx_taa.ps samples through it throughout (find_closest_fragment_ 3x3's
 		//	Gather calls, s_current's unjittered sample, s_mv's mask read); see
 		//	r5_pp_prog_samplers for the sampler-table extension this needs.
-	if (!pp_stage_init("stub_screen_space", "ssfx_taa", "r5_ssfx_taa_resolve", g_ssfxtaa_resolve_table, g_ssfxtaa_resolve_ps, g_ssfxtaa_resolve_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_taa", "r5_ssfx_taa_resolve", g_ssfxtaa_resolve.table, g_ssfxtaa_resolve.ps, g_ssfxtaa_resolve.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxtaa_resolve_table, "smp_point", g_ssfxtaa_resolve_state))
+	if (!r5_pp_fixed_function_state(g_ssfxtaa_resolve.table, "smp_point", g_ssfxtaa_resolve.state))
 		return FALSE;
-	const R_constant* c_cur = r5_require_constant(g_ssfxtaa_resolve_table, "s_current",
+	const R_constant* c_cur = r5_require_constant(g_ssfxtaa_resolve.table, "s_current",
 		"VK ssfx_taa: 's_current' missing from ssfx_taa reflection");
 	if (!c_cur)
 		return FALSE;
-	xr_delete(g_ssfxtaa_resolve_tex_scene);
-	g_ssfxtaa_resolve_tex_scene = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxtaa_resolve_tex_scene, *c_cur, rt_scene->pTexture);
+	xr_delete(g_ssfxtaa_resolve.tex);
+	g_ssfxtaa_resolve.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxtaa_resolve.tex, *c_cur, rt_scene->pTexture);
 		//	R4's r2_RT_ssfx_taa_pv_frame: R5 reuses the same registry-named buffer, rt_prev_color,
 		//	for E[1]'s "s_previous" read. Correct only because phase_ssfx_taa also writes
 		//	rt_prev_color itself between E[1] and E[2] (see that copy); otherwise this read would
 		//	see whatever CaptureFrameHistory last blitted in, which by then holds THIS frame's
 		//	SHARPENED output.
 	{
-		STextureList& list = *g_ssfxtaa_resolve_tex_scene;
-		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_previous", rt_prev_color);
-		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_motion_vectors", rt_ssfx_taa);
-		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_mv", rt_MotionVectors);
-		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_depth", rt_Position);
-		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_previous_depth", rt_ssfx_prevPos);
+		STextureList& list = *g_ssfxtaa_resolve.tex;
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_previous", rt_prev_color);
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_motion_vectors", rt_ssfx_taa);
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_mv", rt_MotionVectors);
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_depth", rt_Position);
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_previous_depth", rt_ssfx_prevPos);
 				//	3D-scope mask: declared by R4's blender, unreferenced in the deployed ssfx_taa.ps
 				//	body; optional either way.
-		r5_bind_rt(list, g_ssfxtaa_resolve_table, "s_ssfx_temp", rt_ssfx_temp);
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_ssfx_temp", rt_ssfx_temp);
 	}
 
 		//	E[2] "ssfx_taa_sharp": reads E[1]'s output back (R4's rt_ssfx_taa_pv_frame post-copy;
 		//	R5's rt_ssfx_generic_temp, E[1]'s actual draw destination below).
-	if (!pp_stage_init("stub_screen_space", "ssfx_taa_sharp", "r5_ssfx_taa_sharp", g_ssfxtaa_sharp_table, g_ssfxtaa_sharp_ps, g_ssfxtaa_sharp_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_taa_sharp", "r5_ssfx_taa_sharp", g_ssfxtaa_sharp.table, g_ssfxtaa_sharp.ps, g_ssfxtaa_sharp.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxtaa_sharp_table, "smp_point", g_ssfxtaa_sharp_state))
+	if (!r5_pp_fixed_function_state(g_ssfxtaa_sharp.table, "smp_point", g_ssfxtaa_sharp.state))
 		return FALSE;
-	const R_constant* c_sharp_cur = r5_require_constant(g_ssfxtaa_sharp_table, "s_current",
+	const R_constant* c_sharp_cur = r5_require_constant(g_ssfxtaa_sharp.table, "s_current",
 		"VK ssfx_taa: 's_current' missing from ssfx_taa_sharp reflection");
 	if (!c_sharp_cur)
 		return FALSE;
-	xr_delete(g_ssfxtaa_sharp_tex);
-	g_ssfxtaa_sharp_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_ssfxtaa_sharp_tex, *c_sharp_cur, rt_ssfx_generic_temp->pTexture);
+	xr_delete(g_ssfxtaa_sharp.tex);
+	g_ssfxtaa_sharp.tex = xr_new<STextureList>();
+	r5_bind_tex(*g_ssfxtaa_sharp.tex, *c_sharp_cur, rt_ssfx_generic_temp->pTexture);
 		//	"Debug" in R4's blender: dead in the deployed ssfx_taa_sharp.ps body; bound if present.
-	r5_bind_rt(*g_ssfxtaa_sharp_tex, g_ssfxtaa_sharp_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_ssfxtaa_sharp.tex, g_ssfxtaa_sharp.table, "s_motion_vectors", rt_MotionVectors);
 
 		//	E[0]'s tail copy (R4's CopyResource(rt_ssfx_taa_data, rt_ssfx_accum),
 		//	rendertarget_phase_smaa.cpp): the shared "ssfx copy" shader/state/table with a source
@@ -3704,16 +3382,16 @@ BOOL CRenderTarget::ssfxtaa_init()
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
 	if (m_ssfx_copy_ready)
 	{
-		R_constant* c_copy_img = g_ssfx_copy_table.get("s_image");
+		R_constant* c_copy_img = g_ssfx_copy.table.get("s_image");
 		if (c_copy_img)
 		{
-			xr_delete(g_ssfxtaa_copy_from_accum);
-			g_ssfxtaa_copy_from_accum = xr_new<STextureList>();
-			r5_bind_tex(*g_ssfxtaa_copy_from_accum, *c_copy_img, rt_ssfx_accum->pTexture);
+			xr_delete(g_ssfxtaa_copy.tex[0]);
+			g_ssfxtaa_copy.tex[0] = xr_new<STextureList>();
+			r5_bind_tex(*g_ssfxtaa_copy.tex[0], *c_copy_img, rt_ssfx_accum->pTexture);
 
-			xr_delete(g_ssfxtaa_copy_from_resolve);
-			g_ssfxtaa_copy_from_resolve = xr_new<STextureList>();
-			r5_bind_tex(*g_ssfxtaa_copy_from_resolve, *c_copy_img, rt_ssfx_generic_temp->pTexture);
+			xr_delete(g_ssfxtaa_copy.tex[1]);
+			g_ssfxtaa_copy.tex[1] = xr_new<STextureList>();
+			r5_bind_tex(*g_ssfxtaa_copy.tex[1], *c_copy_img, rt_ssfx_generic_temp->pTexture);
 		}
 	}
 
@@ -3738,7 +3416,7 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	if (!RImplementation.m_history_valid)
 		return FALSE;
 
-	RCache.set_VS(g_ssfxtaa_prep_vs);
+	RCache.set_VS(g_ssfxtaa_prep.vs);
 
 		//	E[0]: prepare -> rt_ssfx_accum, then copy into rt_ssfx_taa (R4's two-step shape; a
 		//	direct write would read and write the same resource in one draw, since s_ssfx_taa
@@ -3747,8 +3425,8 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		//	bodies, so each opens through r5_open_overwrite (discard) instead of a zero clear.
 	r5_set_single_RT(rt_ssfx_accum->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_accum, "ssfx_taa prepare");
-	r5_set_pass(g_ssfxtaa_prep_state, g_ssfxtaa_prep_ps, "r5_ssfx_taa_prep", &g_ssfxtaa_prep_table,
-	            g_ssfxtaa_prep_tex);
+	r5_set_pass(g_ssfxtaa_prep.state, g_ssfxtaa_prep.ps, "r5_ssfx_taa_prep", &g_ssfxtaa_prep.table,
+	            g_ssfxtaa_prep.tex);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 
@@ -3756,12 +3434,12 @@ BOOL CRenderTarget::phase_ssfx_taa()
 	{
 		//	The lists exist only when the copy stage came up; without them the
 		//	pass stops before it writes anything the pp chain reads.
-		if (!g_ssfxtaa_copy_from_accum || !g_ssfxtaa_copy_from_resolve)
+		if (!g_ssfxtaa_copy.tex[0] || !g_ssfxtaa_copy.tex[1])
 			return FALSE;
 		RCache.set_VS(g_comp_vs);
 		r5_set_single_RT(rt_ssfx_taa->pRT, nullptr);
 		r5_open_overwrite(rt_ssfx_taa, "ssfx_taa prep copy");
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table, g_ssfxtaa_copy_from_accum);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table, g_ssfxtaa_copy.tex[0]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 
@@ -3769,15 +3447,15 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		//	runs before the pp chain and SMAA, so it is always rt_scene, and E[2] sharpens straight
 		//	back into it for the pp chain to read.
 	ref_rt& taa_src = rt_scene;
-	RCache.set_VS(g_ssfxtaa_resolve_vs);
+	RCache.set_VS(g_ssfxtaa_resolve.vs);
 	r5_set_single_RT(rt_ssfx_generic_temp->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_generic_temp, "ssfx_taa resolve");
-	r5_set_pass(g_ssfxtaa_resolve_state, g_ssfxtaa_resolve_ps, "r5_ssfx_taa_resolve", &g_ssfxtaa_resolve_table,
-	            g_ssfxtaa_resolve_tex_scene);
+	r5_set_pass(g_ssfxtaa_resolve.state, g_ssfxtaa_resolve.ps, "r5_ssfx_taa_resolve", &g_ssfxtaa_resolve.table,
+	            g_ssfxtaa_resolve.tex);
 		//	"ssfx_jitter" needs no manual upload: r5_corpus_shader_load's
 		//	r5_attach_standard_binders wires this name to the standard binder
 		//	(Blender_Recorder_StandartBinding.cpp's ssfx_jitter class, R4's verbatim formula) on
-		//	g_ssfxtaa_resolve_table too, and set_Constants above already dispatched it for this
+		//	g_ssfxtaa_resolve.table too, and set_Constants above already dispatched it for this
 		//	draw; a manual set_c would overwrite that value with a stale duplicate.
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
@@ -3810,24 +3488,24 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		//	is told not to overwrite it this frame.
 	if (!r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_prev_color))
 	{
-		if (!g_ssfxtaa_copy_from_resolve)
+		if (!g_ssfxtaa_copy.tex[1])
 			return FALSE;
 		RCache.set_VS(g_comp_vs);
 		r5_set_single_RT(rt_prev_color->pRT, nullptr);
 		r5_open_overwrite(rt_prev_color, "ssfx_taa resolve->history copy");
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfxtaa_copy_from_resolve);
+		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
+		            g_ssfxtaa_copy.tex[1]);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 	RImplementation.m_taa_history_fresh = TRUE;
 
 	//	E[2]: sharpen, straight into rt_scene - the pp chain reads it from
 	//	there, and rt_prev_color already holds the pre-sharpen resolve.
-	RCache.set_VS(g_ssfxtaa_sharp_vs);
+	RCache.set_VS(g_ssfxtaa_sharp.vs);
 	r5_set_single_RT(taa_src->pRT, nullptr);
 	r5_open_overwrite(taa_src, "ssfx_taa sharpen");
-	r5_set_pass(g_ssfxtaa_sharp_state, g_ssfxtaa_sharp_ps, "r5_ssfx_taa_sharp", &g_ssfxtaa_sharp_table,
-	            g_ssfxtaa_sharp_tex);
+	r5_set_pass(g_ssfxtaa_sharp.state, g_ssfxtaa_sharp.ps, "r5_ssfx_taa_sharp", &g_ssfxtaa_sharp.table,
+	            g_ssfxtaa_sharp.tex);
 	RCache.set_c("taa_setup", ps_ssfx_taa);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
@@ -3848,16 +3526,9 @@ BOOL CRenderTarget::phase_ssfx_taa()
 //////////////////////////////////////////////////////////////////////////
 
 //	A bilinear copy that scales one image into another, and the sharpen pass.
-static VkShaderModule g_upscale_scale_ps = VK_NULL_HANDLE;
-static vkState* g_upscale_scale_state = nullptr;
-static R_constant_table g_upscale_scale_table;
-static STextureList* g_upscale_scale_from_scene = nullptr;
-static STextureList* g_upscale_scale_from_out = nullptr;
-static VkShaderModule g_upscale_sharp_ps = VK_NULL_HANDLE;
-static SVS* g_upscale_sharp_vs = nullptr;
-static vkState* g_upscale_sharp_state = nullptr;
-static R_constant_table g_upscale_sharp_table;
-static STextureList* g_upscale_sharp_tex = nullptr;
+//	Scaling copy lists: [0] reads rt_scene, [1] reads rt_upscale_out.
+static R5Pass<STextureList*[2]> g_upscale_scale;
+static R5Pass<> g_upscale_sharp;
 
 static LPCSTR g_UpscaleScalePS =
 	"Texture2D s_image;\n"
@@ -3868,20 +3539,6 @@ static LPCSTR g_UpscaleScalePS =
 	"    return s_image.Sample(smp_rtlinear, i.uv);\n"
 	"}\n";
 
-static void r5_ssfxupscale_shutdown()
-{
-	r5_destroy_module(g_upscale_scale_ps);
-	g_upscale_scale_table.clear();
-	xr_delete(g_upscale_scale_from_scene);
-	xr_delete(g_upscale_scale_from_out);
-	r5_release_state(g_upscale_scale_state);
-	r5_destroy_module(g_upscale_sharp_ps);
-	g_upscale_sharp_vs = nullptr;
-	g_upscale_sharp_table.clear();
-	xr_delete(g_upscale_sharp_tex);
-	r5_release_state(g_upscale_sharp_state);
-}
-
 static STextureList* upscale_source_list(const R_constant& slot, const ref_texture& source)
 {
 	STextureList* list = xr_new<STextureList>();
@@ -3891,19 +3548,19 @@ static STextureList* upscale_source_list(const R_constant& slot, const ref_textu
 
 BOOL CRenderTarget::ssfx_upscale_sharp_init()
 {
-	if (!pp_stage_init("stub_screen_space", "ssfx_taa_sharp", "r5_ssfx_upscale_sharp", g_upscale_sharp_table,
-	                   g_upscale_sharp_ps, g_upscale_sharp_vs))
+	if (!pp_stage_init("stub_screen_space", "ssfx_taa_sharp", "r5_ssfx_upscale_sharp", g_upscale_sharp.table,
+	                   g_upscale_sharp.ps, g_upscale_sharp.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_upscale_sharp_table, "smp_point", g_upscale_sharp_state))
+	if (!r5_pp_fixed_function_state(g_upscale_sharp.table, "smp_point", g_upscale_sharp.state))
 		return FALSE;
-	const R_constant* c_current = r5_require_constant(g_upscale_sharp_table, "s_current",
+	const R_constant* c_current = r5_require_constant(g_upscale_sharp.table, "s_current",
 		"VK upscale: 's_current' missing from ssfx_taa_sharp reflection");
 	if (!c_current)
 		return FALSE;
-	xr_delete(g_upscale_sharp_tex);
-	g_upscale_sharp_tex = upscale_source_list(*c_current, rt_upscale_out->pTexture);
+	xr_delete(g_upscale_sharp.tex);
+	g_upscale_sharp.tex = upscale_source_list(*c_current, rt_upscale_out->pTexture);
 	//	Declared by the shader and unread by its body, as in the TAA sharpen.
-	r5_bind_rt(*g_upscale_sharp_tex, g_upscale_sharp_table, "s_motion_vectors", rt_MotionVectors);
+	r5_bind_rt(*g_upscale_sharp.tex, g_upscale_sharp.table, "s_motion_vectors", rt_MotionVectors);
 	return TRUE;
 }
 
@@ -3912,20 +3569,20 @@ BOOL CRenderTarget::ssfx_upscale_init()
 	if (!r5_fullscreen_vs())
 		return FALSE;
 	VK_StageReflection ps_stage;
-	g_upscale_scale_ps = r5_comp_compile(g_UpscaleScalePS, "ps_5_0", RC_dest_pixel, ps_stage,
-	                                     g_upscale_scale_table, "r5_upscale_scale");
-	if (VK_NULL_HANDLE == g_upscale_scale_ps)
+	g_upscale_scale.ps = r5_comp_compile(g_UpscaleScalePS, "ps_5_0", RC_dest_pixel, ps_stage,
+	                                     g_upscale_scale.table, "r5_upscale_scale");
+	if (VK_NULL_HANDLE == g_upscale_scale.ps)
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_upscale_scale_table, "smp_rtlinear", g_upscale_scale_state))
+	if (!r5_pp_fixed_function_state(g_upscale_scale.table, "smp_rtlinear", g_upscale_scale.state))
 		return FALSE;
-	const R_constant* c_image = r5_require_constant(g_upscale_scale_table, "s_image",
+	const R_constant* c_image = r5_require_constant(g_upscale_scale.table, "s_image",
 		"VK upscale: 's_image' missing from the scaling copy reflection");
 	if (!c_image)
 		return FALSE;
-	xr_delete(g_upscale_scale_from_scene);
-	xr_delete(g_upscale_scale_from_out);
-	g_upscale_scale_from_scene = upscale_source_list(*c_image, rt_scene->pTexture);
-	g_upscale_scale_from_out = upscale_source_list(*c_image, rt_upscale_out->pTexture);
+	xr_delete(g_upscale_scale.tex[0]);
+	xr_delete(g_upscale_scale.tex[1]);
+	g_upscale_scale.tex[0] = upscale_source_list(*c_image, rt_scene->pTexture);
+	g_upscale_scale.tex[1] = upscale_source_list(*c_image, rt_upscale_out->pTexture);
 
 	m_ssfx_upscale_sharp_ready = ssfx_upscale_sharp_init();
 	RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
@@ -3953,7 +3610,7 @@ static void upscale_draw_scaled(STextureList* source, const ref_rt& dst, LPCSTR 
 	RCache.set_VS(g_comp_vs);
 	r5_set_single_RT(dst->pRT, nullptr);
 	r5_open_overwrite(dst, who);
-	r5_set_pass(g_upscale_scale_state, g_upscale_scale_ps, "r5_upscale_scale", &g_upscale_scale_table, source);
+	r5_set_pass(g_upscale_scale.state, g_upscale_scale.ps, "r5_upscale_scale", &g_upscale_scale.table, source);
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 }
 
@@ -3961,11 +3618,11 @@ static void upscale_draw_scaled(STextureList* source, const ref_rt& dst, LPCSTR 
 static void upscale_draw_sharpened(const ref_rt& dst)
 {
 	R5_GPU_SUBZONE("upscale/sharpen");
-	RCache.set_VS(g_upscale_sharp_vs);
+	RCache.set_VS(g_upscale_sharp.vs);
 	r5_set_single_RT(dst->pRT, nullptr);
 	r5_open_overwrite(dst, "upscale sharpen");
-	r5_set_pass(g_upscale_sharp_state, g_upscale_sharp_ps, "r5_upscale_sharp", &g_upscale_sharp_table,
-	            g_upscale_sharp_tex);
+	r5_set_pass(g_upscale_sharp.state, g_upscale_sharp.ps, "r5_upscale_sharp", &g_upscale_sharp.table,
+	            g_upscale_sharp.tex);
 	RCache.set_c("taa_setup", 0.f, 0.f, ps_ssfx_upscaler_sharp, 0.f);
 	r5_screen_quad_draw(float(dst->dwWidth), float(dst->dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
@@ -4107,14 +3764,14 @@ void CRenderTarget::upscale_finish_into_scene_aa()
 	if (m_ssfx_upscale_sharp_ready && ps_ssfx_upscaler_sharp > 0.f)
 		upscale_draw_sharpened(rt_sceneAA);
 	else
-		upscale_draw_scaled(g_upscale_scale_from_out, rt_sceneAA, "upscale copy");
+		upscale_draw_scaled(g_upscale_scale.tex[1], rt_sceneAA, "upscale copy");
 }
 
 void CRenderTarget::phase_ssfx_upscale_blit()
 {
 	if (!r5_rt_has_image(rt_scene) || !r5_rt_has_image(rt_sceneAA) || !upscale_stages_ready())
 		return;
-	upscale_draw_scaled(g_upscale_scale_from_scene, rt_sceneAA, "upscale scene copy");
+	upscale_draw_scaled(g_upscale_scale.tex[0], rt_sceneAA, "upscale scene copy");
 }
 
 void CRenderTarget::phase_ssfx_upscale()
@@ -4226,8 +3883,8 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				return;
 		if (copy_done_count < 8)
 			copy_done[copy_done_count++] = format;
-		r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_ssfx_copy_ps, g_ssfx_copy_state, nullptr,
-		                     &g_ssfx_copy_table, "r5_ssfx_copy", dst);
+		r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_ssfx_copy.ps, g_ssfx_copy.state, nullptr,
+		                     &g_ssfx_copy.table, "r5_ssfx_copy", dst);
 	};
 
 	//	The per-frame screen-space passes. Each draws every frame its option is on, so their first draw
@@ -4246,11 +3903,11 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxao_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxao_build_vs, g_ssfxao_build_ps, g_ssfxao_build_state, screen_decl,
-			                     &g_ssfxao_build_table, "r5_ssfx_ao", rt.rt_ssfx_temp);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxao_build.vs, g_ssfxao_build.ps, g_ssfxao_build.state, screen_decl,
+			                     &g_ssfxao_build.table, "r5_ssfx_ao", rt.rt_ssfx_temp);
 			for (const ref_rt* dst : {&rt.rt_ssfx_temp3, &rt.rt_ssfx_temp})
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxao_blur_vs, g_ssfxao_blur_ps, g_ssfxao_blur_state, screen_decl,
-				                     &g_ssfxao_blur_table, "r5_ssfx_ao_blur", *dst);
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxao_blur.vs, g_ssfxao_blur.ps, g_ssfxao_blur.state, screen_decl,
+				                     &g_ssfxao_blur.table, "r5_ssfx_ao_blur", *dst);
 		}
 	}
 	if (o.ssfx_il)
@@ -4262,11 +3919,11 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxil_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxil_build_vs, g_ssfxil_build_ps, g_ssfxil_build_state, screen_decl,
-			                     &g_ssfxil_build_table, "r5_ssfx_il", rt.rt_ssfx_temp2);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxil_build.vs, g_ssfxil_build.ps, g_ssfxil_build.state, screen_decl,
+			                     &g_ssfxil_build.table, "r5_ssfx_il", rt.rt_ssfx_temp2);
 			for (const ref_rt* dst : {&rt.rt_ssfx_temp3, &rt.rt_ssfx_temp2})
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxil_blur_vs, g_ssfxil_blur_ps, g_ssfxil_blur_state, screen_decl,
-				                     &g_ssfxil_blur_table, "r5_ssfx_il_blur", *dst);
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxil_blur.vs, g_ssfxil_blur.ps, g_ssfxil_blur.state, screen_decl,
+				                     &g_ssfxil_blur.table, "r5_ssfx_il_blur", *dst);
 		}
 	}
 	if (o.ssfx_ssr && r5_rt_has_image(rt.rt_scene))
@@ -4278,15 +3935,15 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxssr_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_gloss_vs, g_ssfxssr_gloss_ps, g_ssfxssr_gloss_state,
-			                     screen_decl, &g_ssfxssr_gloss_table, "r5_ssfx_ssr_gloss", rt.rt_ssfx_temp3);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_build_vs, g_ssfxssr_build_ps, g_ssfxssr_build_state,
-			                     screen_decl, &g_ssfxssr_build_table, "r5_ssfx_ssr", rt.rt_ssfx);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_gloss.vs, g_ssfxssr_gloss.ps, g_ssfxssr_gloss.state,
+			                     screen_decl, &g_ssfxssr_gloss.table, "r5_ssfx_ssr_gloss", rt.rt_ssfx_temp3);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_build.vs, g_ssfxssr_build.ps, g_ssfxssr_build.state,
+			                     screen_decl, &g_ssfxssr_build.table, "r5_ssfx_ssr", rt.rt_ssfx);
 			for (const ref_rt* dst : {&rt.rt_ssfx_temp, &rt.rt_ssfx_temp2})
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_blur_vs, g_ssfxssr_blur_ps, g_ssfxssr_blur_state,
-				                     screen_decl, &g_ssfxssr_blur_table, "r5_ssfx_ssr_blur", *dst);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_combine_vs, g_ssfxssr_combine_ps, g_ssfxssr_combine_state,
-			                     screen_decl, &g_ssfxssr_combine_table, "r5_ssfx_ssr_combine", rt.rt_scene);
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_blur.vs, g_ssfxssr_blur.ps, g_ssfxssr_blur.state,
+				                     screen_decl, &g_ssfxssr_blur.table, "r5_ssfx_ssr_blur", *dst);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxssr_combine.vs, g_ssfxssr_combine.ps, g_ssfxssr_combine.state,
+			                     screen_decl, &g_ssfxssr_combine.table, "r5_ssfx_ssr_combine", rt.rt_scene);
 		}
 	}
 	if (o.ssfx_sss)
@@ -4298,11 +3955,11 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxsss_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsss_build_vs, g_ssfxsss_build_ps, g_ssfxsss_build_state, screen_decl,
-			                     &g_ssfxsss_build_table, "r5_ssfx_sss", rt.rt_ssfx);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsss_build.vs, g_ssfxsss_build.ps, g_ssfxsss_build.state, screen_decl,
+			                     &g_ssfxsss_build.table, "r5_ssfx_sss", rt.rt_ssfx);
 			for (const ref_rt* dst : {&rt.rt_ssfx_temp, &rt.rt_ssfx_sss})
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsss_blur_vs, g_ssfxsss_blur_ps, g_ssfxsss_blur_state,
-				                     screen_decl, &g_ssfxsss_blur_table, "r5_ssfx_sss_blur", *dst);
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsss_blur.vs, g_ssfxsss_blur.ps, g_ssfxsss_blur.state,
+				                     screen_decl, &g_ssfxsss_blur.table, "r5_ssfx_sss_blur", *dst);
 		}
 	}
 	if (o.ssfx_fog)
@@ -4315,10 +3972,10 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 		if (rt.m_ssfxfog_ready)
 		{
 			for (const ref_rt* dst : {&rt.rt_blur_4, &rt.rt_blur_2})
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxfog_blur_vs, g_ssfxfog_blur_ps, g_ssfxfog_blur_state,
-				                     screen_decl, &g_ssfxfog_blur_table, "r5_ssfx_fog_blur", *dst);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxfog_main_vs, g_ssfxfog_main_ps, g_ssfxfog_main_state, screen_decl,
-			                     &g_ssfxfog_main_table, "r5_ssfx_fog", rt.rt_ssfx_generic_temp);
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxfog_blur.vs, g_ssfxfog_blur.ps, g_ssfxfog_blur.state,
+				                     screen_decl, &g_ssfxfog_blur.table, "r5_ssfx_fog_blur", *dst);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxfog_main.vs, g_ssfxfog_main.ps, g_ssfxfog_main.state, screen_decl,
+			                     &g_ssfxfog_main.table, "r5_ssfx_fog", rt.rt_ssfx_generic_temp);
 		}
 	}
 	//	TAA runs only on the SSFX core path and never alongside an upscaler, which owns the resolve.
@@ -4331,10 +3988,10 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxtaa_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxtaa_prep_vs, g_ssfxtaa_prep_ps, g_ssfxtaa_prep_state, screen_decl,
-			                     &g_ssfxtaa_prep_table, "r5_ssfx_taa_prep", rt.rt_ssfx_accum);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxtaa_resolve_vs, g_ssfxtaa_resolve_ps, g_ssfxtaa_resolve_state,
-			                     screen_decl, &g_ssfxtaa_resolve_table, "r5_ssfx_taa_resolve",
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxtaa_prep.vs, g_ssfxtaa_prep.ps, g_ssfxtaa_prep.state, screen_decl,
+			                     &g_ssfxtaa_prep.table, "r5_ssfx_taa_prep", rt.rt_ssfx_accum);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxtaa_resolve.vs, g_ssfxtaa_resolve.ps, g_ssfxtaa_resolve.state,
+			                     screen_decl, &g_ssfxtaa_resolve.table, "r5_ssfx_taa_resolve",
 			                     rt.rt_ssfx_generic_temp);
 		}
 	}
@@ -4351,10 +4008,10 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxsssext_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsssext_build_vs, g_ssfxsssext_build_ps, g_ssfxsssext_build_state,
-			                     screen_decl, &g_ssfxsssext_build_table, "r5_ssfx_sss_ext", rt.rt_ssfx_sss_tmp);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsssext_combine_vs, g_ssfxsssext_combine_ps,
-			                     g_ssfxsssext_combine_state, screen_decl, &g_ssfxsssext_combine_table,
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsssext_build.vs, g_ssfxsssext_build.ps, g_ssfxsssext_build.state,
+			                     screen_decl, &g_ssfxsssext_build.table, "r5_ssfx_sss_ext", rt.rt_ssfx_sss_tmp);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsssext_combine.vs, g_ssfxsssext_combine.ps,
+			                     g_ssfxsssext_combine.state, screen_decl, &g_ssfxsssext_combine.table,
 			                     "r5_ssfx_sss_ext_combine", rt.rt_ssfx_sss_tmp);
 			emit_copy(rt.rt_ssfx_sss_ext);
 			emit_copy(rt.rt_ssfx_sss_ext2);
@@ -4380,18 +4037,18 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				r5_stage_ensure(rt.m_ssfxvolcombine_ready, rt.m_ssfxvolcombine_failed,
 					[&] { return rt.ssfxvolcombine_init(); });
 			//	Four blur draws alternate between the tmp and the result target.
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolblur_vs, g_ssfxvolblur_ps, g_ssfxvolblur_state, screen_decl,
-			                     &g_ssfxvolblur_table, "r5_ssfx_volumetric_blur", rt.rt_ssfx_volumetric_tmp);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolblur_vs, g_ssfxvolblur_ps, g_ssfxvolblur_state, screen_decl,
-			                     &g_ssfxvolblur_table, "r5_ssfx_volumetric_blur", rt.rt_ssfx_volumetric);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolblur.vs, g_ssfxvolblur.ps, g_ssfxvolblur.state, screen_decl,
+			                     &g_ssfxvolblur.table, "r5_ssfx_volumetric_blur", rt.rt_ssfx_volumetric_tmp);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolblur.vs, g_ssfxvolblur.ps, g_ssfxvolblur.state, screen_decl,
+			                     &g_ssfxvolblur.table, "r5_ssfx_volumetric_blur", rt.rt_ssfx_volumetric);
 			if (rt.m_ssfxvolcombine_ready)
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolcombine_vs, g_ssfxvolcombine_ps, g_ssfxvolcombine_state,
-				                     screen_decl, &r5_shared_ssfxvolcombine_table(), "r5_ssfx_volumetric_combine",
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolcombine.vs, g_ssfxvolcombine.ps, g_ssfxvolcombine.state,
+				                     screen_decl, &g_ssfxvolcombine.table, "r5_ssfx_volumetric_combine",
 				                     rt.rt_vol_spot);
 			else
 				//	Legacy local-only upsample back into rt_vol_spot.
-				r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_ssfxresize_ps, g_ssfxresize_state, nullptr,
-				                     &g_ssfxresize_table, "r5_ssfx_resize", rt.rt_vol_spot);
+				r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_ssfxresize.ps, g_ssfxresize.state, nullptr,
+				                     &g_ssfxresize.table, "r5_ssfx_resize", rt.rt_vol_spot);
 		}
 	}
 
@@ -4407,17 +4064,17 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 		if (rt.m_ssfxwater_ready)
 		{
 			//	Two blur draws (temp -> temp2 -> temp) when ssfx_water.y > 0, one no-blur draw otherwise.
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_blur_vs, g_ssfxwater_blur_ps, g_ssfxwater_blur_state,
-			                     screen_decl, &g_ssfxwater_blur_table, "r5_ssfx_water_blur", rt.rt_ssfx_temp2);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_blur_vs, g_ssfxwater_blur_ps, g_ssfxwater_blur_state,
-			                     screen_decl, &g_ssfxwater_blur_table, "r5_ssfx_water_blur", rt.rt_ssfx_temp);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_noblur_vs, g_ssfxwater_noblur_ps, g_ssfxwater_noblur_state,
-			                     screen_decl, &g_ssfxwater_noblur_table, "r5_ssfx_water_noblur", rt.rt_ssfx_temp);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_blur.vs, g_ssfxwater_blur.ps, g_ssfxwater_blur.state,
+			                     screen_decl, &g_ssfxwater_blur.table, "r5_ssfx_water_blur", rt.rt_ssfx_temp2);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_blur.vs, g_ssfxwater_blur.ps, g_ssfxwater_blur.state,
+			                     screen_decl, &g_ssfxwater_blur.table, "r5_ssfx_water_blur", rt.rt_ssfx_temp);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_noblur.vs, g_ssfxwater_noblur.ps, g_ssfxwater_noblur.state,
+			                     screen_decl, &g_ssfxwater_noblur.table, "r5_ssfx_water_noblur", rt.rt_ssfx_temp);
 			//	Single-pass waves exist only while the SSS24 module does not own them
-			//	(g_ssfxwater_waves_ps stays null then) and only when a source list resolved.
-			if (g_ssfxwater_waves_tex)
-				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_waves_vs, g_ssfxwater_waves_ps, g_ssfxwater_waves_state,
-				                     screen_decl, &g_ssfxwater_waves_table, "r5_ssfx_water_waves",
+			//	(g_ssfxwater_waves.ps stays null then) and only when a source list resolved.
+			if (g_ssfxwater_waves.tex)
+				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxwater_waves.vs, g_ssfxwater_waves.ps, g_ssfxwater_waves.state,
+				                     screen_decl, &g_ssfxwater_waves.table, "r5_ssfx_water_waves",
 				                     rt.rt_ssfx_water_waves);
 			emit_copy(rt.rt_ssfx_temp2);
 			emit_copy(rt.rt_ssfx_water);
@@ -4435,8 +4092,8 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxmblur_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxmblur_vs, g_ssfxmblur_ps, g_ssfxmblur_state, screen_decl,
-			                     &g_ssfxmblur_table, "r5_ssfx_mblur", rt.rt_ssfx_generic_temp);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxmblur.vs, g_ssfxmblur.ps, g_ssfxmblur.state, screen_decl,
+			                     &g_ssfxmblur.table, "r5_ssfx_mblur", rt.rt_ssfx_generic_temp);
 			//	Copy-back of the blurred result into the scene target.
 			emit_copy(rt.rt_scene);
 		}
@@ -4452,8 +4109,8 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_rain: setup failed, SSFX rain refraction buffer disabled");
 			});
 		if (rt.m_ssfxrain_ready)
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxrain_vs, g_ssfxrain_ps, g_ssfxrain_state, screen_decl,
-			                     &g_ssfxrain_table, "r5_ssfx_rain", rt.rt_ssfx_rain);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxrain.vs, g_ssfxrain.ps, g_ssfxrain.state, screen_decl,
+			                     &g_ssfxrain.table, "r5_ssfx_rain", rt.rt_ssfx_rain);
 	}
 
 	//	SSFX bloom pyramid (phase_ssfx_bloom): runs every frame under o.ssfx_bloom, but
@@ -4469,22 +4126,22 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ssfxbloom_ready)
 		{
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_build_vs, g_ssfxbloom_build_ps, g_ssfxbloom_build_state,
-			                     screen_decl, &g_ssfxbloom_build_table, "r5_ssfx_bloom", rt.rt_ssfx_bloom1);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_flares_vs, g_ssfxbloom_flares_ps, g_ssfxbloom_flares_state,
-			                     screen_decl, &g_ssfxbloom_flares_table, "r5_ssfx_bloom_flares", rt.rt_ssfx_bloom_tmp4);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_downsample_vs, g_ssfxbloom_downsample_ps,
-			                     g_ssfxbloom_downsample_state, screen_decl, &g_ssfxbloom_downsample_table,
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_build.vs, g_ssfxbloom_build.ps, g_ssfxbloom_build.state,
+			                     screen_decl, &g_ssfxbloom_build.table, "r5_ssfx_bloom", rt.rt_ssfx_bloom1);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_flares.vs, g_ssfxbloom_flares.ps, g_ssfxbloom_flares.state,
+			                     screen_decl, &g_ssfxbloom_flares.table, "r5_ssfx_bloom_flares", rt.rt_ssfx_bloom_tmp4);
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_downsample.vs, g_ssfxbloom_downsample.ps,
+			                     g_ssfxbloom_downsample.state, screen_decl, &g_ssfxbloom_downsample.table,
 			                     "r5_ssfx_bloom_downsample", rt.rt_ssfx_bloom_tmp2);
 			//	Upsample serves both the A16F pyramid (tmp2) and the A8R8G8B8 lens target.
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_upsample_vs, g_ssfxbloom_upsample_ps,
-			                     g_ssfxbloom_upsample_state, screen_decl, &g_ssfxbloom_upsample_table,
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_upsample.vs, g_ssfxbloom_upsample.ps,
+			                     g_ssfxbloom_upsample.state, screen_decl, &g_ssfxbloom_upsample.table,
 			                     "r5_ssfx_bloom_upsample", rt.rt_ssfx_bloom_tmp2);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_upsample_vs, g_ssfxbloom_upsample_ps,
-			                     g_ssfxbloom_upsample_state, screen_decl, &g_ssfxbloom_upsample_table,
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_upsample.vs, g_ssfxbloom_upsample.ps,
+			                     g_ssfxbloom_upsample.state, screen_decl, &g_ssfxbloom_upsample.table,
 			                     "r5_ssfx_bloom_upsample", rt.rt_ssfx_bloom_lens);
-			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_combine_vs, g_ssfxbloom_combine_ps,
-			                     g_ssfxbloom_combine_state, screen_decl, &g_ssfxbloom_combine_table,
+			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxbloom_combine.vs, g_ssfxbloom_combine.ps,
+			                     g_ssfxbloom_combine.state, screen_decl, &g_ssfxbloom_combine.table,
 			                     "r5_ssfx_bloom_combine", rt.rt_ssfx_bloom1);
 		}
 	}

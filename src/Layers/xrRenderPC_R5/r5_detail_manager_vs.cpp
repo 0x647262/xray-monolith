@@ -13,7 +13,7 @@
 //     GMBase.traverse is on dx10. See hw_Render_dump. The PHASE_SMAP-scoped
 //     light_sector_visible reject has one too (see that field in DetailManager.h). The
 //     per-slot HOM test in the shared visibility walk is live on R5.
-//   - No PHASE_SMAP arm of its own: r5_render_spot_smap_detail (r5_smap.cpp) sets
+//   - No PHASE_SMAP arm of its own: r5_render_spot_smap_detail (r5_smap_light.cpp) sets
 //     fade_distance/light_position/light_range and calls hw_Render(nullptr) from inside
 //     render_spot_smap's PHASE_SMAP scope, so this file draws the grass/detail caster for
 //     shadowed spot lights. `L` is always null: no light instance is built for R5. The
@@ -285,8 +285,8 @@ void CDetailManager::hw_Load_Shaders()
 //	This census tracks the TRUE per-frame total (every episode, every variant, never reset
 //	mid-frame) alongside the phase/variant split, so one log line shows whether a large count is
 //	that artifact or a larger admitted list. R4's D3D11 arm never writes the counter, so there is
-//	no D3D11 figure to compare with. Fed from hw_Render_dump's two
-//	`Device.Statistic->RenderDUMP_DT_Count +=` sites.
+//	no D3D11 figure to compare with. Fed from
+//	submit_detail_draw.
 struct SDetailCensusFrame
 {
 	u32 frame = 0xffffffff;
@@ -417,65 +417,565 @@ static SVkDetailInvariantStamp s_invariant_stamp[8];
 static u32 s_invariant_next = 0;
 static u32 s_dump_call = 0;
 
-void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave, const Fvector4& wind,
-                                    const Fvector4& prev_wave, const Fvector4& prev_wind, u32 var_id, u32 lod_id,
-                                    light* L)
+namespace
 {
-	if (RImplementation.phase == CRender::PHASE_SMAP && var_id == 0)
-		return;
+using SlotItem = CDetailManager::SlotItem;
+using SlotItemVec = CDetailManager::SlotItemVec;
+using SlotItemTrig = CDetailManager::SlotItemTrig;
+using VisibleSlotList = CDetailManager::VisibleSlotList;
 
-		//	Where the detail frame goes. DT_RENDER measures the whole of CDetailManager::Render
-		//	(shared DetailManager.cpp); this narrows it to the dump and divides by batches. A batch is
-		//	one draw: up to 61 blades for a shader that reads `array`, an object's whole run for one
-		//	that reads `detail_buffer`.
-		//
-		//	No per-batch CTimer pair anywhere in this function: CTimer::GetElapsed_sec brackets its
-		//	arithmetic with FPU::m64r()/m24r() (two pipeline-serialising control-word writes) on top
-		//	of two QueryPerformanceCounter calls, and a grass-heavy view issues thousands of batches a
-		//	frame, so a per-batch pair costs about a millisecond of the frame it measures.
-		//	Wall-clock throttled, no switch.
-	static float s_t_dump = 0.f;
-	static u32 s_batches = 0, s_last_dump_ms = 0;
-
-		//	DT_RENDER submit-vs-fill split. Submit ticks bracket ONLY the two RCache.Render() call
-		//	sites below, with two raw CPU::QPC() reads per batch (never CTimer::GetElapsed_sec, see
-		//	above). Fill is derived (total dump time minus submit), so the hot per-instance loop
-		//	carries no added instrumentation. Gather is read from the shared DetailManager.cpp timers
-		//	(RenderDUMP_DT_VIS/DT_Cache; identical cost model on both backends), not re-measured here.
-	static u64 s_probe_submit_ticks = 0;
-	static u32 s_probe_items = 0;
-	static u32 s_probe_batches = 0;
-		//	Timer started only when RenderDebug::Enabled(): its result feeds only the diagnostic VK
-		//	details log below, and Start() is a QPC read.
-	CTimer t_total;
-	if (RenderDebug::Enabled())
-		t_total.Start();
-
-		//	Function-local rather than file-scope: g_pStringContainer is created at runtime by
-		//	xrMemory::_initialize, so a file-scope shared_str runs its constructor before the container
-		//	exists. _set then stores a null rather than faulting, the object stays permanently empty
-		//	and every lookup below misses silently, which draws as grass with no transform, no error,
-		//	no validation message. This holds in a DLL as in the exe. A local static initialises on
-		//	first call, long after xrCore is up. dx10DetailManager_VS.cpp declares its copies inside
-		//	this function for the same reason.
-	static shared_str strConsts("consts");
-	static shared_str strWave("wave");
-	static shared_str strDir2D("dir2D");
-	static shared_str strArray("array");
-	static shared_str strXForm("xform");
+//	The constant names a dump looks up.
+//	Function-local rather than file-scope: g_pStringContainer is created at runtime by
+//	xrMemory::_initialize, so a file-scope shared_str runs its constructor before the container
+//	exists. _set then stores a null rather than faulting, the object stays permanently empty
+//	and every lookup below misses silently, which draws as grass with no transform, no error,
+//	no validation message. This holds in a DLL as in the exe. A local static initialises on
+//	first call, long after xrCore is up. dx10DetailManager_VS.cpp declares its copies inside
+//	its dump function for the same reason.
+struct DetailDumpNames
+{
+	shared_str consts{"consts"};
+	shared_str wave{"wave"};
+	shared_str dir2D{"dir2D"};
+	shared_str array{"array"};
+	shared_str xform{"xform"};
 
 	// Vanilla grass/trees wind
-	static shared_str strWavePrev("wave_prev");
-	static shared_str strDir2DPrev("dir2D_prev");
+	shared_str wave_prev{"wave_prev"};
+	shared_str dir2D_prev{"dir2D_prev"};
 
 	// Grass Benders
-	static shared_str strPrevPos("benders_prevpos");
-	static shared_str strPos("benders_pos");
-	static shared_str strGrassSetup("benders_setup");
+	shared_str benders_prevpos{"benders_prevpos"};
+	shared_str benders_pos{"benders_pos"};
+	shared_str benders_setup{"benders_setup"};
 
-	static shared_str strExData("exdata");
-	static shared_str strGrassAlign("grass_align");
+	shared_str exdata{"exdata"};
+	shared_str grass_align{"grass_align"};
 
+	shared_str detail_buffer{"detail_buffer"};
+};
+
+DetailDumpNames& detail_dump_names()
+{
+	static DetailDumpNames names;
+	return names;
+}
+
+//	Where the detail frame goes. DT_RENDER measures the whole of CDetailManager::Render
+//	(shared DetailManager.cpp); this narrows it to the dump and divides by batches. A batch is
+//	one draw: up to 61 blades for a shader that reads `array`, an object's whole run for one
+//	that reads `detail_buffer`.
+//
+//	No per-batch CTimer pair anywhere in the dump: CTimer::GetElapsed_sec brackets its
+//	arithmetic with FPU::m64r()/m24r() (two pipeline-serialising control-word writes) on top
+//	of two QueryPerformanceCounter calls, and a grass-heavy view issues thousands of batches a
+//	frame, so a per-batch pair costs about a millisecond of the frame it measures.
+//	Wall-clock throttled, no switch.
+//
+//	DT_RENDER submit-vs-fill split. Submit ticks bracket ONLY the two draw calls in
+//	draw_detail_instanced and draw_detail_batched, with two raw CPU::QPC() reads per batch (never CTimer::GetElapsed_sec, see
+//	above). Fill is derived (total dump time minus submit), so the hot per-instance loop
+//	carries no added instrumentation. Gather is read from the shared DetailManager.cpp timers
+//	(RenderDUMP_DT_VIS/DT_Cache; identical cost model on both backends), not re-measured here.
+//	Accumulated across calls and reset by report_detail_dump.
+struct DetailDumpProbe
+{
+	float t_dump = 0.f; // milliseconds in hw_Render_dump
+	u32 dump_batches = 0;
+	u32 last_report_ms = 0;
+	u64 submit_ticks = 0;
+	u32 items = 0;
+	u32 batches = 0;
+};
+
+//	What decides whether a blade is drawn and at which size; fixed for one dump.
+struct DetailBladeCull
+{
+	bool smap_phase;
+	bool fade_by_light;
+	float light_range_sq;
+	float fade_distance;
+	const Fvector& light_position;
+};
+
+//	Whether this dump draws the blade, and the factor its size is multiplied by. A shadow pass
+//	shrinks a blade with distance and drops it when the factor reaches zero, as the dx10 twin
+//	does; the scene pass draws it at its own size (factor exactly 1).
+//	A shadow pass rejects by the light's range only when a light supplied a position, as the
+//	dx10 twin does only with a light pointer. Every light pass sets fade_distance to -1 and the
+//	sun cascade sets it non-negative, so fade_by_light tells them apart; the sun pass leaves
+//	light_position unset and must not read it. Otherwise the pass fades by fade_distance: -1
+//	means by distance to light_position, anything else past fade_distance. The dx10 file's
+//	per-blade sector tests are the same for every blade here and sit in hw_Render_dump's
+//	skip_batches. Only the scene pass steps the blade's alpha toward its target: shadow passes run several times a
+//	frame and must not speed the fade up. Outside a shadow pass no fade applies.
+ICF bool detail_blade_visible(const DetailBladeCull& cull, SlotItem& Instance, float& fade_scale)
+{
+	fade_scale = 1.f;
+	if (cull.smap_phase)
+	{
+		if (cull.fade_by_light && Instance.pos.distance_to_sqr(cull.light_position) >= cull.light_range_sq)
+			return false;
+
+		if (cull.fade_by_light)
+			fade_scale -= Instance.pos.distance_to_xz_sqr(cull.light_position) * 0.005f;
+		else if (Instance.distance > cull.fade_distance)
+			fade_scale -= (Instance.distance - cull.fade_distance) * 0.005f;
+		if (fade_scale <= 0.f)
+			return false;
+	}
+	//	A blade already at its target would get the same value written back; leave its cache line clean.
+	else if (Instance.alpha != Instance.alpha_target)
+		Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);
+
+	return Instance.alpha > 0;
+}
+
+//	Texture demand of the blades. See hw_Render_dump for when the stamp is taken.
+float detail_vec_ssa(const CDetail& Object, float distance, float max_scale)
+{
+	if (distance <= 0.f)
+		return 0.f;
+	const float r = Object.bv_sphere.R * max_scale;
+	return (r * r) / distance;
+}
+
+void stamp_detail_demand(const ShaderElement& E, float max_ssa)
+{
+	if (max_ssa <= 0.f)
+		return;
+	for (u32 iPass = 0; iPass < E.passes.size(); ++iPass)
+		r5_vk_demand_touch_pass(E.passes[iPass]._get(), max_ssa, 0, EVkDemandPath::Details);
+}
+
+//	The same prefetch the staging and batched loops use: the items are pool pointers the hardware prefetcher cannot follow.
+void walk_detail_demand(const CDetail& Object, const ShaderElement& E, const VisibleSlotList& vis)
+{
+	float max_ssa = 0.f;
+	for (const SlotItemVec* items : vis)
+	{
+		const size_t count = items->size();
+		//	A non-positive distance zeroes every blade of the vector, so its scales are not worth reading.
+		if (!count || (*items)[0]->distance <= 0.f)
+			continue;
+		float max_scale = 0.f;
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (count - i > 4)
+				_mm_prefetch((const char*)(*items)[i + 4], _MM_HINT_T0);
+			max_scale = _max(max_scale, _abs((*items)[i]->scale));
+		}
+		max_ssa = _max(max_ssa, detail_vec_ssa(Object, (*items)[0]->distance, max_scale));
+	}
+	stamp_detail_demand(E, max_ssa);
+}
+
+//	The dump draws no batch, but the blades it was handed were still in view.
+void stamp_skipped_detail_demand(const CDetailManager::DetailVec& objects, const CDetailManager::vis_list& list, u32 lod_id)
+{
+	for (u32 O = 0; O < objects.size(); ++O)
+	{
+		const CDetail* Object = objects[O];
+		const ShaderElement* E = Object && Object->shader ? Object->shader->E[lod_id]._get() : nullptr;
+		if (E && !list[O].empty())
+			walk_detail_demand(*Object, *E, list[O]);
+	}
+}
+
+//	One object's blades in the instance block.
+struct InstanceRun
+{
+	u32 first, count; // instances, in the block
+};
+struct GatherChunk
+{
+	u32 object;
+	u32 slot_begin, slot_end; // indices into sorted_slots, inside the object's own run of it
+	u32 out_offset; // first element of this chunk's slice of `staged`
+	u32 out_cap; // size of the slice, the upper bound on what the chunk writes
+	u32 written; // result: blades written, from out_offset
+	float max_ssa; // result: demand size proxy of the chunk's blades (stamp_demand only)
+};
+constexpr u32 k_gather_chunk_blades = 2048;
+constexpr u32 k_gather_parallel_min_blades = 4096;
+constexpr u32 k_gather_max_workers = 6;
+
+//	Buffers of the gather, kept between dumps for their capacity.
+struct DetailGatherScratch
+{
+	xr_vector<InstanceRun> runs; // per object
+	xr_vector<GatherChunk> chunks;
+	//	Every instanced object's visible slots, one run per object, in the order its blades are gathered: nearest first in the
+	//	scene pass, the listing order in a shadow pass. Filled before any worker starts and only read by them.
+	xr_vector<const SlotItemVec*> sorted_slots;
+	//	Per object: draws from detail_buffer, so draw_detail_batched leaves its demand to the gather.
+	xr_vector<u8> object_instanced;
+	//	Grown on demand and never value-initialised: every element a draw reads is written by a chunk first.
+	std::unique_ptr<DetailInstance[]> staged;
+	size_t staged_capacity = 0;
+};
+
+//	Lists every instanced object's visible slots and cuts them into chunks. Returns the most blades the chunks can write.
+u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager::vis_list& list, u32 lod_id,
+                       bool smap_phase, shared_str& detail_buffer, DetailGatherScratch& scratch)
+{
+	xr_vector<InstanceRun>& runs = scratch.runs;
+	xr_vector<GatherChunk>& chunks = scratch.chunks;
+	xr_vector<const SlotItemVec*>& sorted_slots = scratch.sorted_slots;
+	xr_vector<u8>& object_instanced = scratch.object_instanced;
+
+	runs.assign(objects.size(), InstanceRun{0, 0});
+	object_instanced.assign(objects.size(), u8(0));
+	chunks.clear();
+	sorted_slots.clear();
+
+	u32 total_max_blades = 0;
+	for (u32 O = 0; O < objects.size(); ++O)
+	{
+		VisibleSlotList& vis = list[O];
+		const ShaderElement* E = objects[O]->shader ? objects[O]->shader->E[lod_id]._get() : nullptr;
+		if (vis.empty() || !E)
+			continue;
+
+		bool instanced = false;
+		for (u32 iPass = 0; !instanced && iPass < E->passes.size(); ++iPass)
+		{
+			R_constant_table* T = E->passes[iPass]->constants._get();
+			instanced = T && T->get(detail_buffer);
+		}
+		if (!instanced)
+			continue;
+		object_instanced[O] = 1;
+
+		//	Only the scene pass orders by distance: a shadow pass has no early-z to feed, and its blades are the same set.
+		const u32 object_slot_begin = u32(sorted_slots.size());
+		if (!smap_phase && size_t(vis.end() - vis.begin()) >= kSlotSortMinSlots)
+			r5_bucket_sort_slots_front_to_back(vis, sorted_slots);
+		else
+			sorted_slots.insert(sorted_slots.end(), vis.begin(), vis.end());
+
+		const u32 object_slot_end = u32(sorted_slots.size());
+		u32 slot_begin = object_slot_begin, slot_index = object_slot_begin, cap = 0;
+		while (slot_index < object_slot_end)
+		{
+			cap += u32(sorted_slots[slot_index]->size());
+			++slot_index;
+			if (cap >= k_gather_chunk_blades)
+			{
+				chunks.push_back(GatherChunk{O, slot_begin, slot_index, total_max_blades, cap, 0, 0.f});
+				total_max_blades += cap;
+				slot_begin = slot_index;
+				cap = 0;
+			}
+		}
+		if (slot_index > slot_begin)
+		{
+			chunks.push_back(GatherChunk{O, slot_begin, slot_index, total_max_blades, cap, 0, 0.f});
+			total_max_blades += cap;
+		}
+	}
+	return total_max_blades;
+}
+
+//	What a chunk is gathered from and into; read-only while workers run.
+struct DetailGatherJob
+{
+	const CDetailManager::DetailVec& objects;
+	const SlotItemVec* const* sorted_slots;
+	DetailInstance* staged;
+	const DetailBladeCull& cull;
+	bool stamp_demand;
+};
+
+void gather_detail_chunk(const DetailGatherJob& job, GatherChunk& c)
+{
+	const CDetail& Object = *job.objects[c.object];
+	DetailInstance* const first = job.staged + c.out_offset;
+	DetailInstance* out = first;
+	float max_ssa = 0.f;
+	for (u32 s = c.slot_begin; s < c.slot_end; ++s)
+	{
+		const SlotItemVec* items = job.sorted_slots[s];
+		const size_t count = items->size();
+		float max_scale = 0.f;
+		for (size_t i = 0; i < count; ++i)
+		{
+			//	The items are pointers into a pool, so the next ones are fetched by hand (see draw_detail_batched).
+			if (count - i > 4)
+				_mm_prefetch((const char*)(*items)[i + 4], _MM_HINT_T0);
+
+			SlotItem& Instance = *(*items)[i];
+			//	Before the cull: demand counts blades the dump then drops, and Instance is already in cache here.
+			if (job.stamp_demand)
+				max_scale = _max(max_scale, _abs(Instance.scale));
+			float fade_scale;
+			if (!detail_blade_visible(job.cull, Instance, fade_scale))
+				continue;
+
+			DetailInstance& d = *out++;
+			d.hpb = Instance.hpb;
+			d.scale = Instance.scale_calculated * fade_scale;
+			d.pos = Instance.pos;
+			d.hemi = Instance.c_hemi;
+			d.exdata.set(Instance.normal.x, Instance.normal.y, Instance.normal.z, Instance.alpha);
+		}
+		if (job.stamp_demand && count)
+			max_ssa = _max(max_ssa, detail_vec_ssa(Object, (*items)[0]->distance, max_scale));
+	}
+	c.written = u32(out - first);
+	VERIFY(c.written <= c.out_cap);
+	c.max_ssa = max_ssa;
+}
+
+//	Gathers every chunk, on the pool's threads when there is enough to split. Returns after all of them are done.
+void run_detail_gather(const DetailGatherJob& job, xr_vector<GatherChunk>& chunks, u32 total_max_blades)
+{
+	//	Below the threshold the fork and join cost more than the walk, and a single chunk has nothing to split.
+	const u32 chunk_count = u32(chunks.size());
+	if (total_max_blades >= k_gather_parallel_min_blades && chunk_count >= 2 && CPU::ID.n_threads > 1)
+	{
+		std::atomic<u32> next_chunk{0};
+		auto drain = [&]
+		{
+			for (;;)
+			{
+				const u32 i = next_chunk.fetch_add(1, std::memory_order_relaxed);
+				if (i >= chunk_count)
+					return;
+				gather_detail_chunk(job, chunks[i]);
+			}
+		};
+
+		const u32 threads = _min(k_gather_max_workers, u32(CPU::ID.n_threads));
+		const u32 helpers = _min(threads, chunk_count) - 1;
+		xr_task_group group;
+		//	The group is waited on every path out of this block: its tasks hold references into this frame.
+		struct Joiner
+		{
+			xr_task_group& g;
+			bool joined = false;
+			~Joiner()
+			{
+				if (!joined)
+					g.wait();
+			}
+			void join()
+			{
+				joined = true;
+				g.wait();
+			}
+		} joiner{group};
+		for (u32 w = 0; w < helpers; ++w)
+			group.run([&drain]()
+			{
+				//	xr_task_group::run already registers the pool thread with the profiler.
+				PROF_EVENT("R5::DetailGatherWorker", PROF_CAT(Rendering));
+				drain();
+			});
+		{
+			PROF_EVENT("R5::DetailGatherMain", PROF_CAT(Rendering));
+			drain();
+		}
+		{
+			PROF_EVENT("R5::DetailGatherWait", PROF_CAT(Wait));
+			joiner.join();
+		}
+	}
+	else
+	{
+		for (GatherChunk& c : chunks)
+			gather_detail_chunk(job, c);
+	}
+}
+
+//	Totals the chunk results and stamps each instanced object's demand. Returns the blades written. The chunks of one
+//	object are adjacent, in the order the slots were sorted.
+u32 finish_detail_gather(const CDetailManager::DetailVec& objects, const xr_vector<GatherChunk>& chunks, u32 lod_id,
+                         bool stamp_demand)
+{
+	u32 total_written = 0;
+	for (size_t i = 0; i < chunks.size();)
+	{
+		const u32 O = chunks[i].object;
+		float max_ssa = 0.f;
+		for (; i < chunks.size() && chunks[i].object == O; ++i)
+		{
+			total_written += chunks[i].written;
+			max_ssa = _max(max_ssa, chunks[i].max_ssa);
+		}
+		if (stamp_demand)
+			stamp_detail_demand(*objects[O]->shader->E[lod_id]._get(), max_ssa);
+	}
+	return total_written;
+}
+
+//	Copies the staged blades into one block of the constant ring and records each object's run. Without a block no
+//	object has a run.
+void upload_detail_instances(DetailGatherScratch& scratch, size_t object_count, u32 total_written,
+                             DetailInstanceBlock& block)
+{
+	xr_vector<InstanceRun>& runs = scratch.runs;
+
+	if (total_written)
+	{
+		PROF_EVENT("R5::DetailUpload", PROF_CAT(Rendering));
+		void* rows = ConstantRingVK.Alloc(VkDeviceSize(total_written) * sizeof(DetailInstance), block.offset, block.buffer);
+		if (rows)
+		{
+			//	Sequential writes into write-combined memory, each object's blades contiguous in sorted slot order.
+			u32 next = 0;
+			u32 last_object = u32(-1);
+			for (const GatherChunk& c : scratch.chunks)
+			{
+				if (c.object != last_object)
+				{
+					last_object = c.object;
+					runs[c.object].first = next;
+				}
+				runs[c.object].count += c.written;
+				if (c.written)
+					memcpy((DetailInstance*)rows + next, scratch.staged.get() + c.out_offset, size_t(c.written) * sizeof(DetailInstance));
+				next += c.written;
+			}
+			block.count = total_written;
+		}
+	}
+
+	if (!block.count)
+		runs.assign(object_count, InstanceRun{0, 0});
+}
+
+	//	Every instanced object's blades are in the block before the first draw. A draw takes its
+	//	own uniform block from the same ring, and when that lands on a full spill buffer the buffer
+	//	holding the blades is retired and flushed on the spot, so a blade written after the first
+	//	draw would never reach the device on a non-coherent heap. One allocation per dump also
+	//	means a failed one is reported once, and the dump's instanced objects are skipped; objects
+	//	that read `array` do not need the block.
+	//
+	//	The visible blades are staged in ordinary memory first, so the ring is asked for exactly
+	//	the number that draw: a shadow pass culls most of the camera's blades, and a count taken
+	//	before culling would reserve all of them. Staging also keeps detail_blade_visible to one call per
+	//	blade, which matters because outside the shadow pass it steps the blade's fade alpha.
+	//
+	//	The gather is the dump's largest CPU cost (a pointer chase over every visible blade), so it
+	//	is split into chunks that worker threads drain. A chunk is a run of whole SlotItemVecs of
+	//	ONE object, about k_gather_chunk_blades blades, so one very common species still splits
+	//	across workers. Each chunk owns a disjoint slice of `staged` sized by its blades' upper
+	//	bound (the sum of its vectors' sizes) and writes only that slice plus its own result
+	//	fields. Blades are disjoint between chunks: a SlotItem is reachable from exactly one
+	//	SlotPart::r_items vector, a slot is listed once per frame, and the dump's three variants
+	//	run one after another, so the alpha step in detail_blade_visible also touches memory only one
+	//	chunk owns. Workers make no Vulkan, RCache, statistics or demand calls; those stay on this
+	//	thread, after the join.
+void gather_detail_instances(const CDetailManager::DetailVec& objects, CDetailManager::vis_list& list, u32 lod_id,
+                             const DetailBladeCull& cull, bool stamp_demand, DetailDumpNames& names,
+                             DetailGatherScratch& scratch, DetailInstanceBlock& block)
+{
+	const u32 total_max_blades =
+		plan_detail_gather(objects, list, lod_id, cull.smap_phase, names.detail_buffer, scratch);
+
+	//	Grown on demand and never value-initialised: every element a draw reads is written by a chunk first.
+	if (total_max_blades > scratch.staged_capacity)
+	{
+		scratch.staged_capacity = size_t(total_max_blades) + size_t(total_max_blades) / 4;
+		scratch.staged.reset(new DetailInstance[scratch.staged_capacity]);
+	}
+
+	const DetailGatherJob job{objects, scratch.sorted_slots.data(), scratch.staged.get(), cull, stamp_demand};
+	run_detail_gather(job, scratch.chunks, total_max_blades);
+
+	//	Back on this thread.
+	const u32 total_written = finish_detail_gather(objects, scratch.chunks, lod_id, stamp_demand);
+	upload_detail_instances(scratch, objects.size(), total_written, block);
+}
+
+//	The shader constants that are the same for every object and pass of one dump.
+struct DetailDumpConstants
+{
+	const Fvector4& consts;
+	const Fvector4& wave;
+	const Fvector4& wind;
+	const Fvector4& prev_wave;
+	const Fvector4& prev_wind;
+};
+
+//	What the draw steps of one dump share.
+struct DetailDumpDraw
+{
+	const DetailDumpConstants constants;
+	const DetailBladeCull& cull;
+	DetailDumpNames& names;
+	DetailDumpProbe& probe;
+	const DetailInstanceBlock& block;
+	const u32 var_id;
+	const u32 lod_id;
+	const u32 dump_call;
+	const bool skip_batches;
+	const bool stamp_demand;
+	bool batched_geom_bound = false;
+};
+
+//	The demand of an object that reads `array`, taken while its batches are filled.
+struct DetailBatchDemand
+{
+	bool pending;
+	float max_ssa = 0.f;
+};
+
+//	One draw and its bookkeeping. The submit time is two raw QPC reads around the draw, only
+//	under RenderDebug::Enabled(), for the reason given at DetailDumpProbe.
+template <class Draw>
+ICF void submit_detail_draw(DetailDumpDraw& dump, u32 blades, u32 verts_per_blade, Draw&& draw)
+{
+	Device.Statistic->RenderDUMP_DT_Count += blades;
+	const bool probe = RenderDebug::Enabled();
+	const u64 probe_t0 = probe ? CPU::QPC() : 0;
+	draw();
+	if (probe)
+	{
+		dump.probe.submit_ticks += CPU::QPC() - probe_t0;
+		const u32 cp = dump.cull.smap_phase ? 1u : 0u;
+		s_detail_census.instances[cp][dump.var_id] += blades;
+		++s_detail_census.batches[cp];
+		++dump.probe.dump_batches;
+		dump.probe.items += blades;
+		++dump.probe.batches;
+	}
+	RCache.stat.r.s_details.add(blades * verts_per_blade);
+}
+
+//	Binds one pass of a detail element.
+void bind_detail_pass(ShaderElement* E, u32 iPass, DetailDumpNames& names)
+{
+	RCache.set_Element(E, iPass);
+					//	Same call the dx10 detail manager makes after its bind: without it the grass
+					//	packs whatever material the previous walker applied.
+	RImplementation.apply_lmaterial();
+					//	Probed here rather than at shader load because this is the element the constants
+					//	actually go to; details\set reflecting a name says nothing about what a detail
+					//	shader reflected. Same diagnostic-first ordering as the reported-count guard
+					//	in draw_detail_object: constants_reported is this topic's one-shot budget.
+	static bool constants_reported = false;
+	if (RenderDebug::Enabled() && !constants_reported)
+	{
+		constants_reported = true;
+		report_constant(names.consts);
+		report_constant(names.wave);
+		report_constant(names.dir2D);
+		report_constant(names.array);
+		report_constant(names.xform);
+		report_constant(names.wave_prev);
+		report_constant(names.dir2D_prev);
+		report_constant(names.benders_prevpos);
+		report_constant(names.benders_pos);
+		report_constant(names.benders_setup);
+		report_constant(names.exdata);
+		report_constant(names.grass_align);
+	}
+}
+
+void write_detail_bender_constants(DetailDumpNames& names)
+{
 	// Grass benders data
 	IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
 	Fvector4 player_pos = {0, 0, 0, 0};
@@ -484,6 +984,417 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	// Add Player?
 	if (ps_ssfx_grass_interactive.x > 0)
 		player_pos.set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
+
+	RCache.set_c(names.benders_setup, ps_ssfx_int_grass_params_1);
+
+	Fvector4* c_grass;
+	{
+		void* GrassData;
+		// Rows [0, 16 + BendersQty) are written, so ask for the whole 32-row array
+		// or a shorter declared block would pass the bounds check and be overrun.
+		RCache.get_ConstantDirect(names.benders_pos, 32 * sizeof(Fvector4), &GrassData, 0, 0);
+		c_grass = (Fvector4*)GrassData;
+	}
+
+	if (c_grass)
+	{
+		c_grass[0].set(player_pos);
+		c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
+
+		for (int Bend = 1; Bend < BendersQty; Bend++)
+		{
+			c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z,
+			                  GData.radius_curr[Bend]);
+			c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z,
+			                       GData.str[Bend]);
+		}
+	}
+
+	Fvector4* c_prev_grass;
+	{
+		void* prev_GrassData;
+		// Same 32-row request as benders_pos above.
+		RCache.get_ConstantDirect(names.benders_prevpos, 32 * sizeof(Fvector4), &prev_GrassData, 0, 0);
+		c_prev_grass = (Fvector4*)prev_GrassData;
+	}
+
+	if (c_prev_grass)
+	{
+		for (int Bend = 0; Bend < BendersQty; Bend++)
+		{
+			c_prev_grass[Bend].set(GData.prev_pos[Bend]);
+			c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
+		}
+	}
+}
+
+//	Writes the dump's constants into the bound table unless this dump already has.
+void write_detail_pass_constants(const DetailDumpDraw& dump)
+{
+	//	The dump parameters, xform, grass_align and the benders are
+	//	identical for every object and pass of this call, so they are written
+	//	once per bound table per call instead of once per pass.
+	bool write_invariants = true;
+	for (const SVkDetailInvariantStamp& st : s_invariant_stamp)
+	{
+		if (st.table == RCache.get_ctable() && st.call == dump.dump_call)
+		{
+			write_invariants = false;
+			break;
+		}
+	}
+	if (write_invariants)
+	{
+		DetailDumpNames& names = dump.names;
+		const DetailDumpConstants& k = dump.constants;
+		s_invariant_stamp[s_invariant_next] = {RCache.get_ctable(), dump.dump_call};
+		s_invariant_next = (s_invariant_next + 1) % 8;
+
+		RCache.set_c(names.consts, k.consts);
+		RCache.set_c(names.wave, k.wave);
+		RCache.set_c(names.dir2D, k.wind);
+		RCache.set_c(names.xform, Device.mFullTransform);
+		RCache.set_c(names.grass_align, ps_ssfx_terrain_grass_align);
+
+		RCache.set_c(names.wave_prev, k.prev_wave);
+		RCache.set_c(names.dir2D_prev, k.prev_wind);
+	}
+
+	if (write_invariants && ps_ssfx_grass_interactive.y > 0)
+		write_detail_bender_constants(dump.names);
+}
+
+//	The draw of a pass that declares `detail_buffer`: the object's own mesh, instanced over its run of the block.
+void draw_detail_instanced(DetailDumpDraw& dump, CDetail& Object, const R_constant& C_buffer, const InstanceRun run)
+{
+	if (!run.count)
+		return;
+	vk_bind_structured_srv(C_buffer.samp.index, dump.block.buffer, dump.block.offset,
+	                       VkDeviceSize(dump.block.count) * sizeof(DetailInstance));
+	RCache.set_Geometry(Object.hw_Geom);
+	dump.batched_geom_bound = false;
+	submit_detail_draw(dump, run.count, Object.number_vertices, [&]
+	{
+		RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0,
+		                              Object.number_indices / 3, run.count, run.first);
+	});
+}
+
+//	The draw of a pass that reads `array`: the blades go out in batches of up to hw_BatchSize from the batched vertex
+//	buffer, from vOffset and iOffset, this object's part of it.
+void draw_detail_batched(CDetailManager& dm, DetailDumpDraw& dump, const ShaderElement& E, CDetail& Object,
+                         const VisibleSlotList& vis, u32 vOffset, u32 iOffset, DetailBatchDemand& demand)
+{
+					//	`exdata` is an SSFX addition; the stock r3 detail shader does not declare it, and
+					//	then this resolves to null for every batch of every object for the whole level.
+					//	Whether it exists is a property of the bound element, not of the batch, so it is
+					//	settled once here and the per-batch remap below is skipped when it does not exist
+					//	(the vanilla shader set).
+					//	The two constants every batch re-arms are resolved ONCE for the table this pass
+					//	bound (set_Element in bind_detail_pass), since a by-name lookup per batch returns the same
+					//	answer. Only the R_constant* is cached: the data pointers (pVData/pExtraData) are
+					//	ring memory that changes at every batch flush and are re-fetched through these.
+	R_constant* const C_exdata = RCache.get_c(dump.names.exdata);
+	R_constant* const C_array = RCache.get_c(dump.names.array);
+	Fvector4* c_ExData = 0;
+	{
+		void* pExtraData;
+		RCache.get_ConstantDirect(C_exdata, dm.hw_BatchSize * sizeof(Fvector4), &pExtraData, 0, 0);
+		c_ExData = (Fvector4*)pExtraData;
+	}
+	const bool have_exdata = (0 != c_ExData);
+
+	//	The vertex buffer's blade index was built for one `array` layout (hw_Load_Geom, from details\set). A pass
+	//	whose shader declares the other one would read its neighbours' rows as its own transform, so it is skipped
+	//	and named once.
+	if (C_array && CDetailManager::hw_array_rows_of(*C_array) != dm.hw_array_rows)
+	{
+		static bool reported = false;
+		if (!reported)
+		{
+			reported = true;
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			            "[DETAILS] a detail shader declares `array` as %u bytes, a %u-row layout, but the batched "
+			            "buffer is built for %u rows per blade - its grass is not drawn. The detail shaders in the "
+			            "game data are from different versions.",
+			            u32(C_array->vs.size), CDetailManager::hw_array_rows_of(*C_array), dm.hw_array_rows);
+		}
+		return;
+	}
+	const u32 array_bytes = dm.hw_BatchSize * dm.hw_array_rows * sizeof(Fvector4);
+
+					//	The per-instance transform array. A null here means the whole batch would draw at
+					//	the origin with a zero matrix, so there is nothing to salvage: skip the pass
+					//	instead of filling a null pointer. The report in bind_detail_pass already named it.
+	void* c_storage = 0;
+	RCache.get_ConstantDirect(C_array, array_bytes, &c_storage, 0, 0);
+	if (!c_storage)
+		return;
+
+	if (!dump.batched_geom_bound)
+	{
+		RCache.set_Geometry(dm.hw_Geom);
+		dump.batched_geom_bound = true;
+	}
+	auto flush = [&](u32 blades)
+	{
+		submit_detail_draw(dump, blades, Object.number_vertices, [&]
+		{
+			RCache.Render(D3DPT_TRIANGLELIST, vOffset, 0, blades * Object.number_vertices, iOffset,
+			              (blades * Object.number_indices) / 3);
+		});
+	};
+
+	u32 dwBatch = 0;
+	const bool track_demand = demand.pending;
+	//	A copy: the loop stores floats, so the compiler would have to read the caller's again for every blade.
+	const DetailBladeCull cull = dump.cull;
+
+	auto _vI = vis.begin();
+	auto _vE = vis.end();
+	for (; _vI != _vE; _vI++)
+	{
+		const SlotItemVec* items = *_vI;
+		auto _iI = items->begin();
+		auto _iE = items->end();
+		float vec_max_scale = 0.f;
+		for (; _iI != _iE; _iI++)
+		{
+									//	The list holds POINTERS into the SlotItem pool, so the hardware prefetcher sees
+									//	a linear walk of the pointer array and nothing about the objects it names. Each
+									//	iteration reads the blade's transform and hemi and writes alpha, two to three
+									//	cache lines at an address the CPU cannot guess.
+									//
+									//	Prefetch four ahead: at 104 bytes an item that is about 6.5 lines of lookahead,
+									//	enough to cover a DRAM hit at this loop's issue rate without evicting what the
+									//	current iteration needs. The bound is checked because _mm_prefetch on a wild
+									//	address is defined (it never faults) but the pointer load that feeds it is not.
+									//	Written as a distance rather than `_iI + 4 < _iE` so a debug-iterator build
+									//	does not trip forming the past-the-end iterator.
+			if ((_iE - _iI) > 4)
+				_mm_prefetch((const char*)_iI[4], _MM_HINT_T0);
+
+			SlotItem& Instance = **_iI;
+
+			//	Before the cull, as in the gather: demand counts blades the dump then drops.
+			if (track_demand)
+				vec_max_scale = _max(vec_max_scale, _abs(Instance.scale));
+
+			float fade_scale;
+			if (!detail_blade_visible(cull, Instance, fade_scale))
+				continue;
+
+			if (dm.hw_array_rows == 4)
+			{
+				//	Three matrix rows and a colour. The rotation is Fmatrix::setHPB's, rebuilt from the sines and
+				//	cosines stored at decompression with its exact expressions, and hemi drops the sign that
+				//	carries the sun term for the two-row shaders.
+				Fvector4* rows = (Fvector4*)c_storage + dwBatch * 4;
+				//	Every item is a SlotItemTrig here: hw_array_rows is fixed before the first slot is decompressed
+				//	(slot_item_create) and both read it.
+				VERIFY(Instance.has_hpb_trig);
+				const float* trig = static_cast<const SlotItemTrig&>(Instance).hpb_trig;
+				const float _sh = trig[0], _ch = trig[1];
+				const float _sp = trig[2], _cp = trig[3];
+				const float _sb = trig[4], _cb = trig[5];
+				const float _cc = _ch * _cb;
+				const float _cs = _ch * _sb;
+				const float _sc = _sh * _cb;
+				const float _ss = _sh * _sb;
+				const float s = Instance.scale_calculated * fade_scale;
+				rows[0].set((_cc - _sp * _ss) * s, (_sp * _sc + _cs) * s, (-_cp * _sh) * s, Instance.pos.x);
+				rows[1].set((-_cp * _sb) * s, (_cp * _cb) * s, _sp * s, Instance.pos.y);
+				rows[2].set((_sp * _cs + _sc) * s, (_ss - _sp * _cc) * s, (_cp * _ch) * s, Instance.pos.z);
+				rows[3].set(Instance.c_sun, Instance.c_sun, Instance.c_sun, _abs(Instance.c_hemi));
+			}
+			else
+			{
+				//	The shader rebuilds the rotation from hpb and takes the sun term from the sign of hemi.
+				((DetailInstanceRows*)c_storage)[dwBatch] = {Instance.hpb, Instance.scale_calculated * fade_scale,
+				                                           Instance.pos, Instance.c_hemi};
+			}
+
+			if (c_ExData)
+				c_ExData[dwBatch].set(Instance.normal.x, Instance.normal.y, Instance.normal.z,
+				                      Instance.alpha);
+
+			dwBatch++;
+			if (dwBatch == dm.hw_BatchSize)
+			{
+				flush(dwBatch);
+
+				// restart
+				dwBatch = 0;
+
+											//	Re-arm the constant block after the flush. On D3D this remapped a buffer
+											//	the draw had consumed; under VK it sets the dirty flag Access() raises,
+											//	without which every batch after the first would draw with the first
+											//	batch's transforms. It must not be hoisted out of the loop.
+				RCache.get_ConstantDirect(C_array, array_bytes, &c_storage, 0, 0);
+				if (!c_storage)
+					break;
+
+											//	Only when the bound element declares it (see where c_ExData is first
+											//	resolved). Null stays null, so re-asking every batch buys only a failed
+											//	name lookup.
+				if (have_exdata)
+				{
+					void* pExtraData;
+					RCache.get_ConstantDirect(C_exdata, dm.hw_BatchSize * sizeof(Fvector4), &pExtraData, 0,
+					                          0);
+					c_ExData = (Fvector4*)pExtraData;
+				}
+			}
+		}
+
+		//	Also reached by the break above, which leaves the tail of this vector unseen; c_storage is
+		//	null then and the walk is not counted as complete.
+		if (track_demand && !items->empty())
+			demand.max_ssa = _max(demand.max_ssa, detail_vec_ssa(Object, (*items)[0]->distance, vec_max_scale));
+
+		if (!c_storage)
+			break;
+	}
+					// flush if necessary
+	if (dwBatch && c_storage)
+		flush(dwBatch);
+
+	if (track_demand && c_storage)
+	{
+		stamp_detail_demand(E, demand.max_ssa);
+		demand.pending = false;
+	}
+}
+
+//	Draws every pass of one object's element, and stamps the demand its draws did not.
+void draw_detail_object(CDetailManager& dm, DetailDumpDraw& dump, const DetailGatherScratch& scratch, u32 O,
+                        const VisibleSlotList& vis, u32 vOffset, u32 iOffset)
+{
+	CDetail& Object = *dm.objects[O];
+	const u32 lod_id = dump.lod_id;
+				//	A detail whose shader never produced this LOD element cannot draw. The visible list
+				//	is still cleared below and the VB/IB offsets still advance at the bottom of the
+				//	loop, so one broken detail shader costs its own grass and nothing else's.
+	ShaderElement* E = Object.shader ? Object.shader->E[lod_id]._get() : nullptr;
+				//	DX11 dereferences this element unguarded, so a null here is R5 failing to build
+				//	something R4 built, and it costs exactly this model's grass everywhere it grows.
+				//	Patchy detail that moves with the view looks identical to culling from the outside,
+				//	so it is counted rather than inferred.
+	if (!E)
+	{
+		static u32 reported = 0;
+						//	The diagnostic gate MUST short-circuit first, as in r5_report_gap (vkLog.cpp):
+						//	++reported spends this topic's budget, so evaluating it un-instrumented would
+						//	burn all 4 slots on ordinary play before a diagnostic run sees one.
+		if (RenderDebug::Enabled() && reported < 4)
+		{
+			++reported;
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+				"[DETAILS] model %u has no element %u - its grass never draws",
+			    O, lod_id);
+		}
+	}
+	//	An object that reads `array` has no gather to ride on, so its demand is taken by draw_detail_batched while it
+	//	fills the first pass's batches. If no pass completes that walk (every pass skipped, or the constant block ran
+	//	out partway), walk_detail_demand below stamps it, so the size is never dropped.
+	DetailBatchDemand demand{dump.stamp_demand && E && !dump.skip_batches && !scratch.object_instanced[O]};
+	for (u32 iPass = 0; E && !dump.skip_batches && iPass < E->passes.size(); ++iPass)
+	{
+		bind_detail_pass(E, iPass, dump.names);
+		write_detail_pass_constants(dump);
+
+		//	A shader that declares `detail_buffer` takes its blades by instance from the block and draws the
+		//	object's own mesh. Every other shader takes them from `array`, below.
+		if (const R_constant* const C_buffer = RCache.get_c(dump.names.detail_buffer))
+			draw_detail_instanced(dump, Object, *C_buffer, scratch.runs[O]);
+		else
+			draw_detail_batched(dm, dump, *E, Object, vis, vOffset, iOffset, demand);
+	}
+	if (demand.pending)
+		walk_detail_demand(Object, *E, vis);
+}
+
+//	What the SlotItem pool holds. cache_pool is the one array of Slots the cache grid points into
+//	(cache_Initialize), and cache_Decompress is the only place that fills their item lists. A slot
+//	that is pending or empty has no items. One pass over dm_cache_size slots, only from the
+//	throttled report, so it costs nothing in a normal frame.
+void report_detail_pool(const CDetailManager& dm)
+{
+	u64 live_items = 0;
+	u32 ready_slots = 0;
+	for (u32 s = 0; s < u32(dm_cache_size); ++s)
+	{
+		const CDetailManager::Slot& slot = dm.cache_pool[s];
+		if (slot.empty || slot.type != CDetailManager::stReady)
+			continue;
+		++ready_slots;
+		for (u32 g = 0; g < dm_obj_in_slot; ++g)
+			live_items += slot.G[g].items.size();
+	}
+	constexpr double mb = 1024.0 * 1024.0;
+	//	Items carry the cached sines and cosines only under the four-row layout (slot_item_create).
+	const bool trig = dm.hw_array_rows == 4;
+	RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+	    "VK detail pool: %llu live items in %u decompressed slots, %.1f MB items (%.1f MB of it the cached sines and cosines)",
+	    (unsigned long long)live_items, ready_slots,
+	    double(live_items) * (trig ? sizeof(SlotItemTrig) : sizeof(SlotItem)) / mb,
+	    trig ? double(live_items) * sizeof(SlotItemTrig::hpb_trig) / mb : 0.0);
+}
+
+//	The throttled log of the dump's cost and of the item pool. Restarts the probe's totals.
+void report_detail_dump(const CDetailManager& dm, DetailDumpProbe& probe)
+{
+	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+	    "VK details: %u batches in %.2f ms, %.1f us per batch | validation %s",
+	    probe.dump_batches, probe.t_dump,
+	    probe.dump_batches ? probe.t_dump * 1000.f / float(probe.dump_batches) : 0.f,
+	    RenderDebug::ValidationEnabled() ? "ON - figures are void" : "off");
+
+			//	The gather/submit/fill split. 'gather' is the shared UpdateVisibleM+cache_Update walk
+			//	(DetailManager.cpp, identical on both backends; printed for context, not a VK cost).
+			//	'submit' is measured directly (see DetailDumpProbe). 'fill' is
+			//	derived: total dump time minus submit, i.e. element/pass bind, per-instance
+			//	transform+colour build and constant remaps. Read only from a run without -dxgi-dbg
+			//	(the validation layers tax every vkCmd call); the diagnostic gate alone does not void
+			//	these figures.
+	{
+		const float submit_ms = float(double(probe.submit_ticks) * 1000.0 / double(CPU::qpc_freq ? CPU::qpc_freq : 1));
+		const float fill_ms = probe.t_dump - submit_ms;
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+		    "VK detail probe: gather %.2f/%.2f ms (vis/cache) | fill %.2f ms | submit %.2f ms (%.1f us/batch) | "
+		    "%u items, %u batches | validation %s",
+		    Device.Statistic->RenderDUMP_DT_VIS.result, Device.Statistic->RenderDUMP_DT_Cache.result,
+		    fill_ms, submit_ms,
+		    probe.batches ? submit_ms * 1000.f / float(probe.batches) : 0.f,
+		    probe.items, probe.batches,
+		    RenderDebug::ValidationEnabled() ? "ON - figures are void" : "off");
+	}
+
+	report_detail_pool(dm);
+
+	probe.t_dump = 0.f;
+	probe.dump_batches = 0;
+	probe.submit_ticks = 0;
+	probe.items = 0;
+	probe.batches = 0;
+}
+} // namespace
+
+void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave, const Fvector4& wind,
+                                    const Fvector4& prev_wave, const Fvector4& prev_wind, u32 var_id, u32 lod_id,
+                                    light* L)
+{
+	if (RImplementation.phase == CRender::PHASE_SMAP && var_id == 0)
+		return;
+
+	static DetailDumpProbe s_probe;
+		//	Timer started only when RenderDebug::Enabled(): its result feeds only the diagnostic VK
+		//	details log below, and Start() is a QPC read.
+	CTimer t_total;
+	if (RenderDebug::Enabled())
+		t_total.Start();
+
+	DetailDumpNames& names = detail_dump_names();
 
 	// Matrices and offsets
 	u32 vOffset = 0;
@@ -518,59 +1429,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	//	reachable from this dump, so the test is the same for every instance.
 	const bool fade_by_light = fade_distance <= -1;
 
-		//	Whether this dump draws the blade, and the factor its size is multiplied by. A shadow pass
-		//	shrinks a blade with distance and drops it when the factor reaches zero, as the dx10 twin
-		//	does; the scene pass draws it at its own size (factor exactly 1).
-		//	A shadow pass rejects by the light's range only when a light supplied a position, as the
-		//	dx10 twin does only with a light pointer. Every light pass sets fade_distance to -1 and the
-		//	sun cascade sets it non-negative, so fade_by_light tells them apart; the sun pass leaves
-		//	light_position unset and must not read it. Otherwise the pass fades by fade_distance: -1
-		//	means by distance to light_position, anything else past fade_distance. The dx10 file's
-		//	per-blade sector tests are the same for every blade here and sit in skip_batches. Only the
-		//	scene pass steps the blade's alpha toward its target: shadow passes run several times a
-		//	frame and must not speed the fade up. Outside a shadow pass no fade applies.
-	auto blade_visible = [&](SlotItem& Instance, float& fade_scale) -> bool
-	{
-		fade_scale = 1.f;
-		if (smap_phase)
-		{
-			if (fade_by_light && Instance.pos.distance_to_sqr(light_position) >= light_range_sq)
-				return false;
-
-			if (fade_by_light)
-				fade_scale -= Instance.pos.distance_to_xz_sqr(light_position) * 0.005f;
-			else if (Instance.distance > fade_distance)
-				fade_scale -= (Instance.distance - fade_distance) * 0.005f;
-			if (fade_scale <= 0.f)
-				return false;
-		}
-		//	A blade already at its target would get the same value written back; leave its cache line clean.
-		else if (Instance.alpha != Instance.alpha_target)
-			Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);
-
-		return Instance.alpha > 0;
-	};
-
-		//	One draw and its bookkeeping. The submit time is two raw QPC reads around the draw, only
-		//	under RenderDebug::Enabled(), for the reason given at s_probe_submit_ticks.
-	auto submit = [&](u32 blades, u32 verts_per_blade, auto&& draw)
-	{
-		Device.Statistic->RenderDUMP_DT_Count += blades;
-		const bool probe = RenderDebug::Enabled();
-		const u64 probe_t0 = probe ? CPU::QPC() : 0;
-		draw();
-		if (probe)
-		{
-			s_probe_submit_ticks += CPU::QPC() - probe_t0;
-			const u32 cp = smap_phase ? 1u : 0u;
-			s_detail_census.instances[cp][var_id] += blades;
-			++s_detail_census.batches[cp];
-			++s_batches;
-			s_probe_items += blades;
-			++s_probe_batches;
-		}
-		RCache.stat.r.s_details.add(blades * verts_per_blade);
-	};
+	const DetailBladeCull cull{smap_phase, fade_by_light, light_range_sq, fade_distance, light_position};
 
 		//	Detail textures reach the screen only through this function, so their demand is stamped
 		//	here: before the clear below drops the visible list when grass shadows are off, which the
@@ -580,7 +1439,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		//	squared, so the size proxy has the `radius^2 / distSQ` shape of every other demand site.
 		//	The size is taken from every listed blade, drawn or not, so it rides on a walk the dump
 		//	makes anyway (the gather for an instanced object, the first completed pass of the batched
-		//	loop otherwise). demand_walk is the standalone walk for paths with no such loop.
+		//	loop otherwise). walk_detail_demand is the standalone walk for paths with no such loop.
 		//
 		//	The size proxy is evaluated once per SlotItemVec, not per blade. Every blade in one
 		//	SlotItemVec belongs to one slot of one object, and UpdateVisibleM is the only writer of
@@ -591,304 +1450,16 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		//	blade.
 	const bool stamp_demand =
 		RImplementation.phase == CRender::PHASE_NORMAL && RImplementation.has_details() && psDeviceFlags.is(rsDetails);
-	auto vec_ssa = [](const CDetail& Object, float distance, float max_scale) -> float
-	{
-		if (distance <= 0.f)
-			return 0.f;
-		const float r = Object.bv_sphere.R * max_scale;
-		return (r * r) / distance;
-	};
-	auto stamp_element = [](const ShaderElement& E, float max_ssa)
-	{
-		if (max_ssa <= 0.f)
-			return;
-		for (u32 iPass = 0; iPass < E.passes.size(); ++iPass)
-			r5_vk_demand_touch_pass(E.passes[iPass]._get(), max_ssa, 0, EVkDemandPath::Details);
-	};
-	//	The same prefetch the staging and batched loops use: the items are pool pointers the hardware prefetcher cannot follow.
-	auto demand_walk = [&](const CDetail& Object, const ShaderElement& E, const VisibleSlotList& vis)
-	{
-		float max_ssa = 0.f;
-		for (const SlotItemVec* items : vis)
-		{
-			const size_t count = items->size();
-			//	A non-positive distance zeroes every blade of the vector, so its scales are not worth reading.
-			if (!count || (*items)[0]->distance <= 0.f)
-				continue;
-			float max_scale = 0.f;
-			for (size_t i = 0; i < count; ++i)
-			{
-				if (count - i > 4)
-					_mm_prefetch((const char*)(*items)[i + 4], _MM_HINT_T0);
-				max_scale = _max(max_scale, _abs((*items)[i]->scale));
-			}
-			max_ssa = _max(max_ssa, vec_ssa(Object, (*items)[0]->distance, max_scale));
-		}
-		stamp_element(E, max_ssa);
-	};
 
-	static shared_str strDetailBuffer("detail_buffer");
 	DetailInstanceBlock block;
-	bool batched_geom_bound = false;
-
-		//	Every instanced object's blades are in the block before the first draw. A draw takes its
-		//	own uniform block from the same ring, and when that lands on a full spill buffer the buffer
-		//	holding the blades is retired and flushed on the spot, so a blade written after the first
-		//	draw would never reach the device on a non-coherent heap. One allocation per dump also
-		//	means a failed one is reported once, and the dump's instanced objects are skipped; objects
-		//	that read `array` do not need the block.
-		//
-		//	The visible blades are staged in ordinary memory first, so the ring is asked for exactly
-		//	the number that draw: a shadow pass culls most of the camera's blades, and a count taken
-		//	before culling would reserve all of them. Staging also keeps blade_visible to one call per
-		//	blade, which matters because outside the shadow pass it steps the blade's fade alpha.
-		//
-		//	The gather is the dump's largest CPU cost (a pointer chase over every visible blade), so it
-		//	is split into chunks that worker threads drain. A chunk is a run of whole SlotItemVecs of
-		//	ONE object, about k_gather_chunk_blades blades, so one very common species still splits
-		//	across workers. Each chunk owns a disjoint slice of `staged` sized by its blades' upper
-		//	bound (the sum of its vectors' sizes) and writes only that slice plus its own result
-		//	fields. Blades are disjoint between chunks: a SlotItem is reachable from exactly one
-		//	SlotPart::r_items vector, a slot is listed once per frame, and the dump's three variants
-		//	run one after another, so the alpha step in blade_visible also touches memory only one
-		//	chunk owns. Workers make no Vulkan, RCache, statistics or demand calls; those stay on this
-		//	thread, after the join.
-	struct InstanceRun
-	{
-		u32 first, count; // instances, in the block
-	};
-	struct GatherChunk
-	{
-		u32 object;
-		u32 slot_begin, slot_end; // indices into sorted_slots, inside the object's own run of it
-		u32 out_offset; // first element of this chunk's slice of `staged`
-		u32 out_cap; // size of the slice, the upper bound on what the chunk writes
-		u32 written; // result: blades written, from out_offset
-		float max_ssa; // result: demand size proxy of the chunk's blades (stamp_demand only)
-	};
-	constexpr u32 k_gather_chunk_blades = 2048;
-	constexpr u32 k_gather_parallel_min_blades = 4096;
-	constexpr u32 k_gather_max_workers = 6;
-	static xr_vector<InstanceRun> runs;
-	static xr_vector<GatherChunk> chunks;
-	//	Every instanced object's visible slots, one run per object, in the order its blades are gathered: nearest first in the
-	//	scene pass, the listing order in a shadow pass. Filled before any worker starts and only read by them.
-	static xr_vector<const SlotItemVec*> sorted_slots;
-	//	Per object: draws from detail_buffer, so the batched loop below leaves its demand to the gather.
-	static xr_vector<u8> object_instanced;
-	//	Grown on demand and never value-initialised: every element a draw reads is written by a chunk first.
-	static std::unique_ptr<DetailInstance[]> staged;
-	static size_t staged_capacity = 0;
+	static DetailGatherScratch s_scratch;
 	if (!skip_batches)
-	{
-		runs.assign(objects.size(), InstanceRun{0, 0});
-		object_instanced.assign(objects.size(), u8(0));
-		chunks.clear();
-		sorted_slots.clear();
-
-		u32 total_max_blades = 0;
-		for (u32 O = 0; O < objects.size(); ++O)
-		{
-			VisibleSlotList& vis = list[O];
-			const ShaderElement* E = objects[O]->shader ? objects[O]->shader->E[lod_id]._get() : nullptr;
-			if (vis.empty() || !E)
-				continue;
-
-			bool instanced = false;
-			for (u32 iPass = 0; !instanced && iPass < E->passes.size(); ++iPass)
-			{
-				R_constant_table* T = E->passes[iPass]->constants._get();
-				instanced = T && T->get(strDetailBuffer);
-			}
-			if (!instanced)
-				continue;
-			object_instanced[O] = 1;
-
-			//	Only the scene pass orders by distance: a shadow pass has no early-z to feed, and its blades are the same set.
-			const u32 object_slot_begin = u32(sorted_slots.size());
-			if (!smap_phase && size_t(vis.end() - vis.begin()) >= kSlotSortMinSlots)
-				r5_bucket_sort_slots_front_to_back(vis, sorted_slots);
-			else
-				sorted_slots.insert(sorted_slots.end(), vis.begin(), vis.end());
-
-			const u32 object_slot_end = u32(sorted_slots.size());
-			u32 slot_begin = object_slot_begin, slot_index = object_slot_begin, cap = 0;
-			while (slot_index < object_slot_end)
-			{
-				cap += u32(sorted_slots[slot_index]->size());
-				++slot_index;
-				if (cap >= k_gather_chunk_blades)
-				{
-					chunks.push_back(GatherChunk{O, slot_begin, slot_index, total_max_blades, cap, 0, 0.f});
-					total_max_blades += cap;
-					slot_begin = slot_index;
-					cap = 0;
-				}
-			}
-			if (slot_index > slot_begin)
-			{
-				chunks.push_back(GatherChunk{O, slot_begin, slot_index, total_max_blades, cap, 0, 0.f});
-				total_max_blades += cap;
-			}
-		}
-
-		if (total_max_blades > staged_capacity)
-		{
-			staged_capacity = size_t(total_max_blades) + size_t(total_max_blades) / 4;
-			staged.reset(new DetailInstance[staged_capacity]);
-		}
-
-		auto gather_chunk = [&](GatherChunk& c)
-		{
-			const CDetail& Object = *objects[c.object];
-			DetailInstance* const first = staged.get() + c.out_offset;
-			DetailInstance* out = first;
-			float max_ssa = 0.f;
-			for (u32 s = c.slot_begin; s < c.slot_end; ++s)
-			{
-				const SlotItemVec* items = sorted_slots[s];
-				const size_t count = items->size();
-				float max_scale = 0.f;
-				for (size_t i = 0; i < count; ++i)
-				{
-					//	The items are pointers into a pool, so the next ones are fetched by hand (see the batched loop).
-					if (count - i > 4)
-						_mm_prefetch((const char*)(*items)[i + 4], _MM_HINT_T0);
-
-					SlotItem& Instance = *(*items)[i];
-					//	Before the cull: demand counts blades the dump then drops, and Instance is already in cache here.
-					if (stamp_demand)
-						max_scale = _max(max_scale, _abs(Instance.scale));
-					float fade_scale;
-					if (!blade_visible(Instance, fade_scale))
-						continue;
-
-					DetailInstance& d = *out++;
-					d.hpb = Instance.hpb;
-					d.scale = Instance.scale_calculated * fade_scale;
-					d.pos = Instance.pos;
-					d.hemi = Instance.c_hemi;
-					d.exdata.set(Instance.normal.x, Instance.normal.y, Instance.normal.z, Instance.alpha);
-				}
-				if (stamp_demand && count)
-					max_ssa = _max(max_ssa, vec_ssa(Object, (*items)[0]->distance, max_scale));
-			}
-			c.written = u32(out - first);
-			VERIFY(c.written <= c.out_cap);
-			c.max_ssa = max_ssa;
-		};
-
-		//	Below the threshold the fork and join cost more than the walk, and a single chunk has nothing to split.
-		const u32 chunk_count = u32(chunks.size());
-		if (total_max_blades >= k_gather_parallel_min_blades && chunk_count >= 2 && CPU::ID.n_threads > 1)
-		{
-			std::atomic<u32> next_chunk{0};
-			auto drain = [&]
-			{
-				for (;;)
-				{
-					const u32 i = next_chunk.fetch_add(1, std::memory_order_relaxed);
-					if (i >= chunk_count)
-						return;
-					gather_chunk(chunks[i]);
-				}
-			};
-
-			const u32 threads = _min(k_gather_max_workers, u32(CPU::ID.n_threads));
-			const u32 helpers = _min(threads, chunk_count) - 1;
-			xr_task_group group;
-			//	The group is waited on every path out of this block: its tasks hold references into this frame.
-			struct Joiner
-			{
-				xr_task_group& g;
-				bool joined = false;
-				~Joiner()
-				{
-					if (!joined)
-						g.wait();
-				}
-				void join()
-				{
-					joined = true;
-					g.wait();
-				}
-			} joiner{group};
-			for (u32 w = 0; w < helpers; ++w)
-				group.run([&drain]()
-				{
-					//	xr_task_group::run already registers the pool thread with the profiler.
-					PROF_EVENT("R5::DetailGatherWorker", PROF_CAT(Rendering));
-					drain();
-				});
-			{
-				PROF_EVENT("R5::DetailGatherMain", PROF_CAT(Rendering));
-				drain();
-			}
-			{
-				PROF_EVENT("R5::DetailGatherWait", PROF_CAT(Wait));
-				joiner.join();
-			}
-		}
-		else
-		{
-			for (GatherChunk& c : chunks)
-				gather_chunk(c);
-		}
-
-		//	Back on this thread: the chunks of one object are adjacent, in the order the slots were sorted.
-		u32 total_written = 0;
-		for (size_t i = 0; i < chunks.size();)
-		{
-			const u32 O = chunks[i].object;
-			float max_ssa = 0.f;
-			for (; i < chunks.size() && chunks[i].object == O; ++i)
-			{
-				total_written += chunks[i].written;
-				max_ssa = _max(max_ssa, chunks[i].max_ssa);
-			}
-			if (stamp_demand)
-				stamp_element(*objects[O]->shader->E[lod_id]._get(), max_ssa);
-		}
-
-		if (total_written)
-		{
-			PROF_EVENT("R5::DetailUpload", PROF_CAT(Rendering));
-			void* rows = ConstantRingVK.Alloc(VkDeviceSize(total_written) * sizeof(DetailInstance), block.offset, block.buffer);
-			if (rows)
-			{
-				//	Sequential writes into write-combined memory, each object's blades contiguous in sorted slot order.
-				u32 next = 0;
-				u32 last_object = u32(-1);
-				for (const GatherChunk& c : chunks)
-				{
-					if (c.object != last_object)
-					{
-						last_object = c.object;
-						runs[c.object].first = next;
-					}
-					runs[c.object].count += c.written;
-					if (c.written)
-						memcpy((DetailInstance*)rows + next, staged.get() + c.out_offset, size_t(c.written) * sizeof(DetailInstance));
-					next += c.written;
-				}
-				block.count = total_written;
-			}
-		}
-
-		if (!block.count)
-			runs.assign(objects.size(), InstanceRun{0, 0});
-	}
+		gather_detail_instances(objects, list, lod_id, cull, stamp_demand, names, s_scratch, block);
 	else if (stamp_demand)
-	{
-		//	No batch is drawn, but the blades the dump was handed were still in view.
-		for (u32 O = 0; O < objects.size(); ++O)
-		{
-			const CDetail* Object = objects[O];
-			const ShaderElement* E = Object && Object->shader ? Object->shader->E[lod_id]._get() : nullptr;
-			if (E && !list[O].empty())
-				demand_walk(*Object, *E, list[O]);
-		}
-	}
+		stamp_skipped_detail_demand(objects, list, lod_id);
+
+	DetailDumpDraw dump{{consts, wave, wind, prev_wave, prev_wind}, cull, names, s_probe, block, var_id, lod_id,
+	                    dump_call, skip_batches, stamp_demand};
 
 	// Iterate
 	for (u32 O = 0; O < objects.size(); O++)
@@ -897,333 +1468,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		VisibleSlotList& vis = list[O];
 		if (!vis.empty())
 		{
-						//	A detail whose shader never produced this LOD element cannot draw. The visible list
-						//	is still cleared below and the VB/IB offsets still advance at the bottom of the
-						//	loop, so one broken detail shader costs its own grass and nothing else's.
-			ShaderElement* E = Object.shader ? Object.shader->E[lod_id]._get() : nullptr;
-						//	DX11 dereferences this element unguarded, so a null here is R5 failing to build
-						//	something R4 built, and it costs exactly this model's grass everywhere it grows.
-						//	Patchy detail that moves with the view looks identical to culling from the outside,
-						//	so it is counted rather than inferred.
-			if (!E)
-			{
-				static u32 reported = 0;
-								//	The diagnostic gate MUST short-circuit first, as in r5_report_gap (vkLog.cpp):
-								//	++reported spends this topic's budget, so evaluating it un-instrumented would
-								//	burn all 4 slots on ordinary play before a diagnostic run sees one.
-				if (RenderDebug::Enabled() && reported < 4)
-				{
-					++reported;
-					RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-						"[DETAILS] model %u has no element %u - its grass never draws",
-					    O, lod_id);
-				}
-			}
-			//	An object that reads `array` has no gather to ride on, so its demand is taken by the batched loop below while it
-			//	fills the first pass's batches. If no pass completes that walk (every pass skipped, or the constant block ran
-			//	out partway), demand_walk below stamps it, so the size is never dropped.
-			bool demand_pending = stamp_demand && E && !skip_batches && !object_instanced[O];
-			float demand_max_ssa = 0.f;
-			for (u32 iPass = 0; E && !skip_batches && iPass < E->passes.size(); ++iPass)
-			{
-				RCache.set_Element(E, iPass);
-								//	Same call the dx10 detail manager makes after its bind: without it the grass
-								//	packs whatever material the previous walker applied.
-				RImplementation.apply_lmaterial();
-								//	Probed here rather than at shader load because this is the element the constants
-								//	actually go to; details\set reflecting a name says nothing about what a detail
-								//	shader reflected. Same diagnostic-first ordering as the reported-count guard
-								//	above: constants_reported is this topic's one-shot budget.
-				static bool constants_reported = false;
-				if (RenderDebug::Enabled() && !constants_reported)
-				{
-					constants_reported = true;
-					report_constant(strConsts);
-					report_constant(strWave);
-					report_constant(strDir2D);
-					report_constant(strArray);
-					report_constant(strXForm);
-					report_constant(strWavePrev);
-					report_constant(strDir2DPrev);
-					report_constant(strPrevPos);
-					report_constant(strPos);
-					report_constant(strGrassSetup);
-					report_constant(strExData);
-					report_constant(strGrassAlign);
-				}
-
-				//	The dump parameters, xform, grass_align and the benders are
-				//	identical for every object and pass of this call, so they are written
-				//	once per bound table per call instead of once per pass.
-				bool write_invariants = true;
-				for (const SVkDetailInvariantStamp& st : s_invariant_stamp)
-				{
-					if (st.table == RCache.get_ctable() && st.call == dump_call)
-					{
-						write_invariants = false;
-						break;
-					}
-				}
-				if (write_invariants)
-				{
-					s_invariant_stamp[s_invariant_next] = {RCache.get_ctable(), dump_call};
-					s_invariant_next = (s_invariant_next + 1) % 8;
-
-					RCache.set_c(strConsts, consts);
-					RCache.set_c(strWave, wave);
-					RCache.set_c(strDir2D, wind);
-					RCache.set_c(strXForm, Device.mFullTransform);
-					RCache.set_c(strGrassAlign, ps_ssfx_terrain_grass_align);
-
-					RCache.set_c(strWavePrev, prev_wave);
-					RCache.set_c(strDir2DPrev, prev_wind);
-				}
-
-				if (write_invariants && ps_ssfx_grass_interactive.y > 0)
-				{
-					RCache.set_c(strGrassSetup, ps_ssfx_int_grass_params_1);
-
-					Fvector4* c_grass;
-					{
-						void* GrassData;
-						// Rows [0, 16 + BendersQty) are written, so ask for the whole 32-row array
-						// or a shorter declared block would pass the bounds check and be overrun.
-						RCache.get_ConstantDirect(strPos, 32 * sizeof(Fvector4), &GrassData, 0, 0);
-						c_grass = (Fvector4*)GrassData;
-					}
-
-					if (c_grass)
-					{
-						c_grass[0].set(player_pos);
-						c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
-
-						for (int Bend = 1; Bend < BendersQty; Bend++)
-						{
-							c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z,
-							                  GData.radius_curr[Bend]);
-							c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z,
-							                       GData.str[Bend]);
-						}
-					}
-
-					Fvector4* c_prev_grass;
-					{
-						void* prev_GrassData;
-						// Same 32-row request as strPos above.
-						RCache.get_ConstantDirect(strPrevPos, 32 * sizeof(Fvector4), &prev_GrassData, 0, 0);
-						c_prev_grass = (Fvector4*)prev_GrassData;
-					}
-
-					if (c_prev_grass)
-					{
-						for (int Bend = 0; Bend < BendersQty; Bend++)
-						{
-							c_prev_grass[Bend].set(GData.prev_pos[Bend]);
-							c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
-						}
-					}
-				}
-
-				//	A shader that declares `detail_buffer` takes its blades by instance from the block and draws the
-				//	object's own mesh. Every other shader takes them from `array`, below.
-				if (const R_constant* const C_buffer = RCache.get_c(strDetailBuffer))
-				{
-					const InstanceRun run = runs[O];
-					if (run.count)
-					{
-						vk_bind_structured_srv(C_buffer->samp.index, block.buffer, block.offset,
-						                       VkDeviceSize(block.count) * sizeof(DetailInstance));
-						RCache.set_Geometry(Object.hw_Geom);
-						batched_geom_bound = false;
-						submit(run.count, Object.number_vertices, [&]
-						{
-							RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0,
-							                              Object.number_indices / 3, run.count, run.first);
-						});
-					}
-					continue;
-				}
-
-								//	`exdata` is an SSFX addition; the stock r3 detail shader does not declare it, and
-								//	then this resolves to null for every batch of every object for the whole level.
-								//	Whether it exists is a property of the bound element, not of the batch, so it is
-								//	settled once here and the per-batch remap below is skipped when it does not exist
-								//	(the vanilla shader set).
-								//	The two constants every batch re-arms are resolved ONCE for the table this pass
-								//	bound (set_Element above), since a by-name lookup per batch returns the same
-								//	answer. Only the R_constant* is cached: the data pointers (pVData/pExtraData) are
-								//	ring memory that changes at every batch flush and are re-fetched through these.
-				R_constant* const C_exdata = RCache.get_c(strExData);
-				R_constant* const C_array = RCache.get_c(strArray);
-				Fvector4* c_ExData = 0;
-				{
-					void* pExtraData;
-					RCache.get_ConstantDirect(C_exdata, hw_BatchSize * sizeof(Fvector4), &pExtraData, 0, 0);
-					c_ExData = (Fvector4*)pExtraData;
-				}
-				const bool have_exdata = (0 != c_ExData);
-
-				//	The vertex buffer's blade index was built for one `array` layout (hw_Load_Geom, from details\set). A pass
-				//	whose shader declares the other one would read its neighbours' rows as its own transform, so it is skipped
-				//	and named once.
-				if (C_array && hw_array_rows_of(*C_array) != hw_array_rows)
-				{
-					static bool reported = false;
-					if (!reported)
-					{
-						reported = true;
-						RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-						            "[DETAILS] a detail shader declares `array` as %u bytes, a %u-row layout, but the batched "
-						            "buffer is built for %u rows per blade - its grass is not drawn. The detail shaders in the "
-						            "game data are from different versions.",
-						            u32(C_array->vs.size), hw_array_rows_of(*C_array), hw_array_rows);
-					}
-					continue;
-				}
-				const u32 array_bytes = hw_BatchSize * hw_array_rows * sizeof(Fvector4);
-
-								//	The per-instance transform array. A null here means the whole batch would draw at
-								//	the origin with a zero matrix, so there is nothing to salvage: skip the pass
-								//	instead of filling a null pointer. The resolve report above already named it.
-				void* c_storage = 0;
-				RCache.get_ConstantDirect(C_array, array_bytes, &c_storage, 0, 0);
-				if (!c_storage)
-					continue;
-
-				if (!batched_geom_bound)
-				{
-					RCache.set_Geometry(hw_Geom);
-					batched_geom_bound = true;
-				}
-				auto flush = [&](u32 blades)
-				{
-					submit(blades, Object.number_vertices, [&]
-					{
-						RCache.Render(D3DPT_TRIANGLELIST, vOffset, 0, blades * Object.number_vertices, iOffset,
-						              (blades * Object.number_indices) / 3);
-					});
-				};
-
-				u32 dwBatch = 0;
-				const bool track_demand = demand_pending;
-
-				auto _vI = vis.begin();
-				auto _vE = vis.end();
-				for (; _vI != _vE; _vI++)
-				{
-					const SlotItemVec* items = *_vI;
-					auto _iI = items->begin();
-					auto _iE = items->end();
-					float vec_max_scale = 0.f;
-					for (; _iI != _iE; _iI++)
-					{
-												//	The list holds POINTERS into the SlotItem pool, so the hardware prefetcher sees
-												//	a linear walk of the pointer array and nothing about the objects it names. Each
-												//	iteration reads the blade's transform and hemi and writes alpha, two to three
-												//	cache lines at an address the CPU cannot guess.
-												//
-												//	Prefetch four ahead: at 104 bytes an item that is about 6.5 lines of lookahead,
-												//	enough to cover a DRAM hit at this loop's issue rate without evicting what the
-												//	current iteration needs. The bound is checked because _mm_prefetch on a wild
-												//	address is defined (it never faults) but the pointer load that feeds it is not.
-												//	Written as a distance rather than `_iI + 4 < _iE` so a debug-iterator build
-												//	does not trip forming the past-the-end iterator.
-						if ((_iE - _iI) > 4)
-							_mm_prefetch((const char*)_iI[4], _MM_HINT_T0);
-
-						SlotItem& Instance = **_iI;
-
-						//	Before the cull, as in the gather: demand counts blades the dump then drops.
-						if (track_demand)
-							vec_max_scale = _max(vec_max_scale, _abs(Instance.scale));
-
-						float fade_scale;
-						if (!blade_visible(Instance, fade_scale))
-							continue;
-
-						if (hw_array_rows == 4)
-						{
-							//	Three matrix rows and a colour. The rotation is Fmatrix::setHPB's, rebuilt from the sines and
-							//	cosines stored at decompression with its exact expressions, and hemi drops the sign that
-							//	carries the sun term for the two-row shaders.
-							Fvector4* rows = (Fvector4*)c_storage + dwBatch * 4;
-							//	Every item is a SlotItemTrig here: hw_array_rows is fixed before the first slot is decompressed
-							//	(slot_item_create) and both read it.
-							VERIFY(Instance.has_hpb_trig);
-							const float* trig = static_cast<const SlotItemTrig&>(Instance).hpb_trig;
-							const float _sh = trig[0], _ch = trig[1];
-							const float _sp = trig[2], _cp = trig[3];
-							const float _sb = trig[4], _cb = trig[5];
-							const float _cc = _ch * _cb;
-							const float _cs = _ch * _sb;
-							const float _sc = _sh * _cb;
-							const float _ss = _sh * _sb;
-							const float s = Instance.scale_calculated * fade_scale;
-							rows[0].set((_cc - _sp * _ss) * s, (_sp * _sc + _cs) * s, (-_cp * _sh) * s, Instance.pos.x);
-							rows[1].set((-_cp * _sb) * s, (_cp * _cb) * s, _sp * s, Instance.pos.y);
-							rows[2].set((_sp * _cs + _sc) * s, (_ss - _sp * _cc) * s, (_cp * _ch) * s, Instance.pos.z);
-							rows[3].set(Instance.c_sun, Instance.c_sun, Instance.c_sun, _abs(Instance.c_hemi));
-						}
-						else
-						{
-							//	The shader rebuilds the rotation from hpb and takes the sun term from the sign of hemi.
-							((DetailInstanceRows*)c_storage)[dwBatch] = {Instance.hpb, Instance.scale_calculated * fade_scale,
-							                                           Instance.pos, Instance.c_hemi};
-						}
-
-						if (c_ExData)
-							c_ExData[dwBatch].set(Instance.normal.x, Instance.normal.y, Instance.normal.z,
-							                      Instance.alpha);
-
-						dwBatch++;
-						if (dwBatch == hw_BatchSize)
-						{
-							flush(dwBatch);
-
-							// restart
-							dwBatch = 0;
-
-														//	Re-arm the constant block after the flush. On D3D this remapped a buffer
-														//	the draw had consumed; under VK it sets the dirty flag Access() raises,
-														//	without which every batch after the first would draw with the first
-														//	batch's transforms. It must not be hoisted out of the loop.
-							RCache.get_ConstantDirect(C_array, array_bytes, &c_storage, 0, 0);
-							if (!c_storage)
-								break;
-
-														//	Only when the bound element declares it (see where c_ExData is first
-														//	resolved). Null stays null, so re-asking every batch buys only a failed
-														//	name lookup.
-							if (have_exdata)
-							{
-								void* pExtraData;
-								RCache.get_ConstantDirect(C_exdata, hw_BatchSize * sizeof(Fvector4), &pExtraData, 0,
-								                          0);
-								c_ExData = (Fvector4*)pExtraData;
-							}
-						}
-					}
-
-					//	Also reached by the break above, which leaves the tail of this vector unseen; c_storage is
-					//	null then and the walk is not counted as complete.
-					if (track_demand && !items->empty())
-						demand_max_ssa = _max(demand_max_ssa, vec_ssa(Object, (*items)[0]->distance, vec_max_scale));
-
-					if (!c_storage)
-						break;
-				}
-								// flush if necessary
-				if (dwBatch && c_storage)
-					flush(dwBatch);
-
-				if (track_demand && c_storage)
-				{
-					stamp_element(*E, demand_max_ssa);
-					demand_pending = false;
-				}
-			}
-			if (demand_pending)
-				demand_walk(Object, *E, vis);
+			draw_detail_object(*this, dump, s_scratch, O, vis, vOffset, iOffset);
 			// Clean up
 			// KD: we must not clear vis on r2 since we want details shadows
 			if (ps_ssfx_grass_shadows.x <= 0)
@@ -1241,71 +1486,13 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 		//	Accumulated across every call this frame: hw_Render_dump runs once per detail variant and
 		//	LOD, so one call's numbers would say nothing. One timer pair per dump, three a frame,
-		//	never one per batch (see the note at the top of the function).
+		//	never one per batch (see DetailDumpProbe).
 		//
 		//	Read this ONLY from a run without -dxgi-dbg. Validation cost is per-command and this path
 		//	issues a push-descriptor plus a draw per batch, so the layers land almost entirely here
 		//	and would frame a validation artefact as a draw-path defect.
 	if (RenderDebug::Enabled())
-		s_t_dump += t_total.GetElapsed_sec() * 1000.f;
-	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_last_dump_ms, 10000))
-	{
-		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		    "VK details: %u batches in %.2f ms, %.1f us per batch | validation %s",
-		    s_batches, s_t_dump,
-		    s_batches ? s_t_dump * 1000.f / float(s_batches) : 0.f,
-		    RenderDebug::ValidationEnabled() ? "ON - figures are void" : "off");
-
-				//	The gather/submit/fill split. 'gather' is the shared UpdateVisibleM+cache_Update walk
-				//	(DetailManager.cpp, identical on both backends; printed for context, not a VK cost).
-				//	'submit' is measured directly (see the statics above this function). 'fill' is
-				//	derived: total dump time minus submit, i.e. element/pass bind, per-instance
-				//	transform+colour build and constant remaps. Read only from a run without -dxgi-dbg
-				//	(the validation layers tax every vkCmd call); the diagnostic gate alone does not void
-				//	these figures.
-		{
-			const float submit_ms = float(double(s_probe_submit_ticks) * 1000.0 / double(CPU::qpc_freq ? CPU::qpc_freq : 1));
-			const float fill_ms = s_t_dump - submit_ms;
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			    "VK detail probe: gather %.2f/%.2f ms (vis/cache) | fill %.2f ms | submit %.2f ms (%.1f us/batch) | "
-			    "%u items, %u batches | validation %s",
-			    Device.Statistic->RenderDUMP_DT_VIS.result, Device.Statistic->RenderDUMP_DT_Cache.result,
-			    fill_ms, submit_ms,
-			    s_probe_batches ? submit_ms * 1000.f / float(s_probe_batches) : 0.f,
-			    s_probe_items, s_probe_batches,
-			    RenderDebug::ValidationEnabled() ? "ON - figures are void" : "off");
-		}
-
-		//	What the SlotItem pool holds. cache_pool is the one array of Slots the cache grid points into
-		//	(cache_Initialize), and cache_Decompress is the only place that fills their item lists. A slot
-		//	that is pending or empty has no items. One pass over dm_cache_size slots, only inside this
-		//	throttled block, so it costs nothing in a normal frame.
-		{
-			u64 live_items = 0;
-			u32 ready_slots = 0;
-			for (u32 s = 0; s < u32(dm_cache_size); ++s)
-			{
-				const Slot& slot = cache_pool[s];
-				if (slot.empty || slot.type != stReady)
-					continue;
-				++ready_slots;
-				for (u32 g = 0; g < dm_obj_in_slot; ++g)
-					live_items += slot.G[g].items.size();
-			}
-			constexpr double mb = 1024.0 * 1024.0;
-			//	Items carry the cached sines and cosines only under the four-row layout (slot_item_create).
-			const bool trig = hw_array_rows == 4;
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			    "VK detail pool: %llu live items in %u decompressed slots, %.1f MB items (%.1f MB of it the cached sines and cosines)",
-			    (unsigned long long)live_items, ready_slots,
-			    double(live_items) * (trig ? sizeof(SlotItemTrig) : sizeof(SlotItem)) / mb,
-			    trig ? double(live_items) * sizeof(SlotItemTrig::hpb_trig) / mb : 0.0);
-		}
-
-		s_t_dump = 0.f;
-		s_batches = 0;
-		s_probe_submit_ticks = 0;
-		s_probe_items = 0;
-		s_probe_batches = 0;
-	}
+		s_probe.t_dump += t_total.GetElapsed_sec() * 1000.f;
+	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_probe.last_report_ms, 10000))
+		report_detail_dump(*this, s_probe);
 }

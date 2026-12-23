@@ -139,7 +139,7 @@ public:
 
 #	if defined(USE_VK)
 	//	Stage windows in textures_uav below. Public because the VK layer asserts
-	//	it against R5_VK_StageOrdinal's own count (vkDraw.cpp) - the array and
+	//	it against R5_VK_StageOrdinal's own count (vkDispatch.cpp) - the array and
 	//	that assert must be sized from one constant, and R_Backend.h cannot name
 	//	R5_VK_STAGE_COUNT without dragging spirv-reflect into every renderer.
 	enum

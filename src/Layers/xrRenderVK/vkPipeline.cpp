@@ -530,34 +530,28 @@ VkPipeline VK_PipelineManager::Build(const VK_PipelineKey& key, const VK_Pipelin
 	return CreateMonolithic(plan, key, info, layout, out_result, out_report);
 }
 
-//	Everything a graphics create needs except the driver call: stage list, patched fragment stage, vertex input and every
-//	fixed-function struct. The names below alias the plan's members, so the create infos chained here point into the plan.
-bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const VK_PipelineBuildInfo& info,
-                                 VkPipelineLayout layout)
+//	`next` is the VkShaderModuleCreateInfo of an inline (maintenance5) stage, which has no module handle: a null module with no
+//	chain is "no stage", a null module with one is the stage itself.
+void VK_PipelineManager::PsoPlan::AddStage(VkShaderModule m, VkShaderStageFlagBits s, const void* next)
 {
-	plan.t_start = CPU::QPC();
-	VkPipelineShaderStageCreateInfo (&stages)[5] = plan.stages;
-	u32& stage_count = plan.stage_count;
+	if (VK_NULL_HANDLE == m && nullptr == next)
+		return;
+	VkPipelineShaderStageCreateInfo& ci = stages[stage_count++];
+	ci.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	ci.pNext = next;
+	ci.stage = s;
+	ci.module = m;
+	//	Every shader R5 compiles uses "main"; the entry point is fixed in the DXC invocation, as in R4's D3DCompile call.
+	ci.pName = "main";
+}
 
-	//	`next` is the VkShaderModuleCreateInfo of an inline (maintenance5) stage, which has no module handle: a null module with no
-	//	chain is "no stage", a null module with one is the stage itself.
-	auto add_stage = [&stages, &stage_count](VkShaderModule m, VkShaderStageFlagBits s, const void* next = nullptr)
-	{
-		if (VK_NULL_HANDLE == m && nullptr == next)
-			return;
-		VkPipelineShaderStageCreateInfo& ci = stages[stage_count++];
-		ci.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-		ci.pNext = next;
-		ci.stage = s;
-		ci.module = m;
-		//	Every shader R5 compiles uses "main"; the entry point is fixed in the DXC invocation, as in R4's D3DCompile call.
-		ci.pName = "main";
-	};
-
-	add_stage(key.vs, VK_SHADER_STAGE_VERTEX_BIT);
-	add_stage(key.hs, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT);
-	add_stage(key.ds, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
-	add_stage(key.gs, VK_SHADER_STAGE_GEOMETRY_BIT);
+//	The pre-rasterization stages of the key, and whether a depth-only scope lets the fragment stage go.
+void VK_PipelineManager::PsoPlan::AddPreRasterStages(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info)
+{
+	AddStage(key.vs, VK_SHADER_STAGE_VERTEX_BIT);
+	AddStage(key.hs, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT);
+	AddStage(key.ds, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
+	AddStage(key.gs, VK_SHADER_STAGE_GEOMETRY_BIT);
 
 	//	Depth-only scopes drop the fragment stage. The smap families (r5_set_single_RT(nullptr, zb): sun cascade, rain, spot, point)
 	//	open a zero-colour-attachment scope and draw opaque casters through the corpus's "dumb" PS, which is `return 0` into
@@ -577,8 +571,12 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 			    "VK pipeline: '%s' binds a pixel shader whose SV_Target export the shim strips (depth-only "
 			    "caster) to %u colour attachment(s) - it writes no colour", info.debug_name, key.color_count);
 	}
-	plan.depth_only_no_discard = (0 == key.color_count) && !HWVK.ModuleHasDiscard(key.ps);
-	const bool depth_only_no_discard = plan.depth_only_no_discard;
+	depth_only_no_discard = (0 == key.color_count) && !HWVK.ModuleHasDiscard(key.ps);
+}
+
+//	The fragment stage, if the pipeline keeps one, patched where the stage interfaces need it.
+void VK_PipelineManager::PsoPlan::AddFragmentStage(const VK_PipelineKey& key)
+{
 	//	D3D11 reads a pixel-shader input no earlier output feeds as zero; Vulkan leaves an unwritten Location undefined (and the
 	//	layer reports VUID-RuntimeSpirv-OpEntryPoint-08743). The corpus pairs models_selflight (SV_Position only) with
 	//	accum_emissive, which samples s_base at TEXCOORD0.xy, so the fragment stage is swapped for a copy whose unmatched inputs are
@@ -590,21 +588,13 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 	//	alpha-tested caster kept for its discard): D3D11 ignores the writes, Vulkan reports each one. The mask test skips a module
 	//	that exports no colour; the rewrite leaves BuiltIn outputs (FragDepth) alone.
 	//	With maintenance5 the patched SPIR-V goes into the stage inline (VkShaderModuleCreateInfo in the stage's pNext, module
-	//	null): no throwaway module per build. The words and the create info are declared here so they outlive
+	//	null): no throwaway module per build. The words and the create info are plan members, so they outlive
 	//	vkCreateGraphicsPipelines.
-	xr_vector<u32>& ps_inline_words = plan.ps_inline_words;
-	VkShaderModuleCreateInfo& ps_inline_ci = plan.ps_inline_ci;
-	bool& ps_inline = plan.ps_inline;
-	bool& ps_patched = plan.ps_patched;
-	u32& ps_stage_index = plan.ps_stage_index;
-	//	Locations the patched stage zero-fills. Reported only once a pipeline built from that stage exists (NoteBuilt), since a
-	//	refused inline stage is rebuilt unpatched and fills nothing.
-	u32& ps_filled_locations = plan.ps_filled_locations;
-	//	Non-zero when the fragment stage's inputs were moved to other Locations (a hash of the moves); part of the stage-set
-	//	identity (NoteBuilt).
-	u64& ps_retarget_digest = plan.ps_retarget_digest;
-	plan.producer_is_ds_gs = (VK_NULL_HANDLE != key.gs || VK_NULL_HANDLE != key.ds);
-	plan.producer_stage = VK_NULL_HANDLE != key.gs ? "GS" : (VK_NULL_HANDLE != key.ds ? "DS" : "VS");
+	//	ps_filled_locations is reported only once a pipeline built from the patched stage exists (NoteBuilt), since a
+	//	refused inline stage is rebuilt unpatched and fills nothing. ps_retarget_digest is non-zero when the fragment
+	//	stage's inputs were moved to other Locations (a hash of the moves); part of the stage-set identity (NoteBuilt).
+	producer_is_ds_gs = (VK_NULL_HANDLE != key.gs || VK_NULL_HANDLE != key.ds);
+	producer_stage = VK_NULL_HANDLE != key.gs ? "GS" : (VK_NULL_HANDLE != key.ds ? "DS" : "VS");
 	VkShaderModule ps_module = depth_only_no_discard ? VK_NULL_HANDLE : key.ps;
 	if (VK_NULL_HANDLE != ps_module)
 	{
@@ -625,19 +615,23 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 		}
 		else
 		{
-			plan.ps_filled = HWVK.CreatePatchedFragment(producer, key.ps, match_iface, strip_color_outputs,
-			                                            &ps_filled_locations, nullptr, &ps_retarget_digest);
-			if (VK_NULL_HANDLE != plan.ps_filled)
+			ps_filled = HWVK.CreatePatchedFragment(producer, key.ps, match_iface, strip_color_outputs,
+			                                       &ps_filled_locations, nullptr, &ps_retarget_digest);
+			if (VK_NULL_HANDLE != ps_filled)
 			{
-				ps_module = plan.ps_filled;
+				ps_module = ps_filled;
 				ps_patched = true;
 			}
 		}
 	}
 	ps_stage_index = stage_count;
-	add_stage(ps_inline ? VK_NULL_HANDLE : ps_module, VK_SHADER_STAGE_FRAGMENT_BIT,
+	AddStage(ps_inline ? VK_NULL_HANDLE : ps_module, VK_SHADER_STAGE_FRAGMENT_BIT,
 	          ps_inline ? &ps_inline_ci : nullptr);
+}
 
+//	FALSE, already reported, for a key no pipeline can be built from.
+static bool r5_pso_key_complete(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info)
+{
 	//	The blend signature is the only carrier of the state's baked fields. A key that never went through SetBlend has none and
 	//	would build a pipeline that writes no colour: refuse instead.
 	if (!(key.blend_sig & R5_BLEND_SIG_PRESENT))
@@ -660,11 +654,13 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 			    "VK pipeline: '%s' has no vertex shader", info.debug_name ? info.debug_name : "?");
 		return false;
 	}
+	return true;
+}
 
+bool VK_PipelineManager::PsoPlan::SetVertexInput(const VK_PipelineBuildInfo& info)
+{
 	//	Vertex input. Vulkan matches by location, X-Ray declares by semantic, so this is the CreateInputLayout step with locations
 	//	taken from reflection.
-	xr_vector<VkVertexInputBindingDescription>& vi_bindings = plan.vi_bindings;
-	xr_vector<VkVertexInputAttributeDescription>& vi_attribs = plan.vi_attribs;
 	if (info.vs_inputs && info.vs_inputs->empty())
 	{
 		//	Procedural fullscreen VS: an SV_VertexID-only signature reflects as a valid, empty input list and pairs with no declaration
@@ -711,13 +707,16 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 			    info.debug_name ? info.debug_name : "?");
 	}
 
-	VkPipelineVertexInputStateCreateInfo& vi = plan.vi;
 	vi.vertexBindingDescriptionCount = u32(vi_bindings.size());
 	vi.pVertexBindingDescriptions = vi_bindings.empty() ? nullptr : vi_bindings.data();
 	vi.vertexAttributeDescriptionCount = u32(vi_attribs.size());
 	vi.pVertexAttributeDescriptions = vi_attribs.empty() ? nullptr : vi_attribs.data();
+	return true;
+}
 
-	VkPipelineInputAssemblyStateCreateInfo& ia = plan.ia;
+//	Input assembly and tessellation state.
+bool VK_PipelineManager::PsoPlan::SetTopology(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info)
+{
 	switch (key.topology_class)
 	{
 	case R5_TOPO_POINT: ia.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
@@ -766,15 +765,17 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 		return false;
 	}
 
-	VkPipelineTessellationStateCreateInfo& tess = plan.tess;
 	tess.patchControlPoints = key.patch_control_points;
+	return true;
+}
 
+//	Viewport, rasterization, multisample and depth-stencil state.
+void VK_PipelineManager::PsoPlan::SetRasterAndDepthState(const VK_PipelineKey& key)
+{
 	//	Counts only: the values are dynamic. Both must be 1 here, because VK_DYNAMIC_STATE_VIEWPORT leaves the count static.
-	VkPipelineViewportStateCreateInfo& vp = plan.vp;
 	vp.viewportCount = 1;
 	vp.scissorCount = 1;
 
-	VkPipelineRasterizationStateCreateInfo& rs = plan.rs;
 	//	LINE needs fillModeNonSolid (VUID-VkPipelineRasterizationStateCreateInfo-polygonMode-01507); a device without it draws the
 	//	wireframe override solid.
 	rs.polygonMode = HWVK.has_fill_mode_non_solid ? r5_polygon_mode(key.fill_mode) : VK_POLYGON_MODE_FILL;
@@ -787,7 +788,6 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 	rs.rasterizerDiscardEnable = VK_FALSE;
 	rs.depthBiasEnable = VK_FALSE;
 
-	VkPipelineMultisampleStateCreateInfo& ms = plan.ms;
 	ms.rasterizationSamples = key.samples ? (VkSampleCountFlagBits)key.samples : VK_SAMPLE_COUNT_1_BIT;
 
 	//	Alpha-to-coverage. R4 asks for it only from an MSAA>1x context: the ATOC rasterization state is set inside the deferred
@@ -803,13 +803,15 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 
 	//	All of this is dynamic state; the struct exists because Vulkan requires one whenever the pipeline has a depth or stencil
 	//	attachment.
-	VkPipelineDepthStencilStateCreateInfo& dss = plan.dss;
 	dss.depthTestEnable = VK_TRUE;
 	dss.depthWriteEnable = VK_TRUE;
 	dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 	dss.minDepthBounds = 0.0f;
 	dss.maxDepthBounds = 1.0f;
+}
 
+void VK_PipelineManager::PsoPlan::SetBlendState(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info)
+{
 	//	R4 applies one canonical OM blend/write state across every color attachment (Blender_Recorder_R2::r_ColorWriteEnable stamps
 	//	the same mask onto all four RenderTargetWriteMask slots); every attachment starts as that one state. The per-attachment
 	//	write masks adjusted below need independentBlend (enabled in device init when the device offers it); without it
@@ -819,7 +821,6 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 	//	VK_PipelineKey::SetBlend).
 	const VkPipelineColorBlendAttachmentState canonical = r5_blend_sig_attachment(key.blend_sig);
 
-	VkPipelineColorBlendAttachmentState (&blend)[4] = plan.blend;
 	for (u32 i = 0; i < key.color_count && i < 4; ++i)
 		blend[i] = canonical;
 
@@ -872,10 +873,12 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 		}
 	}
 
-	VkPipelineColorBlendStateCreateInfo& cb = plan.cb;
 	cb.attachmentCount = key.color_count;
 	cb.pAttachments = key.color_count ? blend : nullptr;
+}
 
+void VK_PipelineManager::PsoPlan::SetDynamicState()
+{
 	static const VkDynamicState dynamic_states[] =
 	{
 		VK_DYNAMIC_STATE_VIEWPORT,
@@ -894,12 +897,14 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 		VK_DYNAMIC_STATE_STENCIL_REFERENCE,
 	};
 
-	VkPipelineDynamicStateCreateInfo& dyn = plan.dyn;
 	dyn.dynamicStateCount = sizeof(dynamic_states) / sizeof(dynamic_states[0]);
 	dyn.pDynamicStates = dynamic_states;
+}
 
+//	Attachment formats, with the creation feedback chained behind them.
+void VK_PipelineManager::PsoPlan::SetRenderingFormats(const VK_PipelineKey& key)
+{
 	//	Dynamic rendering: no VkRenderPass; the attachment formats travel with the pipeline.
-	VkPipelineRenderingCreateInfo& rendering = plan.rendering;
 	rendering.colorAttachmentCount = key.color_count;
 	rendering.pColorAttachmentFormats = key.color_count ? key.color : nullptr;
 	rendering.depthAttachmentFormat = key.depth;
@@ -908,11 +913,7 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 	//	Core 1.3 VkPipelineCreationFeedback: the per-create signal for whether the VkPipelineCache served the compile. Chained only
 	//	on a 1.3+ device (core there, no extension to enable). The per-stage array must be exactly stageCount long
 	//	(VUID-...-pipelineStageCreationFeedbackCount-02668).
-	VkPipelineCreationFeedback& feedback = plan.feedback;
-	VkPipelineCreationFeedback (&stage_feedback)[5] = plan.stage_feedback;
-	VkPipelineCreationFeedbackCreateInfo& feedback_ci = plan.feedback_ci;
-	const bool want_feedback = HWVK.physical_device_props.apiVersion >= VK_API_VERSION_1_3;
-	plan.want_feedback = want_feedback;
+	want_feedback = HWVK.physical_device_props.apiVersion >= VK_API_VERSION_1_3;
 	if (want_feedback)
 	{
 		feedback_ci.pPipelineCreationFeedback = &feedback;
@@ -920,17 +921,19 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 		feedback_ci.pPipelineStageCreationFeedbacks = stage_feedback;
 		rendering.pNext = &feedback_ci;
 	}
+}
 
-	VkGraphicsPipelineCreateInfo& gp = plan.gp;
+//	The create info over the states the steps above filled.
+void VK_PipelineManager::PsoPlan::SetCreateInfo(const VK_PipelineKey& key, VkPipelineLayout layout)
+{
 	gp.pNext = &rendering;
 	//	A shader that writes SV_ShadingRate sets the shading rate of its triangles, and REPLACE is what makes the pipeline take it.
 	//	Every other pipeline is built without this state and shades each pixel. The value that counts is the one the last
 	//	pre-rasterization stage writes: the geometry shader when there is one, else the vertex shader. A tessellation evaluation
 	//	shader cannot write it, so a vertex shader followed by one is left alone.
-	VkPipelineFragmentShadingRateStateCreateInfoKHR& shading_rate = plan.shading_rate;
 	const VkShaderModule rate_writer = (VK_NULL_HANDLE != key.gs) ? key.gs : (VK_NULL_HANDLE != key.ds ? VK_NULL_HANDLE : key.vs);
-	plan.rate_writes = HWVK.ModuleWritesShadingRate(rate_writer);
-	if (plan.rate_writes)
+	rate_writes = HWVK.ModuleWritesShadingRate(rate_writer);
+	if (rate_writes)
 	{
 		shading_rate.fragmentSize = {1, 1};
 		shading_rate.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
@@ -953,6 +956,27 @@ bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const
 	gp.pDynamicState = &dyn;
 	gp.layout = layout;
 	gp.renderPass = VK_NULL_HANDLE;
+}
+
+//	Everything a graphics create needs except the driver call: stage list, patched fragment stage, vertex input and every
+//	fixed-function struct, all held by the plan, which the create infos point into.
+bool VK_PipelineManager::Prepare(PsoPlan& plan, const VK_PipelineKey& key, const VK_PipelineBuildInfo& info,
+                                 VkPipelineLayout layout)
+{
+	plan.t_start = CPU::QPC();
+	plan.AddPreRasterStages(key, info);
+	plan.AddFragmentStage(key);
+	if (!r5_pso_key_complete(key, info))
+		return false;
+	if (!plan.SetVertexInput(info))
+		return false;
+	if (!plan.SetTopology(key, info))
+		return false;
+	plan.SetRasterAndDepthState(key);
+	plan.SetBlendState(key, info);
+	plan.SetDynamicState();
+	plan.SetRenderingFormats(key);
+	plan.SetCreateInfo(key, layout);
 	return true;
 }
 

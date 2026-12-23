@@ -287,7 +287,7 @@ static u32 r5_spirv_fragment_outputs(const void* spv, size_t spv_size)
 // ---------------------------------------------------------------------------
 // FXC register linkage: where each module came from (NoteShaderOrigin), FXC's signatures of that source,
 // and the Location plan per (producer, pixel) pair of SPIR-V modules. The rule itself lives in
-// vkInterfaceFill.cpp, which the offline validator compiles too (--fxc-link).
+// vkFxcLink.cpp, which the offline validator compiles too (--fxc-link).
 //
 // Only the Windows D3D11 compiler is asked, as the D3D11 renderer would: raw source text (never the DXC
 // shim's copy), the shader's own define set minus the two defines only R5 passes, entry and a 5_0

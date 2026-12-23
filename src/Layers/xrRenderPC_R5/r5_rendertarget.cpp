@@ -448,18 +448,14 @@ static LPCSTR g_SceneDebugPS =
 //	Composite pass state.
 //////////////////////////////////////////////////////////////////////////
 
-static R_constant_table g_comp_table;
-static vkState* g_scene_debug_state = nullptr;
 //	Placement-new storage: an SVS is normally destroyed through the resource manager (~SVS calls
 //	DEV->_DeleteVS), and this unregistered object must outlive every pass that binds it. One
 //	instance for the process; r5_composite_shutdown runs ~SVS explicitly.
 alignas(SVS) static char g_comp_vs_storage[sizeof(SVS)];
 SVS* g_comp_vs = nullptr;
-static VkShaderModule g_scene_debug_ps = VK_NULL_HANDLE;
-
-//	One list: this pass reads no exposure entry, so there is no pool parity
-//	left to alternate between.
-static STextureList* g_scene_debug_tex = nullptr;
+//	The diagnostic pass, drawn with the vertex module above. One texture list: it reads no exposure
+//	entry, so there is no pool parity to alternate between.
+static R5Pass<> g_scene_debug;
 //	The two environment cubes. Repointed every frame by the weather mixer, which
 //	is safe only because the draw path reads the surface per draw instead of
 //	caching it at bind time.
@@ -470,14 +466,7 @@ static ref_texture g_env0, g_env1;
 //	own samplers by name, its own mounted vertex module because that module's
 //	reflection must resolve inside THIS stage's table, and two texture lists
 //	because a list is rebound only when its POINTER changes.
-struct R5_LumPass
-{
-	VkShaderModule ps = VK_NULL_HANDLE;
-	SVS* vs = nullptr;
-	vkState* state = nullptr;
-	R_constant_table table;
-	STextureList* tex[2] = {};
-};
+using R5_LumPass = R5Pass<STextureList*[2]>;
 static R5_LumPass g_lum_build;
 //	The middle reduction. Three stages are required, not two: no affordable tap
 //	budget covers the source in two, and an incomplete average is one that
@@ -530,17 +519,16 @@ VkShaderModule r5_comp_compile(LPCSTR src, LPCSTR target, u32 stage,
 //	rather than by whichever phase initialises first, because metering runs
 //	BEFORE the composite in the frame and so the composite cannot be what
 //	creates it. Idempotent: either caller may be first.
-//
-//	Its reflection lands in the composite's table because this shader declares
-//	no cbuffer and no textures, so there is nothing for another pass's table to
-//	miss.
 SVS* r5_fullscreen_vs()
 {
 	if (g_comp_vs)
 		return g_comp_vs;
+	//	This shader declares no cbuffer and no textures, so its constant table stays empty: no pass's
+	//	table has anything to miss, and it is dropped here.
+	R_constant_table vs_table;
 	VK_StageReflection vs_stage;
 	VkShaderModule vs = r5_comp_compile(r5_fullscreen_vs_hlsl, "vs_5_0", RC_dest_vertex, vs_stage,
-	                                    g_comp_table, "r5_fullscreen");
+	                                    vs_table, "r5_fullscreen");
 	if (VK_NULL_HANDLE == vs)
 		return nullptr;
 	g_comp_vs = new(g_comp_vs_storage) SVS();
@@ -732,45 +720,11 @@ void CRenderTarget::smaa_targets_create()
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SMAA targets unavailable, antialiasing disabled");
 }
 
-BOOL CRenderTarget::Create()
+//	Create()'s steps follow, in call order.
+
+//	The base-pass targets and their depth copies, then the SSFX TAA pair, the distortion mask and the scope RT.
+void CRenderTarget::create_gbuffer_targets()
 {
-	//	Before the size early-out below, so the names are valid for any phase
-	//	that can run against this target. Released in Destroy().
-	m_const_names.init();
-	//	Every conditional-producer target below is created with undefined contents, so each latch
-	//	starts dirty and the first frame without a producer clears it.
-	m_emissive_bloom_dirty = TRUE;
-	m_distort_dirty = TRUE;
-	m_water_ssr_dirty = TRUE;
-	m_vol_blur_dirty = TRUE;
-	m_vol_sun_written_this_frame = FALSE;
-	//	The scene is drawn at the render size and everything from the resolve on at the output size. They are
-	//	equal unless an upscaler is active, and Device.dwWidth names whichever phase is running, so neither is
-	//	read from it here.
-	m_width = Device.Real_Width;
-	m_height = Device.Real_Height;
-	m_out_width = Device.Target_Width;
-	m_out_height = Device.Target_Height;
-	if (0 == m_width || 0 == m_height || 0 == m_out_width || 0 == m_out_height)
-		return FALSE;
-
-	//	One-shot mounted-corpus fingerprint (r5_log_corpus_pin).
-	r5_log_corpus_pin();
-
-	//	HDR10 widening (R4's r4_rendertarget.cpp, keyed on o.dx11_hdr10 there too). The one key is
-	//	o.dx11_hdr10, which r5_refresh_hdr10_option sets from HWVK.hdr10_active() alone: with it 0
-	//	every format below is the SDR one, whatever r4_hdr10_on says.
-	//	  fmt_hdr_f16: the unclamped extended-gamma scene chain (R4: rt_Generic_0/1/_temp, rt_dof,
-	//	               rt_ssfx_taa_pv_frame; rt_Color stays 8-bit, see its create).
-	//	  fmt_hdr_ui : R4's D3DFMT_A2R10G10B10 hack for DXGI R10G10B10A2_UNORM (VK_FORMAT_
-	//	               A2B10G10R10_UNORM_PACK32, vkSH_RT.cpp), the swapchain's own format, for the
-	//	               targets that hold PQ-coded output that is later blitted onto the swapchain
-	//	               (R4: rt_ui_pda, rt_secondVP; R5-only: rt_menu_color).
-	//	Not widened, as in R4: rt_pp_bloom, rt_blur_*, rt_Accumulator, rt_Position (already FP16).
-	const bool hdr10 = RImplementation.o.dx11_hdr10 != 0;
-	const D3DFORMAT fmt_hdr_f16 = hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
-	const D3DFORMAT fmt_hdr_ui = hdr10 ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8;
-
 	rt_Position.create(r2_RT_P, m_width, m_height, D3DFMT_A16B16G16R16F);
 	//	R4's mrtmixdepth/"NV50" branch (r4_rendertarget.cpp), the one every Vulkan-capable GPU takes
 	//	since mixed-depth MRT is baseline. Stays 8-bit under HDR10: R5 writes combine_2 to rt_pp, never
@@ -832,7 +786,11 @@ BOOL CRenderTarget::Create()
 	rt_ScopeRT.create(r2_RT_scopert, m_width, m_height, D3DFMT_A8R8G8B8);
 	if (!r5_rt_has_image(rt_ScopeRT))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated, "VK targets: scope RT (%ux%u) unavailable, s_scope reads the stand-in", m_width, m_height);
+}
 
+//	Sun cascades and their min/max reduction, the rain shelter map, the spot atlas and the point-light faces.
+void CRenderTarget::create_shadow_maps()
+{
 	//	Sun shadow map. Unconditional, as R4's (r4_rendertarget.cpp creates it with no gate; HW_smap is
 	//	always TRUE on DX10+): no R5-only switch may select non-R4 behaviour by default, so there is no
 	//	gate or cvar. Sized from o.smapsize, as R4: the SMAP_size shader define follows o.smapsize, so
@@ -923,7 +881,11 @@ BOOL CRenderTarget::Create()
 		if (!r5_rt_has_image(rt_point_smap[f]))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: point shadow map face %u creation failed; required shadow-map rendering cannot proceed", f);
 	}
+}
 
+//	The light accumulation pair and the exposure-metering chain.
+void CRenderTarget::create_accum_and_exposure_targets()
+{
 	//	Dynamic light accumulation, additive. Same format R4 uses
 	//	(r4_rendertarget.cpp): four 16-bit floats, additive blend.
 	rt_Accumulator.create(r2_RT_accum, m_width, m_height, D3DFMT_A16B16G16R16F);
@@ -951,6 +913,11 @@ BOOL CRenderTarget::Create()
 	//	(dxEnvironmentRender's default) would leave the sky unexposed, because the composite does not
 	//	scale sky pixels.
 	t_LUM_dest.create(r2_RT_luminance_cur);
+}
+
+//	Latches the AO arm, then creates the AO target and R4's half-resolution depth.
+void CRenderTarget::create_ao_targets()
+{
 	//	The AO target, one R16F channel under R4's registry name. Created only for the two paths that
 	//	write it: the mounted graphics ssao family, and HDAO at ultra, a mounted compute kernel writing
 	//	it as a storage image. HDAO below ultra and HBAO write nothing here (the scene composite
@@ -1035,7 +1002,11 @@ BOOL CRenderTarget::Create()
 			    "VK targets: half-depth (%ux%u) failed, the downsample pass stays idle and "
 			    "s_half_depth reads the stand-in", hd_w, hd_h);
 	}
+}
 
+//	The AO/IL, reflection, screen-space shadow and water targets of the SSFX passes.
+void CRenderTarget::create_ssfx_scratch_targets(D3DFORMAT fmt_hdr_f16)
+{
 	//	R4's shared scratch trio and prev-position history, unconditional as in R4 (see
 	//	rt_ssfx_ao/rt_ssfx_prevPos in r5_rendertarget.h; unlike rt_ssfx_bloom1 below, they are not
 	//	gated on o.ssfx_ao/o.ssfx_il).
@@ -1087,6 +1058,10 @@ BOOL CRenderTarget::Create()
 		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
 	if (!r5_rt_has_image(rt_ssfx_water) || (!waves_owned && !r5_rt_has_image(rt_ssfx_water_waves)))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX water scratch unavailable, phase_ssfx_water_blur/waves will stay idle");
+}
+
+void CRenderTarget::create_ssfx_bloom_targets()
+{
 	if (RImplementation.o.ssfx_bloom)
 	{
 		rt_ssfx_bloom1.create(r2_RT_ssfx_bloom1, _max(m_width / 2, 1u), _max(m_height / 2, 1u), D3DFMT_A16B16G16R16F);
@@ -1111,6 +1086,11 @@ BOOL CRenderTarget::Create()
 		    !r5_rt_has_image(rt_ssfx_bloom_tmp4_2))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX bloom set unavailable, phase_ssfx_bloom will stay idle");
 	}
+}
+
+//	The volumetric blur pair, the rain refraction buffer and the rain patch scratch.
+void CRenderTarget::create_volumetric_and_rain_targets()
+{
 	//	R4's registry aliases/format, unconditional (see rt_ssfx_volumetric in r5_rendertarget.h). Size
 	//	is m_width/m_height divided by o.volsize (the volumetric extent divisor: R4's -volumetric1/2/4
 	//	switches, derived in r5_setup_shader_options), default 8.
@@ -1129,7 +1109,11 @@ BOOL CRenderTarget::Create()
 
 	//	Rain patch scratch; dedicated, not rt_Accumulator (see rt_rain_patch in the header).
 	rt_rain_patch.create("$user$rain_patch", m_width, m_height, D3DFMT_A16B16G16R16F);
+}
 
+//	The composite's outputs and bloom chain, what an upscaler adds to them, and the colour history.
+void CRenderTarget::create_scene_chain_targets(D3DFORMAT fmt_hdr_f16, bool hdr10)
+{
 	//	The bloom set, R4's shapes: rt_Generic_0/rt_Generic_1 full-screen
 	//	A8R8G8B8 (r4_rendertarget.cpp) and the 256x256 chain pair
 	//	(BLOOM_size_X/Y, r2_types.h). All four or none: the composite's MRT
@@ -1158,7 +1142,11 @@ BOOL CRenderTarget::Create()
 		rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, fmt_hdr_f16);
 	if (RImplementation.o.ssfx_core && !r5_rt_has_image(rt_prev_color))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_taa_pv_frame unavailable, SSFX TAA history consumers will read stale/black previous-frame colour");
+}
 
+//	Sun shafts, SMAA, the post-process hand-off buffer and the HDR10 set.
+void CRenderTarget::create_effect_targets(D3DFORMAT fmt_hdr_f16, bool hdr10)
+{
 	//	Sun shafts: R4's pair, full resolution and A8R8G8B8 exactly as
 	//	r4_rendertarget.cpp creates them. Their absence costs shafts alone.
 	rt_sunshafts_0.create(r2_RT_sunshafts0, m_width, m_height, D3DFMT_A8R8G8B8);
@@ -1189,12 +1177,14 @@ BOOL CRenderTarget::Create()
 	//	whose extent and format the scratch follows; only with o.dx11_hdr10, so the SDR path
 	//	allocates nothing extra. Torn down in Destroy(): a vid_restart / resize / surface loss
 	//	deletes the old CRenderTarget in CRender::reset_begin, then reset_end re-derives
-	//	o.dx11_hdr10 and runs this Create() again, so the set follows the new decision.
+	//	o.dx11_hdr10 and runs Create() again, so the set follows the new decision.
 	if (hdr10)
 		r5_hdr10_create_targets(*this);
-	if (!r5_rt_has_image(rt_LUM_8) || !r5_rt_has_image(rt_LUM_pool[0]) || !r5_rt_has_image(rt_LUM_pool[1]))
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: exposure metering unavailable, falling back to fixed middlegray");
+}
 
+//	The PDA screen, the blur and pp-bloom chain, depth of field and the second viewport.
+void CRenderTarget::create_screen_targets(D3DFORMAT fmt_hdr_f16, D3DFORMAT fmt_hdr_ui)
+{
 	//	The 3D PDA screen capture. R4's shape exactly (r4_rendertarget.cpp):
 	//	full-screen, LDR, and registered under r2_RT_ui so pda_overlay.s can
 	//	resolve it by name. Created unconditionally, as R4 does - g_3d_pda is a
@@ -1233,7 +1223,11 @@ BOOL CRenderTarget::Create()
 	rt_secondVP.create(r2_RT_secondVP, m_width, m_height, fmt_hdr_ui);
 	if (!r5_rt_has_image(rt_secondVP))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: $user$viewport2 unavailable, the scope lens will read black");
+}
 
+//	The offscreen final frame and the menu compositor pair.
+void CRenderTarget::create_present_targets(D3DFORMAT fmt_hdr_ui)
+{
 	//	The offscreen final-frame target (see rt_frame in r5_rendertarget.h). It MUST match the actual
 	//	swapchain extent/format: a wrong-sized offscreen frame is a silently-scaled scope-camera
 	//	capture, so this never falls back to m_width/m_height like the screen-sized G-buffer targets.
@@ -1258,7 +1252,11 @@ BOOL CRenderTarget::Create()
 	rt_menu_mask.create("$user$menu_mask", m_out_width, m_out_height, D3DFMT_A8R8G8B8);
 	if (!r5_rt_has_image(rt_menu_color) || !r5_rt_has_image(rt_menu_mask))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: menu compositor targets unavailable, PP UI falls back to the ungraded direct path");
+}
 
+//	The modules that own their own targets and gates.
+void CRenderTarget::create_feature_modules()
+{
 	//	SSS24 / 3DSS modules. Each owns its targets and gates itself (ssfx_core plus its own
 	//	shader files), so a stock install creates nothing here. After rt_scene so the scope
 	//	module's scene copy takes its format. Nothing may be recorded here (outside
@@ -1269,6 +1267,93 @@ BOOL CRenderTarget::Create()
 	//	The UI3D icon atlas (r4_atlas): off, nothing is created. Its targets are
 	//	sampled by name by the UI, so a vid_restart rebuilds them here.
 	r5_ui3d_atlas_create();
+}
+
+//	Shader-read barriers default to the fragment stage; these targets are also read by a vertex
+//	shader or a compute kernel, so the stage mask names that consumer too. Create() calls this once,
+//	after the last possible rebuild of the set (the upscaler refusal there recurses and registers
+//	in its own pass).
+void CRenderTarget::register_read_stages()
+{
+	const auto add_stage = [](const ref_rt& rt, VkPipelineStageFlags2 stage, bool depth = false)
+	{
+		if (!rt)
+			return;
+		const VkImageView view = depth ? (VkImageView)rt->pZRT : (VkImageView)rt->pRT;
+		if (view)
+			RenderTargetsVK.AddReadStages(view, stage);
+	};
+	//	sky2.vs and combine_1.vs fetch the adapted exposure in the vertex stage.
+	add_stage(rt_LUM_pool[0], VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT);
+	add_stage(rt_LUM_pool[1], VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT);
+	//	The upscaler adapters (FSR, Streamline) take colour, depth and motion as compute inputs and read
+	//	their output target back in compute.
+	add_stage(rt_scene, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+	add_stage(rt_MotionVectors, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+	add_stage(rt_upscale_out, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+	add_stage(rt_Depth, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, true);
+	//	The HDAO kernel (ssao_hdao.cs) samples the position buffer and writes the AO target.
+	if (m_ssao_ultra)
+	{
+		add_stage(rt_ssao, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+		add_stage(rt_Position, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+	}
+}
+
+BOOL CRenderTarget::Create()
+{
+	//	Before the size early-out below, so the names are valid for any phase
+	//	that can run against this target. Released in Destroy().
+	m_const_names.init();
+	//	Every conditional-producer target below is created with undefined contents, so each latch
+	//	starts dirty and the first frame without a producer clears it.
+	m_emissive_bloom_dirty = TRUE;
+	m_distort_dirty = TRUE;
+	m_water_ssr_dirty = TRUE;
+	m_vol_blur_dirty = TRUE;
+	m_vol_sun_written_this_frame = FALSE;
+	//	The scene is drawn at the render size and everything from the resolve on at the output size. They are
+	//	equal unless an upscaler is active, and Device.dwWidth names whichever phase is running, so neither is
+	//	read from it here.
+	m_width = Device.Real_Width;
+	m_height = Device.Real_Height;
+	m_out_width = Device.Target_Width;
+	m_out_height = Device.Target_Height;
+	if (0 == m_width || 0 == m_height || 0 == m_out_width || 0 == m_out_height)
+		return FALSE;
+
+	//	One-shot mounted-corpus fingerprint (r5_log_corpus_pin).
+	r5_log_corpus_pin();
+
+	//	HDR10 widening (R4's r4_rendertarget.cpp, keyed on o.dx11_hdr10 there too). The one key is
+	//	o.dx11_hdr10, which r5_refresh_hdr10_option sets from HWVK.hdr10_active() alone: with it 0
+	//	every format below is the SDR one, whatever r4_hdr10_on says.
+	//	  fmt_hdr_f16: the unclamped extended-gamma scene chain (R4: rt_Generic_0/1/_temp, rt_dof,
+	//	               rt_ssfx_taa_pv_frame; rt_Color stays 8-bit, see its create).
+	//	  fmt_hdr_ui : R4's D3DFMT_A2R10G10B10 hack for DXGI R10G10B10A2_UNORM (VK_FORMAT_
+	//	               A2B10G10R10_UNORM_PACK32, vkSH_RT.cpp), the swapchain's own format, for the
+	//	               targets that hold PQ-coded output that is later blitted onto the swapchain
+	//	               (R4: rt_ui_pda, rt_secondVP; R5-only: rt_menu_color).
+	//	Not widened, as in R4: rt_pp_bloom, rt_blur_*, rt_Accumulator, rt_Position (already FP16).
+	const bool hdr10 = RImplementation.o.dx11_hdr10 != 0;
+	const D3DFORMAT fmt_hdr_f16 = hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+	const D3DFORMAT fmt_hdr_ui = hdr10 ? D3DFMT_A2R10G10B10 : D3DFMT_A8R8G8B8;
+
+	create_gbuffer_targets();
+	create_shadow_maps();
+	create_accum_and_exposure_targets();
+	create_ao_targets();
+	create_ssfx_scratch_targets(fmt_hdr_f16);
+	create_ssfx_bloom_targets();
+	create_volumetric_and_rain_targets();
+	create_scene_chain_targets(fmt_hdr_f16, hdr10);
+	create_effect_targets(fmt_hdr_f16, hdr10);
+	if (!r5_rt_has_image(rt_LUM_8) || !r5_rt_has_image(rt_LUM_pool[0]) || !r5_rt_has_image(rt_LUM_pool[1]))
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: exposure metering unavailable, falling back to fixed middlegray");
+
+	create_screen_targets(fmt_hdr_f16, fmt_hdr_ui);
+	create_present_targets(fmt_hdr_ui);
+	create_feature_modules();
 
 	if (!Valid())
 	{
@@ -1298,35 +1383,7 @@ BOOL CRenderTarget::Create()
 		RenderTargetsVK.CollectGarbage(TRUE);
 		return Create();
 	}
-	//	Shader-read barriers default to the fragment stage; these targets are also read by a vertex
-	//	shader or a compute kernel, so the stage mask names that consumer too. Registered once here,
-	//	after the last possible rebuild of the set (the upscaler refusal above recurses and registers
-	//	in its own pass).
-	{
-		const auto add_stage = [](const ref_rt& rt, VkPipelineStageFlags2 stage, bool depth = false)
-		{
-			if (!rt)
-				return;
-			const VkImageView view = depth ? (VkImageView)rt->pZRT : (VkImageView)rt->pRT;
-			if (view)
-				RenderTargetsVK.AddReadStages(view, stage);
-		};
-		//	sky2.vs and combine_1.vs fetch the adapted exposure in the vertex stage.
-		add_stage(rt_LUM_pool[0], VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT);
-		add_stage(rt_LUM_pool[1], VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT);
-		//	The upscaler adapters (FSR, Streamline) take colour, depth and motion as compute inputs and read
-		//	their output target back in compute.
-		add_stage(rt_scene, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-		add_stage(rt_MotionVectors, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-		add_stage(rt_upscale_out, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-		add_stage(rt_Depth, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, true);
-		//	The HDAO kernel (ssao_hdao.cs) samples the position buffer and writes the AO target.
-		if (m_ssao_ultra)
-		{
-			add_stage(rt_ssao, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-			add_stage(rt_Position, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-		}
-	}
+	register_read_stages();
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK targets: G-buffer %ux%u", m_width, m_height);
 	return TRUE;
 }
@@ -1399,7 +1456,7 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 	//	set_RT_apply() a no-op: no scope reopens, and every later G-buffer draw (the HUD weapon, first
 	//	in line) is skipped for having no open scope (gun models vanish with r__3Dfakescope enabled). Arming
 	//	the dirty flag forces ApplyRTandZB through to VK_RenderScope::Set, whose same-set no-op
-	//	requires m_open (Set() in vkRenderTarget.cpp); the scope is closed, so it performs the real
+	//	requires m_open (Set() in vkRenderScope.cpp); the scope is closed, so it performs the real
 	//	reopen with LOAD. Same cache-bust idea as set_RT_present's drop-bindings-first
 	//	(vkR_Backend_Runtime.h).
 	RCache.invalidate_RT();
@@ -1413,13 +1470,10 @@ BOOL CRenderTarget::gbuffer_prehud_snapshot(BOOL do_depth)
 }
 
 
-void CRenderTarget::Destroy()
+//	Destroy()'s two large steps. The targets go first: every pass released in retire_passes() tolerates a
+//	texture list whose target is already empty.
+void CRenderTarget::destroy_frame_targets()
 {
-	m_emissive_bloom_dirty = TRUE;
-	m_distort_dirty = TRUE;
-	m_water_ssr_dirty = TRUE;
-	m_vol_blur_dirty = TRUE;
-	m_vol_sun_written_this_frame = FALSE;
 	//	First: the hdr10 shaders hold their targets' textures by name, and the scratch copy of
 	//	rt_pp must go before rt_pp itself. A no-op when HDR10 never created anything.
 	r5_hdr10_destroy_targets(*this);
@@ -1534,9 +1588,19 @@ void CRenderTarget::Destroy()
 	rt_Heat.destroy();
 	rt_Color.destroy();
 	rt_Position.destroy();
+}
 
-	//	The composite's shader modules are process-lifetime on the CPU side, but a surviving
-	//	VkShaderModule is a validation error at vkDestroyDevice, so they retire here.
+//	Releases every pass and what it holds beside its R5Pass object, and clears the latches that say it
+//	is set up.
+void CRenderTarget::retire_passes()
+{
+	//	Every R5Pass. The objects outlive the device on the CPU side, and a surviving VkShaderModule
+	//	is a validation error at vkDestroyDevice. The texture lists hold references: a list may outlive
+	//	its target, whose texture is empty by then, but it goes before the textures dropped below (the
+	//	stand-ins and cubes in r5_composite_shutdown, the jitter noise), so those are freed there.
+	//	Vertex handles are only nulled, never released, so the pool drain inside r5_composite_shutdown
+	//	may follow.
+	R5PassBase::release_all();
 	r5_composite_shutdown();
 	//	Same reason, same device-target lifecycle: the fluid sim's 12 kernel modules.
 	r5_fluid_sim_shutdown();
@@ -1548,8 +1612,8 @@ void CRenderTarget::Destroy()
 
 	m_composite_ready = FALSE;
 	m_composite_failed = FALSE;
-	//	The diagnostic pass retires with it: its module and lists are freed by
-	//	the same shutdown, so a surviving latch would draw with a null module.
+	//	The diagnostic pass retires with it: release_all() above freed its module
+	//	and list, so a surviving latch would draw with a null module.
 	m_scene_debug_ready = FALSE;
 	m_scene_debug_failed = FALSE;
 	//	Metering has to retire with the targets its texture lists name, or the
@@ -1558,9 +1622,9 @@ void CRenderTarget::Destroy()
 	m_lum_failed = FALSE;
 	m_lum_cur = 0;
 	m_lum_adapt = 0.5f;
-	//	AO retires the same way: r5_composite_shutdown freed the shader, state
-	//	and texture list, so the flags must not survive into the next Create or
-	//	phase_ssao would draw with a null module.
+	//	AO retires the same way: its shader, state and texture list are gone, so
+	//	the flags must not survive into the next Create or phase_ssao would draw
+	//	with a null module.
 	m_ssao_ready = FALSE;
 	m_ssao_failed = FALSE;
 	m_halfdepth_ready = FALSE;
@@ -1580,8 +1644,8 @@ void CRenderTarget::Destroy()
 	r5_sun_accum_shutdown();
 	m_sun_accum_ready = FALSE;
 	m_sun_accum_failed = FALSE;
-	//	Volumetric spot retires like accum above; see r5_vol_spot_shutdown for the shader modules it
-	//	frees.
+	//	Volumetric spot retires like accum above; see r5_vol_spot_shutdown for what it holds beside
+	//	its passes.
 	r5_vol_spot_shutdown();
 	m_vol_spot_ready = FALSE;
 	m_vol_spot_failed = FALSE;
@@ -1613,9 +1677,7 @@ void CRenderTarget::Destroy()
 	r5_volsun_shutdown();
 	m_volsun_ready = FALSE;
 	m_volsun_failed = FALSE;
-	//	The screen-space sunshafts set, same contract: see r5_sunshafts_shutdown for the modules and
-	//	appended lists it frees.
-	r5_sunshafts_shutdown();
+	//	The screen-space sunshafts set, same contract.
 	m_sunshafts_ok = FALSE;
 	m_sunshafts_ready = FALSE;
 	m_sunshafts_failed = FALSE;
@@ -1624,7 +1686,6 @@ void CRenderTarget::Destroy()
 	r5_ssfxbloom_shutdown();
 	m_ssfxbloom_ready = FALSE;
 	m_ssfxbloom_failed = FALSE;
-	r5_ssfxvolblur_shutdown();
 	m_ssfxvolblur_ready = FALSE;
 	m_ssfxvolblur_failed = FALSE;
 	m_ssfxvolcombine_ready = FALSE;
@@ -1633,7 +1694,6 @@ void CRenderTarget::Destroy()
 	r5_ssfxssr_shutdown();
 	m_ssfxssr_ready = FALSE;
 	m_ssfxssr_failed = FALSE;
-	r5_ssfxsss_shutdown();
 	m_ssfxsss_ready = FALSE;
 	m_ssfxsss_failed = FALSE;
 	r5_ssfxsssext_shutdown();
@@ -1659,16 +1719,12 @@ void CRenderTarget::Destroy()
 		variant.destroy();
 	m_ui_icons_tried = FALSE;
 	m_ui_icons_ready = FALSE;
-	r5_ssfxfog_shutdown();
 	m_ssfxfog_ready = FALSE;
 	m_ssfxfog_failed = FALSE;
-	r5_ssfxmblur_shutdown();
 	m_ssfxmblur_ready = FALSE;
 	m_ssfxmblur_failed = FALSE;
-	r5_ssfxrain_shutdown();
 	m_ssfxrain_ready = FALSE;
 	m_ssfxrain_failed = FALSE;
-	r5_ssfxtaa_shutdown();
 	m_ssfxtaa_ready = FALSE;
 	m_ssfxtaa_failed = FALSE;
 	//	The chain retires like accum/bloom/SMAA above: its texture lists name
@@ -1684,12 +1740,10 @@ void CRenderTarget::Destroy()
 	m_ppbloom_failed = FALSE;
 	m_ppdof_ready = FALSE;
 	m_ppdof_failed = FALSE;
-	r5_ssfxao_shutdown();
 	m_ssfxao_ready = FALSE;
 	m_ssfxao_failed = FALSE;
 	m_ssfx_copy_ready = FALSE;
 	m_ssfx_copy_failed = FALSE;
-	r5_ssfxil_shutdown();
 	m_ssfxil_ready = FALSE;
 	m_ssfxil_failed = FALSE;
 	m_ppgasmask_dudv_ready = FALSE;
@@ -1698,12 +1752,22 @@ void CRenderTarget::Destroy()
 	m_ppgasmask_drops_failed = FALSE;
 	//	Compositor retires the same way: its texture list names
 	//	rt_menu_color/rt_menu_mask, which the next Create replaces.
-	r5_menu_distort_shutdown();
 	m_menu_distort_ready = FALSE;
 	m_menu_distort_failed = FALSE;
 	m_pp_chain = 0;
-	//	SSS24 module targets go last: the texture lists above (ssfxsss/ssfxao/... build
-	//	lists, the pp lists) bind them and are freed by the shutdowns, so no list outlives
+}
+
+void CRenderTarget::Destroy()
+{
+	m_emissive_bloom_dirty = TRUE;
+	m_distort_dirty = TRUE;
+	m_water_ssr_dirty = TRUE;
+	m_vol_blur_dirty = TRUE;
+	m_vol_sun_written_this_frame = FALSE;
+	destroy_frame_targets();
+	retire_passes();
+	//	SSS24 module targets go last: the pass texture lists (ssfxsss/ssfxao/... build
+	//	lists, the pp lists) bind them and are already released, so no list outlives
 	//	a target. Device reset reaches here through Target destroy/create, so no
 	//	separate release hook exists.
 	r5_ssfx_water_data_destroy();
@@ -1747,9 +1811,9 @@ BOOL CRenderTarget::scene_debug_init()
 	//	is a different closure.
 	xr_vector<std::pair<shared_str, shared_str>> defines;
 	r5_build_shader_defines(defines);
-	g_scene_debug_ps = r5_comp_compile(src.c_str(), "ps_5_0", RC_dest_pixel, ps_stage,
-	                                   g_comp_table, "r5_scene_debug", &defines);
-	if (VK_NULL_HANDLE == g_scene_debug_ps)
+	g_scene_debug.ps = r5_comp_compile(src.c_str(), "ps_5_0", RC_dest_pixel, ps_stage,
+	                                   g_scene_debug.table, "r5_scene_debug", &defines);
+	if (VK_NULL_HANDLE == g_scene_debug.ps)
 		return FALSE;
 
 	//	No depth attachment in this pass's scope (phase_composite detaches it for
@@ -1767,7 +1831,7 @@ BOOL CRenderTarget::scene_debug_init()
 	//	position target's w is a bit-packed word that must not be interpolated
 	//	at all. One sampler, resolved by its reflected index because the draw
 	//	path binds samplers by sampler constant.
-	const R_constant* point_smp = g_comp_table.get("smp_nofilter");
+	const R_constant* point_smp = g_scene_debug.table.get("smp_nofilter");
 	if (!point_smp)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -1775,24 +1839,24 @@ BOOL CRenderTarget::scene_debug_init()
 		return FALSE;
 	}
 	r5_set_sampler(code, u32(point_smp->samp.index), D3DTEXF_POINT);
-	g_scene_debug_state = vkState::Create(code);
-	if (!g_scene_debug_state)
+	g_scene_debug.state = vkState::Create(code);
+	if (!g_scene_debug.state)
 		return FALSE;
 
 	//	By reflected index, never a guessed slot: the compiler assigns registers
 	//	in its own order.
-	xr_delete(g_scene_debug_tex);
-	g_scene_debug_tex = xr_new<STextureList>();
+	xr_delete(g_scene_debug.tex);
+	g_scene_debug.tex = xr_new<STextureList>();
 	auto bind_if = [&](LPCSTR name, ref_rt& rt)
 	{
 		if (rt)
-			r5_bind_rt(*g_scene_debug_tex, g_comp_table, name, rt);
+			r5_bind_rt(*g_scene_debug.tex, g_scene_debug.table, name, rt);
 	};
 	//	The two hard requirements: every decoded mode reads the G-buffer pair
 	//	through the mounted closure, and a visualiser that cannot see them has
 	//	nothing to report.
 	if (!rt_Position || !rt_Color ||
-	    !g_comp_table.get("s_position") || !g_comp_table.get("s_diffuse"))
+	    !g_scene_debug.table.get("s_position") || !g_scene_debug.table.get("s_diffuse"))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK scene debug: G-buffer inputs unavailable");
@@ -1822,14 +1886,9 @@ BOOL CRenderTarget::scene_debug_init()
 //	cleared and its sky drawn by the staging phase, and the scene depth-stencil is attached so the
 //	stencil test keeps the sky pixels the geometry mask never marked. The accumulated sun must
 //	already be in the accumulator when this draws.
-struct R5SceneCombinePass
+//	One list per exposure-pool parity: only the tonemap entry differs.
+struct R5SceneCombinePass : R5Pass<STextureList*[2]>
 {
-	SVS* vs = nullptr;
-	VkShaderModule ps = VK_NULL_HANDLE;
-	vkState* state = nullptr;
-	R_constant_table table;
-	//	One list per exposure-pool parity: only the tonemap entry differs.
-	STextureList* tex[2] = {};
 	ref_geom geom;
 };
 static R5SceneCombinePass g_scene_combine;
@@ -1978,8 +2037,7 @@ BOOL CRenderTarget::composite_init()
 		};
 		auto bind_opt = [&](LPCSTR name, const ref_texture& tex)
 		{
-			if (tex)
-				r5_bind_tex(*list, g_scene_combine.table, name, tex);
+			r5_bind_loaded_tex(*list, g_scene_combine.table, name, tex);
 		};
 		if (!bind_req("s_position", rt_Position->pTexture) ||
 		    !bind_req("s_diffuse", rt_Color->pTexture))
@@ -2026,16 +2084,10 @@ BOOL CRenderTarget::composite_init()
 	return TRUE;
 }
 
-//	Retires the mounted combine. The vertex handle is borrowed from the pool
-//	its own shutdown drains first, so only the pointer is cleared here.
+//	Drops what the mounted combine holds beside its pass: the quad geometry and
+//	the environment and sky cubes.
 static void r5_scene_combine_shutdown()
 {
-	r5_destroy_module(g_scene_combine.ps);
-	g_scene_combine.table.clear();
-	for (STextureList*& list : g_scene_combine.tex)
-		xr_delete(list);
-	r5_release_state(g_scene_combine.state);
-	g_scene_combine.vs = nullptr;
 	g_scene_combine.geom.destroy();
 	g_scene_env0 = 0;
 	g_scene_env1 = 0;
@@ -2053,7 +2105,7 @@ static void r5_scene_combine_shutdown()
 //	vertex constants. The SPIR-V is identical across a family, so VK_ShaderCache serves every
 //	compile after the first.
 //	`reuse` keeps the count a consumer count rather than a compile count. Most families are torn
-//	down only by r5_composite_shutdown, which drains the pool and nulls their per-pass handles, so
+//	down only by CRenderTarget::Destroy, which nulls their per-pass handles and drains the pool, so
 //	they always ask for a fresh slot. A family that re-initialises on its own mid-session (SMAA on
 //	an r2_smaa change: new quality define, new pixel shader, a cleared table its vertex reflection
 //	must be re-merged into) hands its existing SVS back and gets the module replaced in place,
@@ -2123,10 +2175,10 @@ SVS* r5_corpus_vs(LPCSTR vs_name, LPCSTR debug_name, R_constant_table& table,
 	return vs;
 }
 
-//	Drains the whole pool. Called from r5_composite_shutdown, which then
-//	nulls every per-pass handle into it - the modules are device objects and
-//	must not outlive the device, and the SVS wrappers must not survive into
-//	the next Create's reinit. Each slot was placement-new'd with `unmanaged`
+//	Drains the whole pool. Called from r5_composite_shutdown, after
+//	R5PassBase::release_all has nulled the per-pass handles into it - the modules
+//	are device objects and must not outlive the device, and the SVS wrappers must
+//	not survive into the next Create's reinit. Each slot was placement-new'd with `unmanaged`
 //	set, so the explicit destructor returns the module through HWVK and frees
 //	the signature vector, constant table and name, without reaching for a
 //	resource manager the SVS was never registered with.
@@ -2342,35 +2394,19 @@ static void r5_lum_filter_ring(float src, Fvector4 (&out)[8])
 //	The bloom chain's three passes. Each carries its own pixel module, its own
 //	mounted vertex module, its own reflection and its own pipeline state,
 //	because the three shaders declare different resources and their sampler
-//	slots are assigned independently by reflection.
-static VkShaderModule g_bloom_build_ps = VK_NULL_HANDLE;
-static VkShaderModule g_bloom_filter_ps = VK_NULL_HANDLE;
-static VkShaderModule g_bloom_fast_ps = VK_NULL_HANDLE;
-
-//	The mounted vertex module each pass pairs with. One per pass rather than
-//	one per distinct shader: the vertex reflection has to land in that pass's
-//	own constant table, so a shared module would leave the other tables
-//	without their vertex constants.
-static SVS* g_bloom_build_vs = nullptr;
-static SVS* g_bloom_filter_vs = nullptr;
-static SVS* g_bloom_fast_vs = nullptr;
-
-static R_constant_table g_bloom_build_table;
-static R_constant_table g_bloom_filter_table;
-static R_constant_table g_bloom_fast_table;
-
-static vkState* g_bloom_build_state = nullptr;
-static vkState* g_bloom_filter_state = nullptr;
-static vkState* g_bloom_fast_state = nullptr;
-
+//	slots are assigned independently by reflection. The vertex module is one per
+//	pass rather than one per distinct shader: the vertex reflection has to land
+//	in that pass's own constant table, so a shared module would leave the other
+//	tables without their vertex constants.
+//
 //	One immutable list per pass SOURCE, never mutated in place: the texture
 //	bind compares list pointers and early-outs on equality, so reusing one
 //	list object across two draws whose source differs would leave the second
 //	draw sampling the first draw's texture. The build reads one fixed image;
 //	the two filters ping-pong the chain, so each needs its own pair.
-static STextureList* g_bloom_build_tex = nullptr;
-static STextureList* g_bloom_filter_tex[2] = {};
-static STextureList* g_bloom_fast_tex[2] = {};
+static R5Pass<> g_bloom_build;
+static R5Pass<STextureList*[2]> g_bloom_filter;
+static R5Pass<STextureList*[2]> g_bloom_fast;
 
 
 //	Symmetric 15-tap gaussian, emitted as the two float4 halves the filter
@@ -2715,17 +2751,17 @@ void CRenderTarget::CollectPrewarmPasses(R5PrewarmEmitFn emit, void* ctx)
 		{
 			const SDeclaration* const build_decl = g_bloom_build_geom->dcl._get();
 			const SDeclaration* const filter_decl = g_bloom_filter_geom->dcl._get();
-			emit_one(g_bloom_build_vs, g_bloom_build_ps, g_bloom_build_state, &g_bloom_build_table, "r5_bloom_build",
+			emit_one(g_bloom_build.vs, g_bloom_build.ps, g_bloom_build.state, &g_bloom_build.table, "r5_bloom_build",
 			         build_decl, rt_bloom_1);
 			if (!RImplementation.o.ssfx_bloom)
 			{
 				if (ps_r2_ls_flags.test(R2FLAG_FASTBLOOM))
 					for (const ref_rt* dst : {&rt_bloom_2, &rt_bloom_1})
-						emit_one(g_bloom_fast_vs, g_bloom_fast_ps, g_bloom_fast_state, &g_bloom_fast_table,
+						emit_one(g_bloom_fast.vs, g_bloom_fast.ps, g_bloom_fast.state, &g_bloom_fast.table,
 						         "r5_bloom_fast", build_decl, *dst);
 				else
 					for (const ref_rt* dst : {&rt_bloom_2, &rt_bloom_1})
-						emit_one(g_bloom_filter_vs, g_bloom_filter_ps, g_bloom_filter_state, &g_bloom_filter_table,
+						emit_one(g_bloom_filter.vs, g_bloom_filter.ps, g_bloom_filter.state, &g_bloom_filter.table,
 						         "r5_bloom_filter", filter_decl, *dst);
 			}
 
@@ -3086,119 +3122,22 @@ void CRenderTarget::phase_luminance()
 	m_lum_cur ^= 1;
 }
 
-void CRenderTarget::phase_composite()
+//	What the composite's light constants are computed from, kept for the lines that log them.
+struct R5CompositeLight
 {
-	if (!Valid())
-		return;
+	float n, f, r;	//	fog near, far and 1 / (far - near)
+	float amb_k;
+	Fcolor sun_clr;
+	Fvector sun_dir_v;
+};
 
-	//	Ends the scene scope, which moves the G-buffer targets to shader-read. With the bloom set alive
-	//	the composite writes its dual output offscreen (the LDR frame and the pre-curve high image) and
-	//	phase_combine_final owns the swapchain; without it the composite reopens on the swapchain image
-	//	directly. Reopened on LOAD over the pair the combine staging already cleared: the sky this pass
-	//	blends against sits in slot 0, and the scene depth-stencil is attached because the pass tests
-	//	the geometry stencil written during the G-buffer phase. Nothing is cleared and no depth clear
-	//	is armed: either would discard what the pass reads.
-	if (m_bloom_ok)
-	{
-		RCache.set_RT(rt_scene->pRT, 0);
-		RCache.set_RT(rt_bloom_src->pRT, 1);
-		RCache.set_RT(nullptr, 2);
-		RCache.set_RT(nullptr, 3);
-		RCache.set_ZB_Read(rt_Depth->pZRT);
-	}
-	else
-		RCache.set_RT_present();
-
-	//	TWO ARMS, and only one of them is a mounted pass. A visualiser frame
-	//	goes to the engine diagnostic pass, which owns every mode; every normal
-	//	frame goes to the mounted combine, which carries no debug branch.
-	const BOOL scene_dbg = r__vkdebug_gbuffer ? TRUE : FALSE;
-	if (scene_dbg)
-	{
-		if (m_scene_debug_failed)
-			return;
-		if (!m_scene_debug_ready)
-		{
-			m_scene_debug_ready = scene_debug_init();
-			if (!m_scene_debug_ready)
-			{
-				m_scene_debug_failed = TRUE;
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK scene debug: setup failed, visualiser unavailable");
-				return;
-			}
-		}
-	}
-	else
-	{
-		if (m_composite_failed)
-			return;
-		if (!m_composite_ready)
-		{
-			m_composite_ready = composite_init();
-			if (!m_composite_ready)
-			{
-				m_composite_failed = TRUE;
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK scene combine: setup failed, scene will not reach the screen");
-				return;
-			}
-		}
-	}
-
-	//	R4's own dynamic quad for this element: clip-space corners with the
-	//	noise tiling factor on the second coordinate set.
-	const float comb_scale_X = float(Device.dwWidth) / float(TEX_jitter);
-	const float comb_scale_Y = float(Device.dwHeight) / float(TEX_jitter);
-	u32 comb_offset = 0;
-	if (!scene_dbg)
-	{
-		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_scene_combine.geom.stride(), comb_offset);
-		pv->set(-1.f, 1.f, 0.f, 1.f, 0u, 0.f, comb_scale_Y); pv++;
-		pv->set(-1.f, -1.f, 0.f, 0.f, 0u, 0.f, 0.f); pv++;
-		pv->set(1.f, 1.f, 1.f, 1.f, 0u, comb_scale_X, comb_scale_Y); pv++;
-		pv->set(1.f, -1.f, 1.f, 0.f, 0u, comb_scale_X, 0.f); pv++;
-		RCache.Vertex.Unlock(4, g_scene_combine.geom.stride());
-	}
-
-	if (scene_dbg)
-	{
-		//	The visualiser's dbg_scene_depth mode SAMPLES rt_Depth (see
-		//	scene_debug_init), while the staging above attached it to this scope
-		//	as the depth-stencil. The backend has no read-only depth layout, so
-		//	one image was both DEPTH_STENCIL_ATTACHMENT_OPTIMAL (attachment) and
-		//	SHADER_READ_ONLY_OPTIMAL (descriptor) in the same pass, which
-		//	validation reports as VUID-vkCmdDraw-imageLayout-00344. The pass
-		//	neither tests nor writes depth/stencil (scene_debug_init's state
-		//	disables all three), so drop the attachment: the image then rests in
-		//	shader-read for this pass and the pipeline is keyed on no depth
-		//	format. Visualiser frames only; the mounted combine below keeps
-		//	rt_Depth attached for its stencil test.
-		RCache.set_ZB(nullptr);
-		RCache.set_States(g_scene_debug_state);
-		RCache.set_VS(g_comp_vs);
-		RCache.set_PS((ID3DPixelShader*)g_scene_debug_ps, "r5_scene_debug");
-		RCache.set_Constants(&g_comp_table);
-	}
-	else
-	{
-		//	Geometry before the vertex body: the mounted entry declares a real
-		//	input signature and the pipeline is built against the bound
-		//	declaration.
-		RCache.set_States(g_scene_combine.state);
-		RCache.set_Geometry(g_scene_combine.geom);
-		RCache.set_VS(g_scene_combine.vs);
-		RCache.set_PS((ID3DPixelShader*)g_scene_combine.ps, "r5_scene_combine");
-		RCache.set_Constants(&g_scene_combine.table);
-	}
-
-
-	//	The lighting terms, set by name AFTER set_Constants so they override
-	//	whatever the generic standard binders resolved: the values below are
-	//	this pass's own, and the debug arm's embedded table carries no binders
-	//	at all. Every name here is a declaration in the resolved combine
-	//	closure; a missed one leaves the previous pass's value live in the ring.
-	const CEnvDescriptorMixer& E = *g_pGamePersistent->Environment().CurrentEnv;
+//	The lighting terms, set by name AFTER set_Constants so they override
+//	whatever the generic standard binders resolved: the values below are
+//	this pass's own, and the debug arm's embedded table carries no binders
+//	at all. Every name here is a declaration in the resolved combine
+//	closure; a missed one leaves the previous pass's value live in the ring.
+static R5CompositeLight r5_composite_set_light_constants(const CEnvDescriptorMixer& E)
+{
 	//	Sun_dir is the direction the light travels, and the G-buffer normal is
 	//	view-space, so negate into "towards the sun" and rotate into view.
 	Fvector sun_v;
@@ -3288,6 +3227,16 @@ void CRenderTarget::phase_composite()
 	RCache.set_c("ssfx_lightsetup_1", ps_ssfx_lightsetup_1);
 	RCache.set_c("ssfx_florafixes_2", ps_ssfx_florafixes_2);
 
+	return {n, f, r, amb_k, sun_clr, sun_dir_v};
+}
+
+//	The weather this frame's composite was handed, once a second on debug runs.
+static void r5_composite_log_weather(const CEnvDescriptorMixer& E, const R5CompositeLight& light)
+{
+	const float n = light.n, f = light.f, r = light.r, amb_k = light.amb_k;
+	const Fcolor& sun_clr = light.sun_clr;
+	const Fvector& sun_dir_v = light.sun_dir_v;
+
 	//	Fog range record: if fog_far is far beyond the objects that turn white, they are only
 	//	half-fogged and the fault is `lit` being too bright, not the fog blend target. Periodic, not
 	//	one-shot: fog and sky colour track the weather, so a value printed at startup says nothing
@@ -3299,7 +3248,7 @@ void CRenderTarget::phase_composite()
 		auto fog_at = [&](float z) { return (z * r - n * r < 0.f) ? 0.f : ((z * r - n * r > 1.f) ? 1.f : z * r - n * r); };
 		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK fog: near %.1f far %.1f density %.3f | f(300m) %.2f f(575m) %.2f f(900m) %.2f",
 		    n, f, E.fog_density, fog_at(300.f), fog_at(575.f), fog_at(900.f));
-		//	'cubes-prerepoint' on purpose: this runs before the g_env0/g_env1 repoint further down, so it
+		//	'cubes-prerepoint' on purpose: this runs before r5_composite_repoint_env_cubes, so it
 		//	reads what the previous frame's repoint left, not this frame's. The authoritative signal is the
 		//	'VK composite: env=... mixer_env=...' line below the repoint, which also splits mixer-source
 		//	from renderer-repoint state; this one exists to correlate against the ambient colour pushed
@@ -3353,70 +3302,61 @@ void CRenderTarget::phase_composite()
 		    E.fog_color.x, E.fog_color.y, E.fog_color.z,
 		    n, f, E.fog_density, 0.f,
 		    E.hemi_color.x, E.hemi_color.y, E.hemi_color.z);
+}
 
+//	The diagnostic's own selector and the engine-owned globals any mounted
+//	G-buffer consumer needs. This pass has no blender, so no standard binder
+//	ever fires for it, and the resolved decode reads all three: an unset name
+//	leaves the previous pass's block live in the ring rather than reading
+//	zero. Uploaded by name and unconditionally - a name the resolved closure
+//	does not declare costs nothing, and which names it declares is the
+//	closure's decision, not this call site's.
+void CRenderTarget::composite_set_debug_constants()
+{
+	//	X is the mode; y tells the occlusion mode which producer is live: 1 when the SSFX AO and IL
+	//	producers both run with their targets, the HudMask target exists and SSFX fog is on.
+	const bool ssfx_occ_live = !Device.m_SecondViewport.IsSVPFrame() &&
+	                           RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.f &&
+	                           m_ssfxao_ready && rt_ssfx_temp &&
+	                           RImplementation.o.ssfx_il && ps_ssfx_il.x > 0.f && ps_ssfx_il.y > 0.f &&
+	                           m_ssfxil_ready && rt_ssfx_temp2 &&
+	                           rt_MotionVectors && ps_ssfx_fog.x > 0.f;
+	RCache.set_c("dbg_params", float(r__vkdebug_gbuffer), ssfx_occ_live ? 1.f : 0.f, 0.f, 0.f);
+	const float dbg_sw = float(Device.dwWidth), dbg_sh = float(Device.dwHeight);
+	RCache.set_c("screen_res", dbg_sw, dbg_sh, 1.f / dbg_sw, 1.f / dbg_sh);
+	//	R4's binder_pos_decompress_params formula (r4.cpp/r5.cpp
+	//	cl_pos_decompress_params), NOT 1.f/mProject._22: build_projection_HAT
+	//	(_matrix.h) sets _22 = +cot(fovY/2), the exact negation of R4's
+	//	VertTan = -tan(fovY/2), and the positive sign would mirror gbd.P.xy for
+	//	every read. This copy feeds only the visualiser, not the mounted
+	//	combine.
+	const float dbg_vert_tan = -1.f * tanf(deg2rad(Device.fFOV / 2.f));
+	const float dbg_horz_tan = -dbg_vert_tan / Device.fASPECT;
+	RCache.set_c("pos_decompression_params", dbg_horz_tan, dbg_vert_tan,
+	             (2.f * dbg_horz_tan) / dbg_sw, (2.f * dbg_vert_tan) / dbg_sh);
+	//	This renderer never jitters the render projection, so the offset is
+	//	zero and only the trailing control channels carry a value.
+	RCache.set_c("ssfx_jitter", 0.f, 0.f, ps_ssfx_taa.x, ps_ssfx_taa.w);
+}
 
-	//	The cube tint, verbatim from r4_rendertarget_phase_combine.cpp:
-	//	hemi_color doubled, then doubled again by the hemi lumscale, with the
-	//	weather blend weight in w. The shader squares the product, which is
-	//	why these factors look large on their own.
-	RCache.set_c("env_color",
-	    (E.hemi_color.x * 2.f + EPS) * 2.f * ps_r2_sun_lumscale_hemi,
-	    (E.hemi_color.y * 2.f + EPS) * 2.f * ps_r2_sun_lumscale_hemi,
-	    (E.hemi_color.z * 2.f + EPS) * 2.f * ps_r2_sun_lumscale_hemi,
-	    E.weight);
-	//	The diagnostic's own selector and the engine-owned globals any mounted
-	//	G-buffer consumer needs. This pass has no blender, so no standard binder
-	//	ever fires for it, and the resolved decode reads all three: an unset name
-	//	leaves the previous pass's block live in the ring rather than reading
-	//	zero. Uploaded by name and unconditionally - a name the resolved closure
-	//	does not declare costs nothing, and which names it declares is the
-	//	closure's decision, not this call site's.
-	if (scene_dbg)
-	{
-		//	X is the mode; y tells the occlusion mode which producer is live: 1 when the SSFX AO and IL
-		//	producers both run with their targets, the HudMask target exists and SSFX fog is on.
-		const bool ssfx_occ_live = !Device.m_SecondViewport.IsSVPFrame() &&
-		                           RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0.f &&
-		                           m_ssfxao_ready && rt_ssfx_temp &&
-		                           RImplementation.o.ssfx_il && ps_ssfx_il.x > 0.f && ps_ssfx_il.y > 0.f &&
-		                           m_ssfxil_ready && rt_ssfx_temp2 &&
-		                           rt_MotionVectors && ps_ssfx_fog.x > 0.f;
-		RCache.set_c("dbg_params", float(r__vkdebug_gbuffer), ssfx_occ_live ? 1.f : 0.f, 0.f, 0.f);
-		const float dbg_sw = float(Device.dwWidth), dbg_sh = float(Device.dwHeight);
-		RCache.set_c("screen_res", dbg_sw, dbg_sh, 1.f / dbg_sw, 1.f / dbg_sh);
-		//	R4's binder_pos_decompress_params formula (r4.cpp/r5.cpp
-		//	cl_pos_decompress_params), NOT 1.f/mProject._22: build_projection_HAT
-		//	(_matrix.h) sets _22 = +cot(fovY/2), the exact negation of R4's
-		//	VertTan = -tan(fovY/2), and the positive sign would mirror gbd.P.xy for
-		//	every read. This copy feeds only the visualiser, not the mounted
-		//	combine.
-		const float dbg_vert_tan = -1.f * tanf(deg2rad(Device.fFOV / 2.f));
-		const float dbg_horz_tan = -dbg_vert_tan / Device.fASPECT;
-		RCache.set_c("pos_decompression_params", dbg_horz_tan, dbg_vert_tan,
-		             (2.f * dbg_horz_tan) / dbg_sw, (2.f * dbg_vert_tan) / dbg_sh);
-		//	This renderer never jitters the render projection, so the offset is
-		//	zero and only the trailing control channels carry a value.
-		RCache.set_c("ssfx_jitter", 0.f, 0.f, ps_ssfx_taa.x, ps_ssfx_taa.w);
-	}
-
-	//	The cube aliases own no surface of their own. The weather mixer holds the blended sky cubes and
-	//	swaps them as the weather moves, so the surfaces are re-pointed every frame, as R4 does with
-	//	t_envmap_0/1 in its combine; a surface captured at init goes stale on the next blend. Left
-	//	unset, both slots resolve to the 1x1 black fallback, every ambient sample reads zero, and all
-	//	lit geometry turns black while the sky (a separate layer) still looks correct: a whole-frame
-	//	failure that presents as a lighting bug.
-	//	Diagnostics split mixer-source from renderer-repoint state: only the 'VK ambient...
-	//	cubes-prerepoint' line far above reads g_env0/g_env1 before this repoint (labelled,
-	//	non-authoritative). The envcube self-check block below runs AFTER the repoint, so its
-	//	img/view/DIFFERS-vs-same fields reflect this frame. dbg_mixer_e0/e1 (and their AND,
-	//	dbg_env_bound) are the mixer's own sky_r_textures_env surfaces, read fresh before surface_set:
-	//	the 'mixer_env' of the composite log below; the post-repoint g_env0/g_env1 state is read inline
-	//	at that log call and labelled 'env'. Together they discriminate: mixer bound with g_env MISSING
-	//	pins the renderer-side repoint (surface_set below) as broken; mixer MISSING pins the weather
-	//	mixer (CEnvDescriptor::sky_texture_env / dxEnvDescriptorMixerRender::lerp,
-	//	dxEnvironmentRender.cpp) as never having had a real cube to hand over.
-	bool dbg_env_bound = false;
-	bool dbg_mixer_e0 = false, dbg_mixer_e1 = false;
+//	The cube aliases own no surface of their own. The weather mixer holds the blended sky cubes and
+//	swaps them as the weather moves, so the surfaces are re-pointed every frame, as R4 does with
+//	t_envmap_0/1 in its combine; a surface captured at init goes stale on the next blend. Left
+//	unset, both slots resolve to the 1x1 black fallback, every ambient sample reads zero, and all
+//	lit geometry turns black while the sky (a separate layer) still looks correct: a whole-frame
+//	failure that presents as a lighting bug.
+//	Diagnostics split mixer-source from renderer-repoint state: only the 'VK ambient...
+//	cubes-prerepoint' line of r5_composite_log_weather reads g_env0/g_env1 before this repoint
+//	(labelled, non-authoritative). r5_composite_log_envcubes runs AFTER the repoint, so its
+//	img/view/DIFFERS-vs-same fields reflect this frame. mixer_e0/mixer_e1 report whether the mixer's
+//	own sky_r_textures_env surfaces exist, read fresh before surface_set: together they are the
+//	'mixer_env' of r5_composite_log_probe; the post-repoint g_env0/g_env1 state is read inline at
+//	that log call and labelled 'env'. Together they discriminate: mixer bound with g_env MISSING
+//	pins the renderer-side repoint (surface_set below) as broken; mixer MISSING pins the weather
+//	mixer (CEnvDescriptor::sky_texture_env / dxEnvDescriptorMixerRender::lerp,
+//	dxEnvironmentRender.cpp) as never having had a real cube to hand over.
+static void r5_composite_repoint_env_cubes(const CEnvDescriptorMixer& E, bool& mixer_e0, bool& mixer_e1)
+{
 	if (E.m_pDescriptorMixer)
 	{
 		dxEnvDescriptorMixerRender& mixer =
@@ -3429,9 +3369,8 @@ void CRenderTarget::phase_composite()
 			g_env1.create(r2_T_envs1);
 		ID3DBaseTexture* e0 = mixer.sky_r_textures_env[0].second->surface_get();
 		ID3DBaseTexture* e1 = mixer.sky_r_textures_env[1].second->surface_get();
-		dbg_mixer_e0 = (e0 != nullptr);
-		dbg_mixer_e1 = (e1 != nullptr);
-		dbg_env_bound = dbg_mixer_e0 && dbg_mixer_e1;
+		mixer_e0 = (e0 != nullptr);
+		mixer_e1 = (e1 != nullptr);
 		g_env0->surface_set(e0);
 		g_env1->surface_set(e1);
 		//	surface_get AddRefs on R5 as on D3D, so the caller owes a release. Spelled through the registry
@@ -3441,14 +3380,18 @@ void CRenderTarget::phase_composite()
 		TexturesVK.Release(e0);
 		TexturesVK.Release(e1);
 	}
-	//	The env-cube state both consumer paths bind, dumped together so a defect report pins the blame
-	//	in one place. The composite samples env_s0/env_s1 along the world normal (upper hemisphere
-	//	only); water.ps samples the same cubes along the reflection vector, which at grazing incidence
-	//	lands in the cube's lower hemisphere. The sampler and the view are what this renderer
-	//	controls; the cube content is the loader's. Wall-clock throttled like the lines above. After
-	//	the g_env0/g_env1 repoint, so 'img'/'view' are this frame's state; the identity check against
-	//	the mixer's own textures is the self-check, and DIFFERS means the slot is not reading the
-	//	weather cube at all.
+}
+
+//	The env-cube state both consumer paths bind, dumped together so a defect report pins the blame
+//	in one place. The composite samples env_s0/env_s1 along the world normal (upper hemisphere
+//	only); water.ps samples the same cubes along the reflection vector, which at grazing incidence
+//	lands in the cube's lower hemisphere. The sampler and the view are what this renderer
+//	controls; the cube content is the loader's. Wall-clock throttled like the weather lines. After
+//	the g_env0/g_env1 repoint, so 'img'/'view' are this frame's state; the identity check against
+//	the mixer's own textures is the self-check, and DIFFERS means the slot is not reading the
+//	weather cube at all.
+static void r5_composite_log_envcubes(const CEnvDescriptorMixer& E)
+{
 	static u32 envcube_logged = 0;
 	if (RenderDebug::Enabled() && RenderDebug::Throttled(envcube_logged, 1000))
 	{
@@ -3606,6 +3549,161 @@ void CRenderTarget::phase_composite()
 			}
 		}
 	}
+}
+
+//	Debug runs only (RenderDebug::Enabled()), throttled to ~1/s. It separates the independent ways
+//	this pass can emit a black lit frame while forward-drawn layers survive: env=0 both cube
+//	aliases (g_env0/g_env1, what the composite and water shaders sample) fell back to the 1x1 black
+//	texture AFTER this frame's repoint, so every ambient sample reads zero. mixer_env=0 the weather
+//	mixer had no real cube to hand over this frame (content/load order, not this renderer).
+//	mixer_env=1 with env=0 pins the repoint (its surface_set) as the failure. lum=0 the metered
+//	scale is dead and the shader is on the fallback exposure (adaptation lost, not blackness by
+//	itself). smask=0 no sun cascade drew. One dark frame is consistent with any of them and each
+//	has a different fix.
+static void r5_composite_log_probe(bool mixer_e0, bool mixer_e1, BOOL lum_ready)
+{
+	if (RenderDebug::Enabled())
+	{
+		static u32 last_composite_probe = 0;
+		if (RenderDebug::Throttled(last_composite_probe, 1000))
+			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK composite: env=%d (g_env0=%s g_env1=%s) mixer_env=%d (e0=%s e1=%s) | lum=%d | mid=%.3f | smask=0x%x | gbuf=%d",
+			    ((g_env0 && g_env0->surface_get_raw()) && (g_env1 && g_env1->surface_get_raw())) ? 1 : 0,
+			    (g_env0 && g_env0->surface_get_raw()) ? "bound" : "MISSING",
+			    (g_env1 && g_env1->surface_get_raw()) ? "bound" : "MISSING",
+			    (mixer_e0 && mixer_e1) ? 1 : 0,
+			    mixer_e0 ? "bound" : "MISSING", mixer_e1 ? "bound" : "MISSING",
+			    lum_ready ? 1 : 0, ps_r2_tonemap_middlegray,
+			    RImplementation.m_smap_active_mask, r__vkdebug_gbuffer);
+	}
+}
+
+void CRenderTarget::phase_composite()
+{
+	if (!Valid())
+		return;
+
+	//	Ends the scene scope, which moves the G-buffer targets to shader-read. With the bloom set alive
+	//	the composite writes its dual output offscreen (the LDR frame and the pre-curve high image) and
+	//	phase_combine_final owns the swapchain; without it the composite reopens on the swapchain image
+	//	directly. Reopened on LOAD over the pair the combine staging already cleared: the sky this pass
+	//	blends against sits in slot 0, and the scene depth-stencil is attached because the pass tests
+	//	the geometry stencil written during the G-buffer phase. Nothing is cleared and no depth clear
+	//	is armed: either would discard what the pass reads.
+	if (m_bloom_ok)
+	{
+		RCache.set_RT(rt_scene->pRT, 0);
+		RCache.set_RT(rt_bloom_src->pRT, 1);
+		RCache.set_RT(nullptr, 2);
+		RCache.set_RT(nullptr, 3);
+		RCache.set_ZB_Read(rt_Depth->pZRT);
+	}
+	else
+		RCache.set_RT_present();
+
+	//	TWO ARMS, and only one of them is a mounted pass. A visualiser frame
+	//	goes to the engine diagnostic pass, which owns every mode; every normal
+	//	frame goes to the mounted combine, which carries no debug branch.
+	const BOOL scene_dbg = r__vkdebug_gbuffer ? TRUE : FALSE;
+	if (scene_dbg)
+	{
+		if (m_scene_debug_failed)
+			return;
+		if (!m_scene_debug_ready)
+		{
+			m_scene_debug_ready = scene_debug_init();
+			if (!m_scene_debug_ready)
+			{
+				m_scene_debug_failed = TRUE;
+				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+				    "VK scene debug: setup failed, visualiser unavailable");
+				return;
+			}
+		}
+	}
+	else
+	{
+		if (m_composite_failed)
+			return;
+		if (!m_composite_ready)
+		{
+			m_composite_ready = composite_init();
+			if (!m_composite_ready)
+			{
+				m_composite_failed = TRUE;
+				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+				    "VK scene combine: setup failed, scene will not reach the screen");
+				return;
+			}
+		}
+	}
+
+	//	R4's own dynamic quad for this element: clip-space corners with the
+	//	noise tiling factor on the second coordinate set.
+	const float comb_scale_X = float(Device.dwWidth) / float(TEX_jitter);
+	const float comb_scale_Y = float(Device.dwHeight) / float(TEX_jitter);
+	u32 comb_offset = 0;
+	if (!scene_dbg)
+	{
+		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_scene_combine.geom.stride(), comb_offset);
+		pv->set(-1.f, 1.f, 0.f, 1.f, 0u, 0.f, comb_scale_Y); pv++;
+		pv->set(-1.f, -1.f, 0.f, 0.f, 0u, 0.f, 0.f); pv++;
+		pv->set(1.f, 1.f, 1.f, 1.f, 0u, comb_scale_X, comb_scale_Y); pv++;
+		pv->set(1.f, -1.f, 1.f, 0.f, 0u, comb_scale_X, 0.f); pv++;
+		RCache.Vertex.Unlock(4, g_scene_combine.geom.stride());
+	}
+
+	if (scene_dbg)
+	{
+		//	The visualiser's dbg_scene_depth mode SAMPLES rt_Depth (see
+		//	scene_debug_init), while the staging above attached it to this scope
+		//	as the depth-stencil. The backend has no read-only depth layout, so
+		//	one image was both DEPTH_STENCIL_ATTACHMENT_OPTIMAL (attachment) and
+		//	SHADER_READ_ONLY_OPTIMAL (descriptor) in the same pass, which
+		//	validation reports as VUID-vkCmdDraw-imageLayout-00344. The pass
+		//	neither tests nor writes depth/stencil (scene_debug_init's state
+		//	disables all three), so drop the attachment: the image then rests in
+		//	shader-read for this pass and the pipeline is keyed on no depth
+		//	format. Visualiser frames only; the mounted combine below keeps
+		//	rt_Depth attached for its stencil test.
+		RCache.set_ZB(nullptr);
+		RCache.set_States(g_scene_debug.state);
+		RCache.set_VS(g_comp_vs);
+		RCache.set_PS((ID3DPixelShader*)g_scene_debug.ps, "r5_scene_debug");
+		RCache.set_Constants(&g_scene_debug.table);
+	}
+	else
+	{
+		//	Geometry before the vertex body: the mounted entry declares a real
+		//	input signature and the pipeline is built against the bound
+		//	declaration.
+		RCache.set_States(g_scene_combine.state);
+		RCache.set_Geometry(g_scene_combine.geom);
+		RCache.set_VS(g_scene_combine.vs);
+		RCache.set_PS((ID3DPixelShader*)g_scene_combine.ps, "r5_scene_combine");
+		RCache.set_Constants(&g_scene_combine.table);
+	}
+
+	const CEnvDescriptorMixer& E = *g_pGamePersistent->Environment().CurrentEnv;
+	const R5CompositeLight light = r5_composite_set_light_constants(E);
+	r5_composite_log_weather(E, light);
+
+	//	The cube tint, verbatim from r4_rendertarget_phase_combine.cpp:
+	//	hemi_color doubled, then doubled again by the hemi lumscale, with the
+	//	weather blend weight in w. The shader squares the product, which is
+	//	why these factors look large on their own.
+	RCache.set_c("env_color",
+	    (E.hemi_color.x * 2.f + EPS) * 2.f * ps_r2_sun_lumscale_hemi,
+	    (E.hemi_color.y * 2.f + EPS) * 2.f * ps_r2_sun_lumscale_hemi,
+	    (E.hemi_color.z * 2.f + EPS) * 2.f * ps_r2_sun_lumscale_hemi,
+	    E.weight);
+
+	if (scene_dbg)
+		composite_set_debug_constants();
+
+	bool mixer_e0 = false, mixer_e1 = false;
+	r5_composite_repoint_env_cubes(E, mixer_e0, mixer_e1);
+	r5_composite_log_envcubes(E);
+	r5_composite_log_probe(mixer_e0, mixer_e1, m_lum_ready);
 
 	//	[m_lum_cur ^ 1], NOT [m_lum_cur]: the slot phase_frame_begin pointed t_LUM_dest at, so the sky
 	//	and the geometry are exposed by the same scale. Reading the other entry would leave the sky one
@@ -3615,34 +3713,11 @@ void CRenderTarget::phase_composite()
 	//	because it meters this pass's own output) and flips the parity as its last act, so next frame
 	//	both readers land on what it just wrote. R4's arrangement: sky2.vs and combine_1 read one
 	//	scale, and the luminance chain that produces the next one runs downstream of both.
-	//	Debug runs only (RenderDebug::Enabled()), throttled to ~1/s. It separates the independent ways
-	//	this pass can emit a black lit frame while forward-drawn layers survive: env=0 both cube
-	//	aliases (g_env0/g_env1, what the composite and water shaders sample) fell back to the 1x1 black
-	//	texture AFTER this frame's repoint, so every ambient sample reads zero. mixer_env=0 the weather
-	//	mixer had no real cube to hand over this frame (content/load order, not this renderer).
-	//	mixer_env=1 with env=0 pins the repoint (surface_set above) as the failure. lum=0 the metered
-	//	scale is dead and the shader is on the fallback exposure (adaptation lost, not blackness by
-	//	itself). smask=0 no sun cascade drew. One dark frame is consistent with any of them and each
-	//	has a different fix.
-	if (RenderDebug::Enabled())
-	{
-		static u32 last_composite_probe = 0;
-		if (RenderDebug::Throttled(last_composite_probe, 1000))
-			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK composite: env=%d (g_env0=%s g_env1=%s) mixer_env=%d (e0=%s e1=%s) | lum=%d | mid=%.3f | smask=0x%x | gbuf=%d",
-			    ((g_env0 && g_env0->surface_get_raw()) && (g_env1 && g_env1->surface_get_raw())) ? 1 : 0,
-			    (g_env0 && g_env0->surface_get_raw()) ? "bound" : "MISSING",
-			    (g_env1 && g_env1->surface_get_raw()) ? "bound" : "MISSING",
-			    dbg_env_bound ? 1 : 0,
-			    dbg_mixer_e0 ? "bound" : "MISSING", dbg_mixer_e1 ? "bound" : "MISSING",
-			    m_lum_ready ? 1 : 0, ps_r2_tonemap_middlegray,
-			    RImplementation.m_smap_active_mask, r__vkdebug_gbuffer);
-	}
-
 	//	The exposure entry the mounted arm reads; the diagnostic has its own
 	//	single list and no parity to pick.
 	if (scene_dbg)
 	{
-		RCache.set_Textures(g_scene_debug_tex);
+		RCache.set_Textures(g_scene_debug.tex);
 		//	The diagnostic body draws the vertex-id fullscreen triangle it was
 		//	written for; it declares no vertex input.
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
@@ -3733,11 +3808,11 @@ BOOL CRenderTarget::composite_bloom_init()
 	struct BloomStage { SVS** vs; VkShaderModule* ps; R_constant_table* table;
 	                    LPCSTR vs_name; LPCSTR ps_name; LPCSTR dbg; };
 	const BloomStage stages[3] = {
-		{&g_bloom_build_vs, &g_bloom_build_ps, &g_bloom_build_table,
+		{&g_bloom_build.vs, &g_bloom_build.ps, &g_bloom_build.table,
 		 "stub_notransform_build", "bloom_build", "r5_bloom_build"},
-		{&g_bloom_filter_vs, &g_bloom_filter_ps, &g_bloom_filter_table,
+		{&g_bloom_filter.vs, &g_bloom_filter.ps, &g_bloom_filter.table,
 		 "stub_notransform_filter", "bloom_filter", "r5_bloom_filter"},
-		{&g_bloom_fast_vs, &g_bloom_fast_ps, &g_bloom_fast_table,
+		{&g_bloom_fast.vs, &g_bloom_fast.ps, &g_bloom_fast.table,
 		 "stub_notransform_build", "bloom_filter_f", "r5_bloom_fast"},
 	};
 	for (const BloomStage& s : stages)
@@ -3757,35 +3832,22 @@ BOOL CRenderTarget::composite_bloom_init()
 	//	hotter and laggier than DX11's. f_bloom_factor still rides b_params.w as R4 sends it. All
 	//	three are the plain no-blend fixed-function recipe, and r5_pp_prog_samplers programs each
 	//	reflected bank sampler at its own slot with R4's semantics (smp_rtlinear = LINEAR/CLAMP).
-	if (!r5_pp_fixed_function_state(g_bloom_build_table, "smp_rtlinear", g_bloom_build_state) ||
-	    !r5_pp_fixed_function_state(g_bloom_filter_table, "smp_rtlinear", g_bloom_filter_state) ||
-	    !r5_pp_fixed_function_state(g_bloom_fast_table, "smp_rtlinear", g_bloom_fast_state))
+	if (!r5_pp_fixed_function_state(g_bloom_build.table, "smp_rtlinear", g_bloom_build.state) ||
+	    !r5_pp_fixed_function_state(g_bloom_filter.table, "smp_rtlinear", g_bloom_filter.state) ||
+	    !r5_pp_fixed_function_state(g_bloom_fast.table, "smp_rtlinear", g_bloom_fast.state))
 		return FALSE;
-	if (!g_bloom_build_state || !g_bloom_filter_state || !g_bloom_fast_state)
+	if (!g_bloom_build.state || !g_bloom_filter.state || !g_bloom_fast.state)
 		return FALSE;
 
-	auto bind_rt = [](R_constant_table& table, STextureList*& list, LPCSTR name, ref_rt& rt) -> BOOL
-	{
-		R_constant* C = table.get(name);
-		if (!C)
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK bloom: '%s' missing from reflection", name);
-			return FALSE;
-		}
-		if (!list)
-			list = xr_new<STextureList>();
-		r5_bind_tex(*list, *C, rt->pTexture);
-		return TRUE;
-	};
 	//	Build reads the high image; the filters ping-pong the chain. The fast pair names its chain read
 	//	s_image (R4's name).
-	if (!bind_rt(g_bloom_build_table, g_bloom_build_tex, "s_image", rt_bloom_src))
+	if (!r5_bind_required_rt(g_bloom_build.table, g_bloom_build.tex, "bloom", "s_image", rt_bloom_src))
 		return FALSE;
-	if (!bind_rt(g_bloom_filter_table, g_bloom_filter_tex[0], "s_bloom", rt_bloom_1) ||
-	    !bind_rt(g_bloom_filter_table, g_bloom_filter_tex[1], "s_bloom", rt_bloom_2))
+	if (!r5_bind_required_rt(g_bloom_filter.table, g_bloom_filter.tex[0], "bloom", "s_bloom", rt_bloom_1) ||
+	    !r5_bind_required_rt(g_bloom_filter.table, g_bloom_filter.tex[1], "bloom", "s_bloom", rt_bloom_2))
 		return FALSE;
-	if (!bind_rt(g_bloom_fast_table, g_bloom_fast_tex[0], "s_image", rt_bloom_1) ||
-	    !bind_rt(g_bloom_fast_table, g_bloom_fast_tex[1], "s_image", rt_bloom_2))
+	if (!r5_bind_required_rt(g_bloom_fast.table, g_bloom_fast.tex[0], "bloom", "s_image", rt_bloom_1) ||
+	    !r5_bind_required_rt(g_bloom_fast.table, g_bloom_fast.tex[1], "bloom", "s_image", rt_bloom_2))
 		return FALSE;
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK bloom: chain ready");
@@ -3819,7 +3881,7 @@ void CRenderTarget::phase_bloom()
 	f_bloom_factor = .9f * f_bloom_factor + .1f * ps_r2_ls_bloom_speed * Device.fTimeDelta;
 	const float s = ps_r2_ls_bloom_threshold;
 
-	if (!g_bloom_build_vs || !g_bloom_filter_vs || !g_bloom_fast_vs || !g_bloom_geom_ready)
+	if (!g_bloom_build.vs || !g_bloom_filter.vs || !g_bloom_fast.vs || !g_bloom_geom_ready)
 		return;
 
 	//	R4 uses EPS here, not 0 - r4_rendertarget_phase_bloom.cpp writes
@@ -3848,12 +3910,12 @@ void CRenderTarget::phase_bloom()
 		r5_fill_build_quad(tw, th, EPS, a0, a1, a2, a3, Offset);
 
 		r5_set_single_RT(rt_bloom_1->pRT, nullptr);
-		RCache.set_States(g_bloom_build_state);
+		RCache.set_States(g_bloom_build.state);
 		RCache.set_Geometry(g_bloom_build_geom);
-		RCache.set_VS(g_bloom_build_vs);
-		RCache.set_PS((ID3DPixelShader*)g_bloom_build_ps, "r5_bloom_build");
-		RCache.set_Constants(&g_bloom_build_table);
-		RCache.set_Textures(g_bloom_build_tex);
+		RCache.set_VS(g_bloom_build.vs);
+		RCache.set_PS((ID3DPixelShader*)g_bloom_build.ps, "r5_bloom_build");
+		RCache.set_Constants(&g_bloom_build.table);
+		RCache.set_Textures(g_bloom_build.tex);
 		RCache.set_c("b_params", s, s, s, f_bloom_factor);
 		r5_bloom_stream_res(tw, th);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
@@ -3865,7 +3927,7 @@ void CRenderTarget::phase_bloom()
 	//	a low-passed frame, close on the average but wrong on the small bright highlights adaptation
 	//	exists to react to.
 	//
-	//	Its own census slot (R5P_lum in r5.h), not folded into bloom's: it is three more full pipeline
+	//	Its own census slot (R5P_lum in r5_phase.h), not folded into bloom's: it is three more full pipeline
 	//	setups plus a 256x256 -> 64 -> 8 -> 1 reduction that runs every frame whatever the scene
 	//	holds, which is the cost shape the census exists to name. R5_PHASE nests, so bloom's slot has
 	//	this subtracted out.
@@ -3909,12 +3971,12 @@ void CRenderTarget::phase_bloom()
 		for (u32 pass = 0; pass < 2; ++pass)
 		{
 			r5_set_single_RT((pass ? rt_bloom_1 : rt_bloom_2)->pRT, nullptr);
-			RCache.set_States(g_bloom_fast_state);
+			RCache.set_States(g_bloom_fast.state);
 			RCache.set_Geometry(g_bloom_build_geom);
-			RCache.set_VS(g_bloom_fast_vs);
-			RCache.set_PS((ID3DPixelShader*)g_bloom_fast_ps, "r5_bloom_fast");
-			RCache.set_Constants(&g_bloom_fast_table);
-			RCache.set_Textures(g_bloom_fast_tex[pass]);
+			RCache.set_VS(g_bloom_fast.vs);
+			RCache.set_PS((ID3DPixelShader*)g_bloom_fast.ps, "r5_bloom_fast");
+			RCache.set_Constants(&g_bloom_fast.table);
+			RCache.set_Textures(g_bloom_fast.tex[pass]);
 			r5_bloom_stream_res(bw, bh);
 			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 		}
@@ -3962,12 +4024,12 @@ void CRenderTarget::phase_bloom()
 		r5_fill_filter_quad(bw, bh, EPS, ring, true, Offset);
 
 		r5_set_single_RT((pass ? rt_bloom_1 : rt_bloom_2)->pRT, nullptr);
-		RCache.set_States(g_bloom_filter_state);
+		RCache.set_States(g_bloom_filter.state);
 		RCache.set_Geometry(g_bloom_filter_geom);
-		RCache.set_VS(g_bloom_filter_vs);
-		RCache.set_PS((ID3DPixelShader*)g_bloom_filter_ps, "r5_bloom_filter");
-		RCache.set_Constants(&g_bloom_filter_table);
-		RCache.set_Textures(g_bloom_filter_tex[pass]);
+		RCache.set_VS(g_bloom_filter.vs);
+		RCache.set_PS((ID3DPixelShader*)g_bloom_filter.ps, "r5_bloom_filter");
+		RCache.set_Constants(&g_bloom_filter.table);
+		RCache.set_Textures(g_bloom_filter.tex[pass]);
 		r5_bloom_stream_res(bw, bh);
 		RCache.set_ca("weight", 0, w0);
 		RCache.set_ca("weight", 1, w1);
@@ -3976,32 +4038,22 @@ void CRenderTarget::phase_bloom()
 }
 
 
-//	Retires everything the composite family and the post chain own: shader
-//	modules, reflected tables, texture lists, geometry references and registry
-//	textures. Every module here is a device object and must not outlive the
-//	device; every list names a target the next create replaces.
-//
-//	ORDER REQUIREMENT: the shared vertex-module pool is drained first. After
-//	that drain each pass's own vertex handle is a dangling pointer and may only
-//	be cleared, never released a second time.
+//	Retires what the composite family and the post chain own beside their R5Pass
+//	objects, which Destroy has already released: the shared vertex modules,
+//	geometry references and textures. Every module here is a device object and
+//	must not outlive the device.
 static void r5_composite_shutdown()
 {
-	//	The mounted scene combine retires with the composite family it
-	//	replaced; its vertex handle is only nulled, the pool owns the module.
 	r5_scene_combine_shutdown();
 
 	if (g_comp_vs)
 		g_comp_vs->~SVS();	//	unmanaged: module back through HWVK, members freed
 	g_comp_vs = nullptr;
-	r5_destroy_module(g_scene_debug_ps);
-	xr_delete(g_scene_debug_tex);
-	r5_release_state(g_scene_debug_state);
 	g_env0 = 0;
 	g_env1 = 0;
 	r5_accum_release_textures();
 
-	//	Drains the shared vertex-module pool. Must precede every per-pass handle
-	//	clear below.
+	//	Drains the shared vertex-module pool.
 	r5_adapter_vs_shutdown();
 	//	The shared screen-space, metering and bloom vertex streams. Only the
 	//	geometry references are dropped: the vertex and index buffers are the
@@ -4011,47 +4063,14 @@ static void r5_composite_shutdown()
 	r5_screen_geom_destroy();
 	r5_bloom_geom_destroy();
 
-	//	Metering. The pixel module is this arm's to destroy; the vertex handle
-	//	points into the pool already drained, and the state is released here
-	//	(vkState is heap-allocated by vkState::Create, not placement-new'd).
-	for (R5_LumPass* pass : {&g_lum_build, &g_lum_mid, &g_lum_final})
-	{
-		r5_destroy_module(pass->ps);
-		pass->vs = nullptr;
-		r5_release_state(pass->state);
-		pass->table.clear();
-		for (STextureList*& list : pass->tex)
-			xr_delete(list);
-	}
-
 	r5_accum_release_lights();
-	//	After the accumulation lists above, which hold references to both.
+	//	The pass texture lists that held references to these are already gone.
 	s_white.destroy();
 	s_black.destroy();
-	for (VkShaderModule* m : {&g_bloom_build_ps, &g_bloom_filter_ps, &g_bloom_fast_ps})
-		r5_destroy_module(*m);
-	g_bloom_build_table.clear();
-	g_bloom_filter_table.clear();
-	g_bloom_fast_table.clear();
-	xr_delete(g_bloom_build_tex);
-	for (STextureList*& list : g_bloom_filter_tex)
-		xr_delete(list);
-	for (STextureList*& list : g_bloom_fast_tex)
-		xr_delete(list);
-	r5_release_state(g_bloom_build_state);
-	r5_release_state(g_bloom_filter_state);
-	r5_release_state(g_bloom_fast_state);
-	g_bloom_build_vs = nullptr;
-	g_bloom_filter_vs = nullptr;
-	g_bloom_fast_vs = nullptr;
 
 	r5_pp_release_final();
 
 	r5_accum_release_rain();
-
-	//	Reflection shared by the fullscreen vertex shader and the composite
-	//	pixel bodies; release before the device does.
-	g_comp_table.clear();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -4081,7 +4100,7 @@ static r5_blit_side r5_rest_side(VkImage image, u32 w, u32 h)
 //	acquired swapchain image in presentation mode, or the offscreen final-frame target on a
 //	presentation-suppressed (SVP) frame (CRenderDeviceRenderR5::Begin's latch).
 //	COLOR_ATTACHMENT_OPTIMAL in both cases, last written by a draw: SetFrameTarget's Transition()
-//	(vkRenderTarget.cpp) puts the offscreen target there on entry, and neither mode leaves it any
+//	(vkRenderScope.cpp) puts the offscreen target there on entry, and neither mode leaves it any
 //	other way while the frame is recording. MUST be handed back in that layout: the UI/console
 //	draws that inherit the reopened scope, r5_output_grade_apply() (which skips itself on an
 //	offscreen frame) and the present barrier (presentation mode only) all assume it. The same side

@@ -26,42 +26,23 @@ float r5_vp_depth_max = 1.f;
 #include "vkRenderTarget.h"
 #include "vkLog.h"
 #include "vkGpuProfiler.h" // push-descriptor / barrier counters
+#include "vkDraw_internal.h"
 
 VK_DrawStats DrawStatsVK;
 
-static CResourceManager* s_resource_manager = nullptr;
+CResourceManager* r5_vk_resource_manager = nullptr;
 
 //	Every texture the name lookup has returned, held until the resource manager changes: cached
 //	descriptor ways keep the bare CTexture* across draws, and another thread may drop the last
 //	other reference at any time. Render thread only.
-static xr_vector<ref_texture> s_named_textures;
+xr_vector<ref_texture> r5_vk_named_textures;
 static void r5_desc_ways_invalidate();
 
 void VK_SetResourceManager(CResourceManager* rm)
 {
 	r5_desc_ways_invalidate();
-	s_named_textures.clear();
-	s_resource_manager = rm;
-}
-
-//	Find-only resolution of a shader-declared texture name, then, for a sampled image, of the
-//	shader bus alias behind a `bus_<id>` name.
-static CTexture* r5_find_named_texture(LPCSTR name, bool sampled)
-{
-	ref_texture found;
-	if (s_resource_manager)
-		found = s_resource_manager->FindTexture(name);
-	//	A shader-bus lane declared `Texture2D bus_<id>` that no blender list bound reads its
-	//	`$user$bus_<id>` alias.
-	if (!found && sampled)
-		found = r5_bus_alias_texture(name);
-	if (!found)
-		return nullptr;
-	for (const ref_texture& held : s_named_textures)
-		if (held == found)
-			return found._get();
-	s_named_textures.push_back(found);
-	return found._get();
+	r5_vk_named_textures.clear();
+	r5_vk_resource_manager = rm;
 }
 
 
@@ -480,91 +461,16 @@ void vk_draw_state_invalidate()
 	s_draw_cache.cmd = VK_NULL_HANDLE;
 }
 
-// Fills `w` (and `info`, for a non-texel type) for one buffer resource the
-// draw/dispatch paths have no binder for. With robustness2 nullDescriptor the
-// write is a null descriptor (reads return 0 and writes are discarded, like
-// DX11's unbound SRV/UAV); otherwise it names HWVK's 16-byte zeroed dummy.
-// False when the dummy (or the view that type needs) failed to create.
-// pTexelBufferView names a static or an HWVK member, whose address is stable.
-// UNIFORM_BUFFER never reaches here: the reflection walk in vkConstantTable.cpp
-// skips it, so a null range is only ever VK_WHOLE_SIZE on a storage buffer.
-static bool r5_write_unbound_buffer(const VK_BufferBind& bb, VkDescriptorBufferInfo& info, VkWriteDescriptorSet& w)
-{
-	w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-	w.dstBinding = bb.binding;
-	w.dstArrayElement = bb.element;
-	w.descriptorCount = 1;
-	w.descriptorType = bb.type;
-	switch (bb.type)
-	{
-	case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-	case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-	{
-		if (HWVK.has_null_descriptor)
-		{
-			static const VkBufferView s_null_view = VK_NULL_HANDLE;
-			w.pTexelBufferView = &s_null_view;
-			return true;
-		}
-		//	The view's format numeric type must match the shader's Sampled Type
-		//	(bb.elem, from reflection): one float view for Buffer<float*>, an
-		//	R32_UINT view for Buffer<uint*>, an R32_SINT one for Buffer<int*>.
-		//	The same view serves the uniform and the storage descriptor type -
-		//	the buffer carries both usages.
-		const VkBufferView* view;
-		switch (bb.elem)
-		{
-		case R5_VK_ELEM_UINT: view = &HWVK.dummy_texel_view_uint; break;
-		case R5_VK_ELEM_SINT: view = &HWVK.dummy_texel_view_sint; break;
-		default:
-			view = (VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER == bb.type) ? &HWVK.dummy_texel_view_uniform
-			                                                              : &HWVK.dummy_texel_view_storage;
-			break;
-		}
-		w.pTexelBufferView = view;
-		return VK_NULL_HANDLE != *view;
-	}
-	default:
-		w.pBufferInfo = &info;
-		if (HWVK.has_null_descriptor)
-		{
-			info = {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
-			return true;
-		}
-		info = {HWVK.dummy_buffer, 0, VK_WHOLE_SIZE};
-		return VK_NULL_HANDLE != HWVK.dummy_buffer;
-	}
-}
-
 // Live texel buffers. The shader bus (r5_bus_buffers.cpp, xrRenderPC_R5, which this layer cannot
 // include) registers a resolver; the draw and dispatch paths ask it for the VkBufferView behind each
 // Buffer<T> / RWBuffer<T> binding before falling back to HWVK's dummy view. The answer is a function of
 // the bound alias CTexture's name, the declaring name and the binding's shape; the resolver matches the
 // names ($user$busbuf_<id>, $user$busbufu_<id>, bus_<id>), which r5_is_bus_buffer_bind mirrors.
-static VK_TexelBufferResolver s_texel_resolver = nullptr;
+VK_TexelBufferResolver r5_vk_texel_resolver = nullptr;
 
 void vk_set_texel_buffer_resolver(VK_TexelBufferResolver fn)
 {
-	s_texel_resolver = fn;
-}
-
-// TRUE with `out` filled when the resolver has a live view for this binding.
-// `bound` is the CTexture the blender recorded at the binding's slot (null for
-// none); a name-only lookup still runs when it is null.
-static bool r5_resolve_texel_bind(const VK_BufferBind& bb, const CTexture* bound, VK_TexelBufferBinding& out)
-{
-	out = VK_TexelBufferBinding();
-	if (!s_texel_resolver ||
-	    (VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER != bb.type && VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER != bb.type))
-		return false;
-	if (!s_texel_resolver(bound ? bound->cName.c_str() : nullptr, bb.name.c_str(), bb.type, bb.elem,
-	                      bb.components, out) ||
-	    VK_NULL_HANDLE == out.view)
-	{
-		out = VK_TexelBufferBinding();
-		return false;
-	}
-	return true;
+	r5_vk_texel_resolver = fn;
 }
 
 // TRUE for a binding the shader bus owns: the lane alias the blender bound
@@ -575,26 +481,6 @@ static bool r5_is_bus_buffer_bind(const VK_BufferBind& bb, const CTexture* bound
 {
 	return (bound && 0 == strncmp(bound->cName.c_str(), "$user$busbuf", 12)) ||
 	       0 == strncmp(bb.name.c_str(), "bus_", 4);
-}
-
-// Fills `w` for one buffer bind with the live view when the resolver has one
-// (the view is copied into `view_slot`, whose address the write names), else
-// with the unbound write. `live` carries the fingerprint (zero when unbound).
-static bool r5_write_buffer_bind(const VK_BufferBind& bb, const CTexture* bound, VkDescriptorBufferInfo& info,
-                                 VkBufferView& view_slot, VkWriteDescriptorSet& w, VK_TexelBufferBinding& live)
-{
-	if (r5_resolve_texel_bind(bb, bound, live))
-	{
-		w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-		w.dstBinding = bb.binding;
-		w.dstArrayElement = bb.element;
-		w.descriptorCount = 1;
-		w.descriptorType = bb.type;
-		view_slot = live.view;
-		w.pTexelBufferView = &view_slot;
-		return true;
-	}
-	return r5_write_unbound_buffer(bb, info, w);
 }
 
 // ---------------------------------------------------------------------------
@@ -639,18 +525,6 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 	case R_constant::VK_DIM_3D: return VK_IMAGE_VIEW_TYPE_3D == view_type;
 	case R5_VK_DIM_2D_ARRAY: return VK_IMAGE_VIEW_TYPE_2D_ARRAY == view_type;
 	default: return VK_IMAGE_VIEW_TYPE_2D == view_type;
-	}
-}
-
-// The shape of a declared image dim, for the unbound-slot messages.
-static LPCSTR r5_dim_name(u16 dim)
-{
-	switch (dim)
-	{
-	case R_constant::VK_DIM_CUBE: return "cube";
-	case R_constant::VK_DIM_3D: return "3D";
-	case R5_VK_DIM_2D_ARRAY: return "2D array";
-	default: return "2D";
 	}
 }
 
@@ -705,7 +579,7 @@ static LPCSTR r5_dim_name(u16 dim)
 //      on every insert and erase). An entry that took this path is marked `name_fallback` with the
 //      generation read before its lookup; the cached result (a texture or null) stays valid only while
 //      the slot is still null, the generation is unchanged and the resolved texture's surface is
-//      unchanged. The object itself stays alive because s_named_textures holds it.
+//      unchanged. The object itself stays alive because r5_vk_named_textures holds it.
 //   9. The live texel-buffer view a Buffer<T> binding resolves to (vk_set_texel_buffer_resolver) and the
 //      slice bound for a StructuredBuffer SRV; see Entry::bind.
 //  10. Whether the open scope has the sampled image bound as a target (VK_RenderScope::BlocksSampling): the
@@ -823,7 +697,7 @@ struct VK_DescAssemblyCache
 		u32 view_token = 0;
 		bool bound_target = false;        // dependency 10: built while `surface` was a target of the open scope
 		BOOL name_fallback = FALSE;       // dependency 8 fired for this entry (slot was null at build; see below)
-		//	s_resource_manager->TextureRegistryGen() read BEFORE the name lookup that
+		//	r5_vk_resource_manager->TextureRegistryGen() read BEFORE the name lookup that
 		//	produced `texture`/`surface` (only meaningful when name_fallback). The
 		//	fallback result stays valid while the CBackend slot is still null AND the
 		//	registry generation still matches this AND the resolved texture's surface
@@ -1032,6 +906,18 @@ struct R5_DescDraw
 	u32 buffer_entry_count = 0;
 };
 
+//	The inputs a sampled image entry was resolved from, for its fingerprint (VK_DescAssemblyCache::Entry). A
+//	SAMPLER entry keeps the defaults, which the clean-check never reads (dependency 6).
+struct R5_SampledInputs
+{
+	CTexture* texture = nullptr;
+	VkImage surface = VK_NULL_HANDLE;
+	bool name_fallback = false;
+	u64 reg_gen = 0;
+	u32 view_token = 0;
+	bool bound_target = false;
+};
+
 //	One draw's per-step state. PrepareDrawVK builds it on its stack and every step reads and fills it; it is a
 //	friend of CBackend (R_Backend.h) so the steps can read the recorded draw state. Nothing in it is a copy of
 //	backend or cache data: `be` and `c` are references, `pso` is the one pipeline entry the draw resolved.
@@ -1068,6 +954,13 @@ struct R5_DrawPrep
 	static BOOL CommitDescriptorList(R5_DescDraw& dd);
 	static BOOL AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64 partial_mask,
 	    u32 partial_buffer_count);
+	//	The parts of that walk, in list order. Each appends at out_count; FALSE = the draw is dropped. The
+	//	last one fills a single image entry for them.
+	static ICF BOOL AssembleConstants(const R5_DescDraw& dd, u32& out_count);
+	static ICF BOOL AssembleImagesAndSamplers(const R5_DescDraw& dd, u32& out_count, u64 partial_mask);
+	static ICF BOOL AssembleBufferResources(const R5_DescDraw& dd, u32& out_count, u64 partial_mask);
+	static ICF void ResolveSampledImage(const R5_DescDraw& dd, const VK_SamplerBind& s, VkDescriptorImageInfo& img,
+	    R5_SampledInputs& fp);
 	//	Resolves one binding's raw inputs off CBackend - shared by the real
 	//	walk below and the clean-check, which is the whole point: both must
 	//	read the exact same thing or the cache could trust a value the walk
@@ -1811,34 +1704,151 @@ static BOOL r5_resolve_block(VK_ConstantBufferShadow& shadow, u32& offset, VkBuf
 	return TRUE;
 }
 
-// The walk that builds the descriptor write list (constants, textures and samplers, buffer resources) into
-// the way `dd.dc`, with one VK_DescAssemblyCache::Entry fingerprint per write. A draw whose cached list
-// validates never calls this, which is the entire saving. Returns FALSE when the draw must be dropped:
-// the constant ring is full, or a binding has no stand-in.
-// Partial mode (partial_mask != 0) walks only the textures, samplers and buffer resources. It re-resolves
-// the sampler, sampled-image and buffer-resource entries whose bit is set in partial_mask (bit i =
-// write/entry index i), through exactly the code a full walk runs for them (same name fallback, view
-// lookup/dim check, MarkUsedThisFrame), and only counts those whose bit is clear. Storage-image entries are
-// written again whatever their bit. The first `partial_buffer_count` entries are the constant-buffer entries
-// a full walk emitted first; they are left untouched (the refresh handles them). Each rewritten entry points
-// back into its own slot of the way's arrays, which are never reallocated or reordered. The caller checks
-// that out_count lands on the old write_count, which proves the walk and the cached list still agree.
-BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64 partial_mask,
-    u32 partial_buffer_count)
+//	Resolves the view and layout of one sampled image binding into `img`, and returns in `fp` what it was
+//	resolved from.
+ICF void R5_DrawPrep::ResolveSampledImage(const R5_DescDraw& dd, const VK_SamplerBind& s, VkDescriptorImageInfo& img,
+    R5_SampledInputs& fp)
+{
+	const CBackend& be = dd.p.be;
+
+	//	DX11 binds only the pass's compiled texture list and the `bus_` lanes. R5 also resolves a
+	//	shader-declared texture name through the resource registry when the pass bound nothing to the slot, an
+	//	intentional divergence: a registered $user$ target reaches a shader whose blender predates it.
+	//	Find-only: a draw-time miss never triggers a disk load.
+	CTexture* t = FindTexture(dd, s.stage, s.slot);
+	if (!t)
+	{
+		fp.name_fallback = true;
+		//	Generation FIRST, lookup second: an insert/erase landing between
+		//	the two leaves fp.reg_gen behind the live value, so the cached
+		//	result fails its next check instead of being trusted.
+		if (r5_vk_resource_manager)
+			fp.reg_gen = r5_vk_resource_manager->TextureRegistryGen();
+		t = r5_find_named_texture(s.name.c_str(), true);
+	}
+	fp.texture = t;
+	//	Token before the surface read: a surface write landing after it leaves
+	//	the fingerprint behind the live token, so it can only read as stale.
+	fp.view_token = t ? t->vk_view_token() : 0;
+	if (t)
+		MarkUsedThisFrame(t); // evaluated for this draw's descriptors - see vkSH_Texture.h
+	fp.surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
+	//	An unbound slot takes the stand-in whose view type matches what the shader declared; a bound one is
+	//	checked the same way: ViewFor substitutes the dim-correct stand-in instead of a real but wrong-typed
+	//	view (VUID-vkCmdDrawIndexed-viewType-07752) and names the pass, stage, constant and slot when it does.
+	//	This walk is the only place all four are in hand at once, so the attribution is filled here.
+	//	CTexture's own view cache is tried first, sparing the registry lock and record probe on every rebuilt
+	//	slot. vk_view_try_get is a seqlock read (loader workers invalidate the entry concurrently): it fails on
+	//	a torn read, a mid-load texture (vk_is_loading) or a surface mismatch, and the registry answers
+	//	instead. Every pSurface write invalidates the entry (vkSH_Texture.cpp).
+	u64 cached_view = 0;
+	u32 cached_type = 0;
+	fp.bound_target = 0 != RenderScopeVK.BlocksSampling(fp.surface);
+	if (fp.bound_target)
+	{
+		//	D3D11 has unbound this view, so the shader reads zero.
+		img.imageView = HWVK.has_null_descriptor ? VK_NULL_HANDLE : TexturesVK.FallbackViewFor(s.dim);
+		//	Keyed one byte into the name: the other slot lines key on the name itself, and sharing that
+		//	key would let one of them silence this one.
+		if (RenderDebug::Enabled() && r5_slot_once(s.name.c_str() + 1))
+			RendererLog(ELogCategory::Descriptor, ELogSeverity::Warning,
+			    ERendererLogVisibility::MainAndDedicated,
+			    "VK slot: '%s' t%u samples '%s', a target of the open scope - reads zero "
+			    "(shader '%s', pass %s)",
+			    s.name.c_str(), s.index, t->cName.c_str(),
+			    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"),
+			    RenderScopeVK.PassName() ? RenderScopeVK.PassName() : "?");
+	}
+	else if (fp.surface && t->vk_view_try_get((ID3DBaseTexture*)fp.surface, cached_view, cached_type) &&
+	    r5_view_type_fits_dim(cached_type, s.dim))
+	{
+		img.imageView = (VkImageView)(uintptr_t)cached_view;
+	}
+	else
+	{
+		VK_ViewSlot who;
+		who.pass = RenderScopeVK.PassName();
+		//	Only these two stages carry a name outside DEBUG (see
+		//	R_Backend.h); the rest report the stage alone.
+		who.shader = (R5_SS_PIXEL == s.stage) ? be.ps_name
+		    : (R5_SS_VERTEX == s.stage) ? be.vs_name : nullptr;
+		who.resource = s.name.c_str();
+		who.texture = t ? t->cName.c_str() : nullptr;
+		who.slot = s.slot;
+		who.stage = s.stage;
+		VkImageViewType resolved_type = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
+		//	Token BEFORE the registry resolve: vk_view_publish drops the fill if
+		//	anything wrote the entry (invalidate / another fill) since.
+		const u32 view_token = fp.surface ? t->vk_view_token() : 0;
+		img.imageView = fp.surface ? TexturesVK.ViewFor(fp.surface, s.dim, &who, &resolved_type)
+		                            : TexturesVK.FallbackViewFor(s.dim);
+		//	Fill only with a real view: resolved_type is MAX_ENUM
+		//	for every stand-in (unknown image, dim mismatch), so
+		//	those keep going through ViewFor and keep logging.
+		//	publish re-checks loading and pSurface under the seqlock, so a
+		//	Load/Unload/seq repoint that started while the view resolved
+		//	never leaves a fill for the old surface behind.
+		u32 published_token = 0;
+		const bool published = fp.surface && VK_NULL_HANDLE != img.imageView &&
+		    VK_IMAGE_VIEW_TYPE_MAX_ENUM != resolved_type &&
+		    r5_view_type_fits_dim(resolved_type, s.dim) &&
+		    t->vk_view_publish((ID3DBaseTexture*)fp.surface, u32(resolved_type),
+		                       (u64)(uintptr_t)img.imageView, view_token, &published_token);
+		//	A winning publish stores exactly the token it reports; fold that in
+		//	only when nothing else wrote since the build-time read
+		//	(view_token == fp.view_token). Any other write leaves the
+		//	fingerprint behind, so the next draw re-resolves.
+		if (published && view_token == fp.view_token)
+			fp.view_token = published_token;
+	}
+	//	The scene depth rests in a read-only depth layout, every other image (the stand-in included) in the
+	//	sampled one. A pure function of the surface and dependency 10: the assembly cache fingerprints no
+	//	layout.
+	img.imageLayout = fp.bound_target ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+	                                  : RenderTargetsVK.GraphicsSampleLayout(fp.surface);
+	if (VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL != img.imageLayout && RenderDebug::Enabled() && t)
+	{
+		const VkImageLayout tracked = RenderTargetsVK.TrackedLayoutOf(fp.surface);
+		if (tracked != img.imageLayout && r5_slot_once(t->cName.c_str()))
+			RendererLog(ELogCategory::Descriptor, ELogSeverity::Error,
+			    ERendererLogVisibility::MainAndDedicated,
+			    "VK desc audit: depth '%s' pushed layout %d but tracked layout is %d (pass %s)",
+			    t->cName.c_str(), int(img.imageLayout), int(tracked),
+			    RenderScopeVK.PassName() ? RenderScopeVK.PassName() : "?");
+	}
+
+	//	Two different silent failures end in the same stand-in: a slot the blender bound whose texture has no
+	//	surface, and a slot the shader declares that the blender never bound. Deduped per slot (r5_slot_once).
+	if (RenderDebug::Enabled() && t && VK_NULL_HANDLE == fp.surface && r5_slot_once(s.name.c_str()))
+	{
+		RendererLog(ELogCategory::Descriptor, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			"VK slot: '%s' t%u is bound to texture '%s' with no surface (shader '%s')",
+		    s.name.c_str(), s.index, t->cName.c_str(),
+		    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"));
+	}
+	else if (RenderDebug::Enabled() && !t && r5_slot_once(s.name.c_str()))
+	{
+		RendererLog(ELogCategory::Descriptor, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			"VK slot: '%s' t%u is declared by the shader but the "
+		    "blender bound no texture there - reads as the %s stand-in "
+		    "(shader '%s')",
+		    s.name.c_str(), s.index,
+		    r5_dim_name(s.dim),
+		    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"));
+	}
+}
+
+//	Every shadow the bound table declares is appended to this frame's
+//	ring slice and named by a descriptor write. Upload and push are
+//	not separable: a slice written now and pushed later would be
+//	overwritten by the next draw's constants before the GPU ever
+//	read it.
+ICF BOOL R5_DrawPrep::AssembleConstants(const R5_DescDraw& dd, u32& out_count)
 {
 	CBackend& be = dd.p.be;
 	VK_DescAssemblyCache& dc = dd.dc;
-	const VK_PipelineManager::Entry& pso = dd.p.pso;
-	const bool partial = 0 != partial_mask;
-	out_count = partial ? partial_buffer_count : 0;
 
-	// --- constants -------------------------------------------------
-	//	Every shadow the bound table declares is appended to this frame's
-	//	ring slice and named by a descriptor write. Upload and push are
-	//	not separable: a slice written now and pushed later would be
-	//	overwritten by the next draw's constants before the GPU ever
-	//	read it.
-	if (!partial && be.ctable && ConstantRingVK.buffer)
+	if (be.ctable && ConstantRingVK.buffer)
 	{
 		for (const R_constant_table::vk_block_record& b : be.ctable->m_VKBlocks)
 		{
@@ -1909,12 +1919,19 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 			++out_count;
 		}
 	}
+	return TRUE;
+}
 
-	// --- textures and samplers --------------------------------------
-	//	Every binding the layout has must be written or the shader reads
-	//	an unwritten push descriptor, so a missing texture becomes the
-	//	1x1 transparent-black fallback and a missing sampler becomes the
-	//	registry's null-sampler stand-in, rather than either being skipped.
+//	Every binding the layout has must be written or the shader reads
+//	an unwritten push descriptor, so a missing texture becomes the
+//	1x1 transparent-black fallback and a missing sampler becomes the
+//	registry's null-sampler stand-in, rather than either being skipped.
+ICF BOOL R5_DrawPrep::AssembleImagesAndSamplers(const R5_DescDraw& dd, u32& out_count, u64 partial_mask)
+{
+	VK_DescAssemblyCache& dc = dd.dc;
+	const VK_PipelineManager::Entry& pso = dd.p.pso;
+	const bool partial = 0 != partial_mask;
+
 	if (pso.samplers)
 	{
 		for (const VK_SamplerBind& s : *pso.samplers)
@@ -1937,14 +1954,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 
 			VkDescriptorImageInfo& img = dc.images[out_count];
 			img = {};
-			//	Fingerprint payload for a SAMPLED_IMAGE entry; unused defaults for a SAMPLER entry, which the
-			//	clean-check never reads (dependency 6).
-			CTexture* fp_texture = nullptr;
-			VkImage fp_surface = VK_NULL_HANDLE;
-			bool fp_name_fallback = false;
-			u64 fp_reg_gen = 0;
-			u32 fp_view_token = 0;
-			bool fp_bound_target = false;
+			R5_SampledInputs fp;
 
 			if (VK_DESCRIPTOR_TYPE_SAMPLER == type)
 			{
@@ -1954,131 +1964,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 			}
 			else if (VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == type)
 			{
-				//	DX11 binds only the pass's compiled texture list and the `bus_` lanes. R5 also resolves a
-				//	shader-declared texture name through the resource registry when the pass bound nothing to the slot, an
-				//	intentional divergence: a registered $user$ target reaches a shader whose blender predates it.
-				//	Find-only: a draw-time miss never triggers a disk load.
-				CTexture* t = FindTexture(dd, s.stage, s.slot);
-				if (!t)
-				{
-					fp_name_fallback = true;
-					//	Generation FIRST, lookup second: an insert/erase landing between
-					//	the two leaves fp_reg_gen behind the live value, so the cached
-					//	result fails its next check instead of being trusted.
-					if (s_resource_manager)
-						fp_reg_gen = s_resource_manager->TextureRegistryGen();
-					t = r5_find_named_texture(s.name.c_str(), true);
-				}
-				fp_texture = t;
-				//	Token before the surface read: a surface write landing after it leaves
-				//	the fingerprint behind the live token, so it can only read as stale.
-				fp_view_token = t ? t->vk_view_token() : 0;
-				if (t)
-					MarkUsedThisFrame(t); // evaluated for this draw's descriptors - see vkSH_Texture.h
-				fp_surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
-				//	An unbound slot takes the stand-in whose view type matches what the shader declared; a bound one is
-				//	checked the same way: ViewFor substitutes the dim-correct stand-in instead of a real but wrong-typed
-				//	view (VUID-vkCmdDrawIndexed-viewType-07752) and names the pass, stage, constant and slot when it does.
-				//	This walk is the only place all four are in hand at once, so the attribution is filled here.
-				//	CTexture's own view cache is tried first, sparing the registry lock and record probe on every rebuilt
-				//	slot. vk_view_try_get is a seqlock read (loader workers invalidate the entry concurrently): it fails on
-				//	a torn read, a mid-load texture (vk_is_loading) or a surface mismatch, and the registry answers
-				//	instead. Every pSurface write invalidates the entry (vkSH_Texture.cpp).
-				u64 cached_view = 0;
-				u32 cached_type = 0;
-				fp_bound_target = 0 != RenderScopeVK.BlocksSampling(fp_surface);
-				if (fp_bound_target)
-				{
-					//	D3D11 has unbound this view, so the shader reads zero.
-					img.imageView = HWVK.has_null_descriptor ? VK_NULL_HANDLE : TexturesVK.FallbackViewFor(s.dim);
-					//	Keyed one byte into the name: the other slot lines key on the name itself, and sharing that
-					//	key would let one of them silence this one.
-					if (RenderDebug::Enabled() && r5_slot_once(s.name.c_str() + 1))
-						RendererLog(ELogCategory::Descriptor, ELogSeverity::Warning,
-						    ERendererLogVisibility::MainAndDedicated,
-						    "VK slot: '%s' t%u samples '%s', a target of the open scope - reads zero "
-						    "(shader '%s', pass %s)",
-						    s.name.c_str(), s.index, t->cName.c_str(),
-						    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"),
-						    RenderScopeVK.PassName() ? RenderScopeVK.PassName() : "?");
-				}
-				else if (fp_surface && t->vk_view_try_get((ID3DBaseTexture*)fp_surface, cached_view, cached_type) &&
-				    r5_view_type_fits_dim(cached_type, s.dim))
-				{
-					img.imageView = (VkImageView)(uintptr_t)cached_view;
-				}
-				else
-				{
-					VK_ViewSlot who;
-					who.pass = RenderScopeVK.PassName();
-					//	Only these two stages carry a name outside DEBUG (see
-					//	R_Backend.h); the rest report the stage alone.
-					who.shader = (R5_SS_PIXEL == s.stage) ? be.ps_name
-					    : (R5_SS_VERTEX == s.stage) ? be.vs_name : nullptr;
-					who.resource = s.name.c_str();
-					who.texture = t ? t->cName.c_str() : nullptr;
-					who.slot = s.slot;
-					who.stage = s.stage;
-					VkImageViewType resolved_type = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
-					//	Token BEFORE the registry resolve: vk_view_publish drops the fill if
-					//	anything wrote the entry (invalidate / another fill) since.
-					const u32 view_token = fp_surface ? t->vk_view_token() : 0;
-					img.imageView = fp_surface ? TexturesVK.ViewFor(fp_surface, s.dim, &who, &resolved_type)
-					                            : TexturesVK.FallbackViewFor(s.dim);
-					//	Fill only with a real view: resolved_type is MAX_ENUM
-					//	for every stand-in (unknown image, dim mismatch), so
-					//	those keep going through ViewFor and keep logging.
-					//	publish re-checks loading and pSurface under the seqlock, so a
-					//	Load/Unload/seq repoint that started while the view resolved
-					//	never leaves a fill for the old surface behind.
-					u32 published_token = 0;
-					const bool published = fp_surface && VK_NULL_HANDLE != img.imageView &&
-					    VK_IMAGE_VIEW_TYPE_MAX_ENUM != resolved_type &&
-					    r5_view_type_fits_dim(resolved_type, s.dim) &&
-					    t->vk_view_publish((ID3DBaseTexture*)fp_surface, u32(resolved_type),
-					                       (u64)(uintptr_t)img.imageView, view_token, &published_token);
-					//	A winning publish stores exactly the token it reports; fold that in
-					//	only when nothing else wrote since the build-time read
-					//	(view_token == fp_view_token). Any other write leaves the
-					//	fingerprint behind, so the next draw re-resolves.
-					if (published && view_token == fp_view_token)
-						fp_view_token = published_token;
-				}
-				//	The scene depth rests in a read-only depth layout, every other image (the stand-in included) in the
-				//	sampled one. A pure function of the surface and dependency 10: the assembly cache fingerprints no
-				//	layout.
-				img.imageLayout = fp_bound_target ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-				                                  : RenderTargetsVK.GraphicsSampleLayout(fp_surface);
-				if (VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL != img.imageLayout && RenderDebug::Enabled() && t)
-				{
-					const VkImageLayout tracked = RenderTargetsVK.TrackedLayoutOf(fp_surface);
-					if (tracked != img.imageLayout && r5_slot_once(t->cName.c_str()))
-						RendererLog(ELogCategory::Descriptor, ELogSeverity::Error,
-						    ERendererLogVisibility::MainAndDedicated,
-						    "VK desc audit: depth '%s' pushed layout %d but tracked layout is %d (pass %s)",
-						    t->cName.c_str(), int(img.imageLayout), int(tracked),
-						    RenderScopeVK.PassName() ? RenderScopeVK.PassName() : "?");
-				}
-
-				//	Two different silent failures end in the same stand-in: a slot the blender bound whose texture has no
-				//	surface, and a slot the shader declares that the blender never bound. Deduped per slot (r5_slot_once).
-				if (RenderDebug::Enabled() && t && VK_NULL_HANDLE == fp_surface && r5_slot_once(s.name.c_str()))
-				{
-					RendererLog(ELogCategory::Descriptor, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-						"VK slot: '%s' t%u is bound to texture '%s' with no surface (shader '%s')",
-					    s.name.c_str(), s.index, t->cName.c_str(),
-					    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"));
-				}
-				else if (RenderDebug::Enabled() && !t && r5_slot_once(s.name.c_str()))
-				{
-					RendererLog(ELogCategory::Descriptor, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-						"VK slot: '%s' t%u is declared by the shader but the "
-					    "blender bound no texture there - reads as the %s stand-in "
-					    "(shader '%s')",
-					    s.name.c_str(), s.index,
-					    r5_dim_name(s.dim),
-					    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"));
-				}
+				ResolveSampledImage(dd, s, img, fp);
 			}
 			else if (VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == type)
 			{
@@ -2114,27 +2000,34 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 			dc.entries[out_count].stage = s.stage;
 			dc.entries[out_count].slot = s.slot;
 			dc.entries[out_count].type = type;
-			dc.entries[out_count].texture = fp_texture;
-			dc.entries[out_count].surface = fp_surface;
-			dc.entries[out_count].view_token = fp_view_token;
-			dc.entries[out_count].bound_target = fp_bound_target;
-			dc.entries[out_count].name_fallback = fp_name_fallback;
-			dc.entries[out_count].name_fallback_reg_gen = fp_reg_gen;
+			dc.entries[out_count].texture = fp.texture;
+			dc.entries[out_count].surface = fp.surface;
+			dc.entries[out_count].view_token = fp.view_token;
+			dc.entries[out_count].bound_target = fp.bound_target;
+			dc.entries[out_count].name_fallback = fp.name_fallback;
+			dc.entries[out_count].name_fallback_reg_gen = fp.reg_gen;
 			++out_count;
 		}
 	}
+	return TRUE;
+}
 
-	// --- buffer resources -------------------------------------------
-	//	StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T> are declared in the layout
-	//	(pso.buffers). A statically used binding left unwritten is VUID-vkCmdDraw-None-08114, so each takes
-	//	either the live shader bus view the resolver answers for a Buffer<T> SRV (named by the alias CTexture
-	//	the blender bound at the binding's slot, or by the declaring name) or an unbound write: a null
-	//	descriptor when robustness2 nullDescriptor is on, else HWVK's 16-byte zeroed dummy (reads zero, writes
-	//	land in the dummy). A graphics-stage UAV never takes a live buffer: the bus writes its lanes from
-	//	compute only, and a pixel-stage write would have no barrier. The list's shape never changes while this
-	//	way is valid (it is keyed on the layout), but a live SRV's view does, so a partial walk re-resolves
-	//	exactly the entries whose bit is set in partial_mask and only counts the rest. A missing dummy (no null
-	//	descriptor support) skips the draw.
+//	StructuredBuffer / RWStructuredBuffer / Buffer<T> / RWBuffer<T> are declared in the layout
+//	(pso.buffers). A statically used binding left unwritten is VUID-vkCmdDraw-None-08114, so each takes
+//	either the live shader bus view the resolver answers for a Buffer<T> SRV (named by the alias CTexture
+//	the blender bound at the binding's slot, or by the declaring name) or an unbound write: a null
+//	descriptor when robustness2 nullDescriptor is on, else HWVK's 16-byte zeroed dummy (reads zero, writes
+//	land in the dummy). A graphics-stage UAV never takes a live buffer: the bus writes its lanes from
+//	compute only, and a pixel-stage write would have no barrier. The list's shape never changes while this
+//	way is valid (it is keyed on the layout), but a live SRV's view does, so a partial walk re-resolves
+//	exactly the entries whose bit is set in partial_mask and only counts the rest. A missing dummy (no null
+//	descriptor support) skips the draw.
+ICF BOOL R5_DrawPrep::AssembleBufferResources(const R5_DescDraw& dd, u32& out_count, u64 partial_mask)
+{
+	VK_DescAssemblyCache& dc = dd.dc;
+	const VK_PipelineManager::Entry& pso = dd.p.pso;
+	const bool partial = 0 != partial_mask;
+
 	if (pso.buffers)
 	{
 		for (const VK_BufferBind& bb : *pso.buffers)
@@ -2185,6 +2078,29 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 		}
 	}
 	return TRUE;
+}
+
+// The walk that builds the descriptor write list (constants, textures and samplers, buffer resources) into
+// the way `dd.dc`, with one VK_DescAssemblyCache::Entry fingerprint per write. A draw whose cached list
+// validates never calls this, which is the entire saving. Returns FALSE when the draw must be dropped:
+// the constant ring is full, or a binding has no stand-in.
+// Partial mode (partial_mask != 0) walks only the textures, samplers and buffer resources. It re-resolves
+// the sampler, sampled-image and buffer-resource entries whose bit is set in partial_mask (bit i =
+// write/entry index i), through exactly the code a full walk runs for them (same name fallback, view
+// lookup/dim check, MarkUsedThisFrame), and only counts those whose bit is clear. Storage-image entries are
+// written again whatever their bit. The first `partial_buffer_count` entries are the constant-buffer entries
+// a full walk emitted first; they are left untouched (the refresh handles them). Each rewritten entry points
+// back into its own slot of the way's arrays, which are never reallocated or reordered. The caller checks
+// that out_count lands on the old write_count, which proves the walk and the cached list still agree.
+BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64 partial_mask,
+    u32 partial_buffer_count)
+{
+	const bool partial = 0 != partial_mask;
+	out_count = partial ? partial_buffer_count : 0;
+	if (!partial && !AssembleConstants(dd, out_count))
+		return FALSE;
+	return AssembleImagesAndSamplers(dd, out_count, partial_mask) &&
+	    AssembleBufferResources(dd, out_count, partial_mask);
 }
 
 // Checks the way's cached list against the live draw state, re-resolving only what moved. Sets
@@ -2270,7 +2186,7 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 				//	the lookup could answer differently) and, below, the resolved texture's surface is unchanged.
 				if (!reg_gen_read)
 				{
-					reg_gen = s_resource_manager ? s_resource_manager->TextureRegistryGen() : 0;
+					reg_gen = r5_vk_resource_manager ? r5_vk_resource_manager->TextureRegistryGen() : 0;
 					reg_gen_read = true;
 				}
 				if (slot_t || e.name_fallback_reg_gen != reg_gen)
@@ -2634,591 +2550,4 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 		vkCmdDrawIndexed(cmd, 3 * a[i].PC, 1, a[i].startI, s32(a[i].baseV), 0);
 
 	DrawStatsVK.draws += n;
-}
-
-// ---------------------------------------------------------------------------
-// Dispatch. No VK_DrawStateCache-style elision: that cache earns its keep
-// against the thousands of draws a command buffer records every frame, and a
-// compute dispatch is nowhere near that frequent (one or two SSFX passes), so
-// assembling and pushing every time is the right amount of machinery here.
-// ---------------------------------------------------------------------------
-//	Collects the image barriers one dispatch needs into a single vkCmdPipelineBarrier2 instead of one call
-//	per image; the final Flush also carries the dispatch's buffer barriers, so a dispatch records one
-//	barrier call before and one after. Each Add asks the render-target registry for the barrier(s) it would
-//	record (it records nothing, and ignores an image it does not own or that already rests in the wanted
-//	layout) and queues them; Flush emits the lot. An image already queued in this batch flushes it first,
-//	so two transitions of one image (a kernel that binds the same surface as t# and u#) reach the GPU as
-//	separate, ordered barriers.
-struct R5_ComputeBarrierBatch
-{
-	enum { Cap = 32 };
-	VkImageMemoryBarrier2 barriers[Cap];
-	VkImage queued[Cap];
-	u32 count = 0;
-	u32 queued_count = 0;
-
-	void Flush(VkCommandBuffer cmd, const VkBufferMemoryBarrier2* buffer_barriers = nullptr, u32 buffer_count = 0,
-	           const VkMemoryBarrier2* memory_barrier = nullptr)
-	{
-		if (!count && !buffer_count && !memory_barrier)
-			return;
-		VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-		di.memoryBarrierCount = memory_barrier ? 1u : 0u;
-		di.pMemoryBarriers = memory_barrier;
-		di.bufferMemoryBarrierCount = buffer_count;
-		di.pBufferMemoryBarriers = buffer_barriers;
-		di.imageMemoryBarrierCount = count;
-		di.pImageMemoryBarriers = barriers;
-		vk_barrier::Record(cmd, di);
-		vkGpuProfiler::NoteUndefinedTransitions(barriers, count);
-		count = 0;
-		queued_count = 0;
-	}
-
-	void Add(VkCommandBuffer cmd, VkImage image, BOOL writing)
-	{
-		if (VK_NULL_HANDLE == image)
-			return;
-		for (u32 i = 0; i < queued_count; ++i)
-			if (queued[i] == image)
-			{
-				Flush(cmd);
-				break;
-			}
-		//	The registry appends at most 1 barrier for one image.
-		if (count + 1 > u32(Cap))
-			Flush(cmd);
-		const u32 before = count;
-		count += RenderTargetsVK.AppendTransitionForCompute(image, writing, barriers + count);
-		if (count != before)
-			queued[queued_count++] = image;
-	}
-};
-
-//	Compute chain (vk_compute_chain_begin/end): the dispatches of one multi-run pass bind the
-//	same storage images every run, so they stay in GENERAL between runs instead of bouncing to
-//	SHADER_READ_ONLY and back. `images` are the ones left in GENERAL (restored at the end);
-//	while any is held, the next dispatch needs an explicit compute-to-compute barrier where
-//	the layout round trip would otherwise order the two. `depth_rest_owed` (r__vk_depth_ro 1): a run
-//	sampled the depth target resting read-only, which left it in SHADER_READ_ONLY_OPTIMAL; the move back
-//	to its rest layout waits for the end too, and the later runs find it already in the layout they sample.
-static struct R5_ComputeChain
-{
-	bool active = false;
-	bool depth_rest_owed = false;
-	u32 count = 0;
-	VkImage images[R5_ComputeBarrierBatch::Cap];
-} s_compute_chain;
-
-void vk_compute_chain_begin()
-{
-	VERIFY(!s_compute_chain.active && 0 == s_compute_chain.count && !s_compute_chain.depth_rest_owed);
-	s_compute_chain.active = true;
-	s_compute_chain.count = 0;
-	s_compute_chain.depth_rest_owed = false;
-}
-
-void vk_compute_chain_end()
-{
-	R5_ComputeChain& c = s_compute_chain;
-	c.active = false;
-	const bool depth_owed = c.depth_rest_owed;
-	c.depth_rest_owed = false;
-	if (!c.count && !depth_owed)
-		return;
-	//	No recording frame (device lost / reset between begin and end): the images are being
-	//	torn down with it, so there is nothing to restore into; drop the list.
-	if (!FrameLoopVK.m_frame_valid)
-	{
-		c.count = 0;
-		return;
-	}
-	//	Restore every image once after the last run; the source scope is the GENERAL one (compute storage
-	//	write|read), which covers every run.
-	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	if (VK_NULL_HANDLE == cmd)
-	{
-		c.count = 0;
-		return;
-	}
-	if (c.count)
-	{
-		R5_ComputeBarrierBatch restore;
-		for (u32 i = 0; i < c.count; ++i)
-			restore.Add(cmd, c.images[i], FALSE);
-		restore.Flush(cmd);
-		c.count = 0;
-	}
-	if (depth_owed)
-		RenderTargetsVK.Transition(cmd, RenderTargetsVK.DepthReadRestView(), FALSE);
-}
-
-//	One buffer barrier for a live shader bus texel buffer a dispatch binds. `pre` (a buffer the dispatch
-//	writes): every earlier reader and writer of any stage (earlier dispatches, draws of this and the
-//	previous frames, copies, indirect reads) against this dispatch's reads and writes, covering
-//	write-after-read and write-after-write. Not needed for a buffer the dispatch only reads: its writers (a
-//	dispatch, an upload, a fill) each end with their own barrier into every consumer stage. `post` (a
-//	buffer the dispatch wrote): the storage writes against every consumer: later shader stages, readback
-//	copies and indirect reads.
-static VkPipelineStageFlags2 r5_texel_buffer_stages()
-{
-	return HWVK.UploadConsumerStages() | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
-}
-
-static void r5_texel_buffer_barrier(VkBufferMemoryBarrier2& b, VkBuffer buffer, BOOL post)
-{
-	b = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-	const VkAccessFlags2 all = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
-		VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
-	if (post)
-	{
-		b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-		b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
-		b.dstStageMask = r5_texel_buffer_stages();
-		b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
-			VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
-	}
-	else
-	{
-		b.srcStageMask = r5_texel_buffer_stages();
-		b.srcAccessMask = all;
-		b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-		b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
-	}
-	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	b.buffer = buffer;
-	b.offset = 0;
-	b.size = VK_WHOLE_SIZE;
-}
-
-//	The one dispatch implementation behind vk_submit_dispatch and
-//	vk_submit_dispatch_indirect: same close-the-scope, pipeline, descriptor and
-//	UAV-restore path; only the final command (and the args barrier) differs.
-static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable,
-                               CTexture* const* textures_cs, CTexture* const* uav_cs,
-                               const vkState* state,
-                               VK_ConstantBufferShadow* const* compute_constants,
-                               u32 groupsX, u32 groupsY, u32 groupsZ,
-                               BOOL indirect, VkBuffer args_buf, VkDeviceSize args_offset)
-{
-	//	CBackend cannot name R5_VK_StageOrdinal (shared header), so the UAV
-	//	array's stage count is written out there; it has to match the ordinal
-	//	the callers index it with.
-	static_assert(CBackend::mtMaxUAVStages == R5_VK_STAGE_COUNT,
-	              "CBackend::textures_uav must have one row per Vulkan resource stage");
-	//	No recording command buffer outside a valid frame (skipped or minimized
-	//	frame, device loss): the same window every other R5 pass gates on.
-	if (!FrameLoopVK.m_frame_valid)
-		return;
-	if (VK_NULL_HANDLE == cs)
-	{
-		r5_report_gap("dispatch reached the backend with no compute shader bound");
-		return;
-	}
-	if (indirect && (VK_NULL_HANDLE == args_buf || 0 != (args_offset & 3)))
-	{
-		r5_report_gap("indirect dispatch has no args buffer or an unaligned offset - dispatch skipped");
-		return;
-	}
-
-	//	vkCmdDispatch is illegal inside a vkCmdBeginRendering scope (VUID-vkCmdDispatch-renderpass). A
-	//	graphics phase can leave one open when a compute pass runs between its draws, so close it here rather
-	//	than assert; the next set_RT/ApplyRTandZB reopens whatever it needs, as set_RT_present does at the
-	//	swapchain boundary. The pass identity is read before the close, because closing destroys it (End()
-	//	nulls m_pass_name, and the clear-arm fallback stops speaking for a scope that is no longer open;
-	//	VK_RenderScope::PassName): read here it names the phase this dispatch runs inside, read after End() it
-	//	would name nothing or last frame's leftover latch.
-	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	const LPCSTR dispatch_pass = RenderScopeVK.PassName();
-	if (RenderScopeVK.IsOpen())
-	{
-		RenderScopeVK.End(cmd);
-		RCache.invalidate_RT();
-	}
-
-	VK_PipelineManager::Entry pso = PipelineManagerVK.GetCompute(cs, ctable);
-	if (VK_NULL_HANDLE == pso.pipeline)
-	{
-		r5_report_gap("no compute pipeline for the recorded state - dispatch skipped");
-		return;
-	}
-
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso.pipeline);
-
-	enum { MaxWrites = R5_MaxDescriptorWrites };
-	VkDescriptorBufferInfo buffers[MaxWrites];
-	VkDescriptorImageInfo images[MaxWrites];
-	VkBufferView views[MaxWrites]; // what a live texel-buffer write's pTexelBufferView names
-	VkWriteDescriptorSet writes[MaxWrites];
-	u32 write_count = 0;
-
-	//	Live shader bus buffers this dispatch binds (the resolver answered), with
-	//	whether the binding is a storage one. Barriers around the dispatch are
-	//	recorded for them; the dummy needs none.
-	VkBuffer live_buffers[MaxWrites];
-	BOOL live_written[MaxWrites];
-	u32 live_count = 0;
-
-	//	UAVs this dispatch moved to GENERAL, restored to shader-read once it returns (see
-	//	VK_RenderTargets::AppendTransitionForCompute). Sized like the write arrays: a dispatch names at most
-	//	that many bindings, so at most that many storage images.
-	VkImage uav_images[MaxWrites];
-	u32 uav_count = 0;
-	//	Layout transitions for this dispatch, emitted as one barrier call before the
-	//	descriptors are pushed and one after the dispatch (restore).
-	R5_ComputeBarrierBatch pre_barriers;
-	//	r__vk_depth_ro 1: the dispatch samples the depth target resting read-only, which it moved to
-	//	SHADER_READ_ONLY_OPTIMAL; graphics descriptors name its rest layout, so it goes back after the dispatch.
-	bool ro_rest_sampled = false;
-
-	// --- constants -----------------------------------------------------
-	if (ctable && ConstantRingVK.buffer)
-	{
-		for (const R_constant_table::vk_block_record& b : ctable->m_VKBlocks)
-		{
-			if (write_count >= MaxWrites)
-			{
-				r5_report_gap("compute cbuffer descriptor writes exceed storage - walks diverged from GetLayoutEntry");
-				break;
-			}
-
-			//	A compute constant table only reflects CB_BufferComputeShader blocks (VK_ConstantTable::Parse tags by
-			//	the single stage it parsed), but R5_DrawPrep::AssembleDescriptors' switch is what this mirrors, so the
-			//	same filter stays rather than assuming the invariant.
-			if ((b.key & CB_BufferTypeMask) != CB_BufferComputeShader)
-				continue;
-
-			const u32 index = b.key & CB_BufferIndexMask;
-			if (index >= CBackend::MaxCBuffers)
-				continue;
-
-			const u32 binding = index + r5_vk_b_base(b.key & CB_BufferTypeMask);
-
-			VK_ConstantBufferShadow* shadow_ptr = compute_constants[index];
-			if (!shadow_ptr || 0 == shadow_ptr->ActiveSize())
-				continue;
-			VK_ConstantBufferShadow& shadow = *shadow_ptr;
-
-			u32 offset = shadow.RingOffset();
-			VkBuffer offset_buffer = shadow.RingBuffer();
-			if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame ||
-			    shadow.RingSize() < shadow.ActiveSize())
-			{
-				void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, offset_buffer);
-				if (!dst)
-				{
-					r5_report_gap("constant ring slice full - dispatch skipped");
-					return;
-				}
-				memcpy(dst, shadow.Data(), shadow.ActiveSize());
-				shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
-			}
-
-			//	shadow.RingBuffer() names the buffer the slice was written to; ConstantRingVK.buffer is the ring's
-			//	current buffer, which may differ.
-			buffers[write_count] = {offset_buffer, offset, shadow.ActiveSize()};
-
-			VkWriteDescriptorSet& w = writes[write_count];
-			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-			w.dstBinding = binding;
-			w.descriptorCount = 1;
-			w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-			w.pBufferInfo = &buffers[write_count];
-			++write_count;
-		}
-	}
-
-	// --- textures, samplers and UAVs ------------------------------------
-	if (pso.samplers)
-	{
-		for (const VK_SamplerBind& s : *pso.samplers)
-		{
-			if (write_count >= MaxWrites)
-			{
-				r5_report_gap("compute descriptor writes exceed storage - walks diverged from GetLayoutEntry");
-				break;
-			}
-
-			VkDescriptorImageInfo& img = images[write_count];
-			img = {};
-			if (VK_DESCRIPTOR_TYPE_SAMPLER == s.type)
-			{
-				img.sampler = (state && s.slot < R5_MAX_SAMPLER_SLOTS)
-					? state->samplers[R5_SS_COMPUTE][s.slot] : VK_NULL_HANDLE;
-				if (VK_NULL_HANDLE == img.sampler)
-					img.sampler = TexturesVK.FallbackSampler();
-			}
-			else if (VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type || VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type)
-			{
-				//	The class decides which array answers: a kernel that declares both t0 and u0 has two live resources at
-				//	slot 0, and one array would let whichever the blender recorded last stand in for the other. The bound
-				//	is the same either way: every stage window is R5_VK_SHIFT_SPAN wide under VK, so
-				//	mtMaxPixelShaderTextures is the shared width.
-				CTexture* const* const from =
-					(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type) ? uav_cs : textures_cs;
-				CTexture* t = (s.slot < CBackend::mtMaxPixelShaderTextures) ? from[s.slot] : nullptr;
-				if (!t)
-					t = r5_find_named_texture(s.name.c_str(), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE == s.type);
-				if (t)
-					MarkUsedThisFrame(t); // evaluated for this dispatch's descriptors - see vkSH_Texture.h
-				VkImage surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
-
-				if (VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type)
-				{
-					//	GENERAL is the only layout VK_DESCRIPTOR_TYPE_STORAGE_IMAGE accepts; the image moves back to
-					//	shader-read after vkCmdDispatch below, because that is the layout the graphics draw path names for
-					//	it (GraphicsSampleLayout). RenderTargetsVK's transition is a no-op on a surface it did not create,
-					//	so the call is safe whichever registry owns the bound image.
-					if (surface != VK_NULL_HANDLE)
-					{
-						pre_barriers.Add(cmd, surface, TRUE);
-						if (uav_count < MaxWrites)
-							uav_images[uav_count++] = surface;
-					}
-					img.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-					//	No surface: FallbackViewFor's stand-ins rest at SHADER_READ_ONLY_OPTIMAL forever (every SAMPLED_IMAGE
-					//	push assumes that), so they cannot double as a GENERAL target; a dedicated storage-capable dummy avoids
-					//	the layout clash (VUID-VkWriteDescriptorSet-descriptorType-00339). A render target (a bus UAV target)
-					//	binds through its own level-0 view: the sampled view of a mipped target spans the whole chain, and a
-					//	storage image descriptor names one level.
-					VkImageView rt_storage = surface ? RenderTargetsVK.StorageViewOf(surface) : VK_NULL_HANDLE;
-					img.imageView = rt_storage ? rt_storage
-					                           : (surface ? TexturesVK.View(surface) : TexturesVK.FallbackViewForStorage(s.dim));
-				}
-				else
-				{
-					//	A render target sampled here rests in COLOR/DEPTH_ATTACHMENT_OPTIMAL after the scope that rendered it
-					//	(End() does not transition), and nothing else moves it to SHADER_READ_ONLY before this push, so
-					//	RenderTargetsVK transitions it (no-op for a surface it does not own and for a target already at
-					//	shader-read). The graphics scope was closed above, so no image here is inside an open render scope.
-					if (surface != VK_NULL_HANDLE)
-					{
-						pre_barriers.Add(cmd, surface, FALSE);
-						if (VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL != RenderTargetsVK.GraphicsSampleLayout(surface))
-							ro_rest_sampled = true;
-					}
-					img.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-					//	Same pass/stage/constant attribution the draw path fills, from the identity captured before this
-					//	dispatch closed the graphics scope. No shader name: cs carries none outside DEBUG (CBackend::cs_name),
-					//	so the pass name plus the compute stage identify it.
-					VK_ViewSlot who;
-					who.pass = dispatch_pass;
-					who.resource = s.name.c_str();
-					who.texture = t ? t->cName.c_str() : nullptr;
-					who.slot = s.slot;
-					who.stage = u8(R5_SS_COMPUTE);
-					img.imageView = surface ? TexturesVK.ViewFor(surface, s.dim, &who)
-					                        : TexturesVK.FallbackViewFor(s.dim);
-				}
-
-				//	The same two silent-failure cases the draw path reports, deduped the same way (r5_slot_once), with no
-				//	shader name (see above). The class is named because u# and t# read different arrays: a u# miss and a
-				//	t# miss at the same slot are separate faults.
-				const char* cls = (VK_DESCRIPTOR_TYPE_STORAGE_IMAGE == s.type) ? "u" : "t";
-				if (RenderDebug::Enabled() && t && VK_NULL_HANDLE == surface && r5_slot_once(s.name.c_str()))
-					RendererLog(ELogCategory::Descriptor, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-						"VK slot: '%s' %s%u is bound to texture '%s' with no surface (compute)",
-					    s.name.c_str(), cls, s.slot, t->cName.c_str());
-				else if (RenderDebug::Enabled() && !t && r5_slot_once(s.name.c_str()))
-					RendererLog(ELogCategory::Descriptor, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-						"VK slot: '%s' %s%u is declared by a compute shader but the blender "
-					    "bound nothing there - reads as the %s stand-in",
-					    s.name.c_str(), cls, s.slot,
-					    r5_dim_name(s.dim));
-			}
-			else
-				continue;
-
-			VkWriteDescriptorSet& w = writes[write_count];
-			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-			w.dstBinding = s.binding;
-			w.dstArrayElement = s.element;
-			w.descriptorCount = 1;
-			w.descriptorType = s.type;
-			w.pImageInfo = &img;
-			++write_count;
-		}
-	}
-
-	//	Buffer resources. A statically used binding left unwritten is
-	//	VUID-vkCmdDispatch-None-08114, so each takes the live shader bus view the
-	//	resolver answers - named by the alias CTexture the blender bound at the
-	//	binding's slot (t# from textures_cs, u# from uav_cs) or by the declaring
-	//	name - or the dummy. A missing dummy drops the dispatch (the UAV restore
-	//	still runs).
-	BOOL set_ready = TRUE;
-	if (pso.buffers)
-	{
-		for (const VK_BufferBind& bb : *pso.buffers)
-		{
-			if (write_count >= MaxWrites)
-			{
-				r5_report_gap("compute buffer descriptor writes exceed storage - walks diverged from GetLayoutEntry");
-				break;
-			}
-			CTexture* const* const from = bb.uav ? uav_cs : textures_cs;
-			const CTexture* const bound = (bb.slot < CBackend::mtMaxPixelShaderTextures) ? from[bb.slot] : nullptr;
-			VK_TexelBufferBinding live;
-			if (!r5_write_buffer_bind(bb, bound, buffers[write_count], views[write_count], writes[write_count], live))
-			{
-				r5_report_gap("compute buffer resource has no dummy buffer/view - dispatch skipped");
-				set_ready = FALSE;
-				break;
-			}
-			if (VK_NULL_HANDLE != live.view && VK_NULL_HANDLE != live.buffer && live_count < MaxWrites)
-			{
-				live_buffers[live_count] = live.buffer;
-				live_written[live_count] = (VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == bb.type);
-				++live_count;
-			}
-			++write_count;
-		}
-	}
-
-	//	Buffer barriers before the dispatch: each written live buffer against
-	//	everything that touched it before (see r5_texel_buffer_barrier), and an
-	//	indirect args buffer made visible to INDIRECT_COMMAND_READ - a compute
-	//	write or a transfer (a CPU row upload) of it is the source.
-	VkBufferMemoryBarrier2 pre[MaxWrites + 1];
-	u32 pre_count = 0;
-	if (set_ready)
-	{
-		for (u32 i = 0; i < live_count; ++i)
-			if (live_written[i])
-				r5_texel_buffer_barrier(pre[pre_count++], live_buffers[i], FALSE);
-		if (indirect)
-		{
-			VkBufferMemoryBarrier2& a = pre[pre_count++];
-			a = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-			a.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-			a.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			a.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
-			a.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
-			a.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			a.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			a.buffer = args_buf;
-			a.offset = 0;
-			a.size = VK_WHOLE_SIZE;
-		}
-	}
-	//	A later run of a compute chain: the images are still in GENERAL from the run before (their
-	//	transitions above were no-ops), so order that run's storage writes and reads against this one's:
-	//	compute storage write|read before compute storage read|write, the dependency the layout round trip
-	//	gives outside a chain.
-	VkMemoryBarrier2 chain_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-	chain_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-	chain_barrier.srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
-	chain_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-	chain_barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
-	const bool chain_follows = set_ready && s_compute_chain.active && s_compute_chain.count;
-
-	//	Every layout transition the walk above queued, with those buffer barriers,
-	//	in one call before anything reads or writes the resources (the push below
-	//	only names them).
-	pre_barriers.Flush(cmd, pre, pre_count, chain_follows ? &chain_barrier : nullptr);
-
-	//	pso.set0: a kernel whose Set 0 exceeds maxPushDescriptors takes
-	//	an allocated set (write it, bind it) instead of the push. The UAV
-	//	restore below still runs if the set cannot be had, so a dropped
-	//	dispatch never leaves a storage image in GENERAL.
-	if (!set_ready)
-	{
-		//	A buffer resource had no dummy: nothing is pushed (a write naming a null
-		//	handle is invalid) and the dispatch below is skipped.
-	}
-	else if (pso.set0)
-	{
-		const VkDescriptorSet set0 = FrameLoopVK.AllocSet0(*pso.set0);
-		if (VK_NULL_HANDLE == set0)
-		{
-			r5_report_gap("compute Set 0 fallback descriptor set unavailable - dispatch skipped");
-			set_ready = FALSE;
-		}
-		else
-		{
-			for (u32 i = 0; i < write_count; ++i)
-				writes[i].dstSet = set0;
-			if (write_count)
-				vkUpdateDescriptorSets(HWVK.device, write_count, writes, 0, nullptr);
-			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso.layout, R5_SET_COMPUTE_DRAW, 1,
-			                        &set0, 0, nullptr);
-		}
-	}
-	else if (write_count)
-	{
-		HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso.layout, R5_SET_COMPUTE_DRAW,
-		                            write_count, writes);
-		vkGpuProfiler::NotePushDescriptor();
-	}
-
-	VkBufferMemoryBarrier2 post[MaxWrites];
-	u32 post_count = 0;
-	if (set_ready)
-	{
-		if (indirect)
-			vkCmdDispatchIndirect(cmd, args_buf, args_offset);
-		else
-			vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
-
-		//	The storage writes of this dispatch against every later consumer of
-		//	each written live buffer - the next dispatch of a multi-run pass, the
-		//	draws that read the lane, a readback copy, an indirect args read.
-		for (u32 i = 0; i < live_count; ++i)
-			if (live_written[i])
-				r5_texel_buffer_barrier(post[post_count++], live_buffers[i], TRUE);
-	}
-
-	//	Restore every UAV to the layout the graphics path assumes, so the draw that reads this dispatch's
-	//	output needs no special case. The batch adds nothing for a surface RenderTargetsVK did not create. The
-	//	buffer barriers above go out in the same call. Inside a compute chain the restore waits for the chain's
-	//	end (a full list restores immediately, as outside a chain).
-	R5_ComputeBarrierBatch post_barriers;
-	for (u32 i = 0; i < uav_count; ++i)
-	{
-		if (s_compute_chain.active)
-		{
-			R5_ComputeChain& c = s_compute_chain;
-			u32 k = 0;
-			while (k < c.count && c.images[k] != uav_images[i])
-				++k;
-			if (k < c.count)
-				continue;
-			if (c.count < u32(R5_ComputeBarrierBatch::Cap))
-			{
-				c.images[c.count++] = uav_images[i];
-				continue;
-			}
-		}
-		post_barriers.Add(cmd, uav_images[i], FALSE);
-	}
-	post_barriers.Flush(cmd, post, post_count);
-	if (ro_rest_sampled)
-	{
-		//	Same rule as the UAV restore above: a chain restores the depth target once, after its last run.
-		if (s_compute_chain.active)
-			s_compute_chain.depth_rest_owed = true;
-		else
-			RenderTargetsVK.Transition(cmd, RenderTargetsVK.DepthReadRestView(), FALSE);
-	}
-}
-
-void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
-                        CTexture* const* textures_cs, CTexture* const* uav_cs,
-                        const vkState* state,
-                        VK_ConstantBufferShadow* const* compute_constants,
-                        u32 groupsX, u32 groupsY, u32 groupsZ)
-{
-	r5_dispatch_common(cs, ctable, textures_cs, uav_cs, state, compute_constants, groupsX, groupsY, groupsZ,
-	                   FALSE, VK_NULL_HANDLE, 0);
-}
-
-void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctable,
-                                 CTexture* const* textures_cs, CTexture* const* uav_cs,
-                                 const vkState* state,
-                                 VK_ConstantBufferShadow* const* compute_constants,
-                                 VkBuffer args_buf, VkDeviceSize args_offset)
-{
-	r5_dispatch_common(cs, ctable, textures_cs, uav_cs, state, compute_constants, 0, 0, 0,
-	                   TRUE, args_buf, args_offset);
 }

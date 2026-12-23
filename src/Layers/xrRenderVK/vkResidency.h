@@ -1,7 +1,7 @@
 // vkResidency.h : manual exact resident top-mip skip for a plain 2D file-backed DDS texture, requested
 // through the console, plus the automatic demand-aware residency controller layered on the same
 // transition mechanism (the raw-pressure / physical-target / wanted-skip / ranking contract is in
-// vkResidency.cpp's "automatic controller" section).
+// vkResidencyAuto.cpp).
 //
 // The controller always runs: the raw-pressure load-time gate (VK_HW::HeapPressureSkip) can only
 // increase a new texture's skip, so without the controller a late-loaded texture stays blurred for the
@@ -54,7 +54,7 @@
 // Bit flags for CTexture::vk_demand_flags: facts about the admitted draw(s) that touched a texture this
 // frame, OR'd across every touch (a texture drawn once as scene geometry and once on a HUD weapon
 // carries both bits). The R5 draw call sites (xrRenderPC_R5/r5_vk_demand.h) write them; the residency
-// controller (vkResidency.cpp) turns them into retention priority. Defined here, in the lower layer both
+// controller (vkResidencyAuto.cpp) turns them into retention priority. Defined here, in the lower layer both
 // sides include, so there is one set of values.
 enum EVkDemandFlags : u32
 {
@@ -68,7 +68,7 @@ BOOL r5_vk_residency_request(LPCSTR texture_name, u32 skip);
 BOOL r5_vk_residency_status(LPCSTR texture_name, LPSTR out, size_t out_size);
 
 // The guarded per-texture read r5_vk_residency_status performs (name fixup, lookup, Shape(),
-// refresh_resident_state, then the whole struct read under s_vk_residency_guard), delivered as fields
+// refresh_resident_state, then the whole struct read under r5_vk_residency_guard), delivered as fields
 // instead of a formatted line. r5_vk_residency_status is built on it, so the two cannot drift. It lets
 // a caller interleave these numbers with backend-neutral texture facts in one record.
 //
@@ -107,7 +107,7 @@ BOOL r5_vk_residency_snapshot(LPCSTR texture_name, VK_ResidencySnapshot& out);
 void r5_vk_residency_note_normal_load(CTexture* t, u32 content_skip, u32 resident_skip, u32 original_mips);
 
 // Render-thread completion tick: drains finished transitions and drives the automatic controller's
-// throttled scan/rank/admit pass (vkResidency.cpp) at most once every several frames; bounded, never
+// throttled scan/rank/admit pass (vkResidencyAuto.cpp) at most once every several frames; bounded, never
 // per-draw.
 void r5_vk_residency_tick();
 

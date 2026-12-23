@@ -132,6 +132,21 @@
     <ClInclude Include="stdafx.h">
       <Filter>Kernel</Filter>
     </ClInclude>
+    <ClInclude Include="r5_light.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_phase.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_pp_params.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_smap_jobs.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_smap_internal.h">
+      <Filter>R5</Filter>
+    </ClInclude>
     <ClInclude Include="r5.h">
       <Filter>R5</Filter>
     </ClInclude>
@@ -142,6 +157,9 @@
       <Filter>R5</Filter>
     </ClInclude>
     <ClInclude Include="r5_sectors.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_fluid_internal.h">
       <Filter>R5</Filter>
     </ClInclude>
     <ClInclude Include="r5_fluid.h">
@@ -169,6 +187,9 @@
       <Filter>R5</Filter>
     </ClInclude>
     <ClInclude Include="r5_output_grade.h">
+      <Filter>R5</Filter>
+    </ClInclude>
+    <ClInclude Include="r5_pass.h">
       <Filter>R5</Filter>
     </ClInclude>
     <ClInclude Include="r5_pass_util.h">
@@ -303,6 +324,9 @@
     <ClInclude Include="..\xrRenderVK\vkShaderShim.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkInterfaceFill_internal.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkInterfaceFill.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -331,6 +355,12 @@
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkReadback.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkTexelBuffer.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkImageTransfer.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkRetire.h">
@@ -375,16 +405,28 @@
     <ClInclude Include="..\xrRenderVK\vkTexture.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkTexture_internal.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkResidency.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkResidency_internal.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkRenderScope.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkDraw.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkDraw_internal.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkDStreams.h">
@@ -405,6 +447,27 @@
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_smap.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_smap_light.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_smap_occq.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_smap_rain.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_smap_static.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_scene_static.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_scene_dynamic.cpp">
+      <Filter>R5</Filter>
+    </ClCompile>
+    <ClCompile Include="r5_scene_forward.cpp">
       <Filter>R5</Filter>
     </ClCompile>
     <ClCompile Include="r5_scene.cpp">
@@ -473,6 +536,12 @@
     <ClCompile Include="..\xrRenderVK\vkReadback.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkTexelBuffer.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkImageTransfer.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkWsi.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
@@ -486,6 +555,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkShaderShim.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkFxcLink.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkInterfaceFill.cpp">
@@ -506,6 +578,9 @@
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkDispatch.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
@@ -518,6 +593,21 @@
     <ClCompile Include="..\xrRenderVK\vkTexture.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkTextureDDS.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkTextureVideo.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkTextureView.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkTextureStats.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkRenderScope.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkRenderTarget.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
@@ -528,6 +618,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkResidency.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkResidencyAuto.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkSH_RT.cpp">

@@ -1081,6 +1081,125 @@ BOOL VK_HW::CreateDeviceSelectAdapter(HWND hwnd)
 	return TRUE;
 }
 
+//	Format-property probes behind the has_* flags that depend on what one format supports.
+static void r5_probe_format_features(VK_HW& hw, const VkPhysicalDeviceFeatures& supported,
+                                     VkPhysicalDeviceFeatures& enable)
+{
+	//	rt_ssao (D3DFMT_R16F -> VK_FORMAT_R16_SFLOAT) wants VK_IMAGE_USAGE_STORAGE_BIT for the HDAO-ultra
+	//	compute kernel. R16_SFLOAT storage-image support is not in Vulkan's core-mandatory set (only
+	//	R8G8B8A8_*, R32_*, R32G32_* and R32G32B32A32_*), so it needs this feature. The feature bit is the
+	//	spec-level guarantee; the format query below answers for this one format and mirrors the
+	//	probe in CreateDeviceDepthStencilFormat.
+	hw.has_storage_ext_formats = supported.shaderStorageImageExtendedFormats ? TRUE : FALSE;
+	enable.shaderStorageImageExtendedFormats = hw.has_storage_ext_formats;
+	if (hw.has_storage_ext_formats)
+	{
+		VkFormatProperties ssao_fmt{};
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_R16_SFLOAT, &ssao_fmt);
+		if (!(ssao_fmt.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+			hw.has_storage_ext_formats = FALSE;
+	}
+	if (!hw.has_storage_ext_formats)
+		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+			"VK: shaderStorageImageExtendedFormats not supported - HDAO-ultra cannot run, falls back to the pixel-shader HDAO path");
+
+	//	Texel-buffer features the shader bus buffer lanes need (has_bus_texel_* in vkHW.h). Format-property
+	//	queries only; no device feature is involved. A missing feature leaves the flag FALSE and the bus
+	//	refuses its buffer lanes / compute buffer passes cleanly.
+	{
+		VkFormatProperties f4{}, u4{}, u1{};
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_R32G32B32A32_SFLOAT, &f4);
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_R32G32B32A32_UINT, &u4);
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_R32_UINT, &u1);
+		hw.has_bus_texel_srv = ((f4.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) &&
+			(u4.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT)) ? TRUE : FALSE;
+		hw.has_bus_texel_uav = ((f4.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) &&
+			(u4.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) &&
+			(u1.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)) ? TRUE : FALSE;
+		hw.has_bus_texel_atomic = (u1.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT) ? TRUE : FALSE;
+		if (!hw.has_bus_texel_srv || !hw.has_bus_texel_uav || !hw.has_bus_texel_atomic)
+			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+				"VK: texel buffer features incomplete (uniform %s, storage %s, R32_UINT atomic %s) - shader bus "
+				"buffer lanes and compute buffer passes are refused",
+				hw.has_bus_texel_srv ? "yes" : "no", hw.has_bus_texel_uav ? "yes" : "no",
+				hw.has_bus_texel_atomic ? "yes" : "no");
+	}
+
+	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT and SNORM, which must be
+	//	vertex-buffer capable (VUID-00623); when off, those elements fail as unmapped instead of creating
+	//	an invalid pipeline. The SINT format (the signedness coercion) is probed separately so its absence
+	//	does not disable those two types.
+	{
+		VkFormatProperties uf{}, sf{}, nf{};
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_A2B10G10R10_UINT_PACK32, &uf);
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_A2B10G10R10_SINT_PACK32, &sf);
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32, &nf);
+		const bool fetch_ok = (uf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
+			(nf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
+		const bool fetch_sint_ok = (sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
+		hw.has_vertex_fetch_a2b10g10r10 = fetch_ok ? TRUE : FALSE;
+		hw.has_vertex_fetch_a2b10g10r10_sint = fetch_sint_ok ? TRUE : FALSE;
+		if (!fetch_ok)
+			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+				"VK: A2B10G10R10 UINT/SNORM vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
+		if (!fetch_sint_ok)
+			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+				"VK: A2B10G10R10 SINT vertex fetch unsupported - signed-coerced 10-bit declarations are refused");
+	}
+}
+
+//	The shader capabilities a module may declare beyond the required set, enabled where the device reports them.
+static void r5_enable_shader_capabilities(VK_HW& hw, const VkPhysicalDeviceFeatures& supported,
+                                          VkPhysicalDeviceFeatures& enable)
+{
+	//	Unknown-format storage images. The shader compiler asks DXC for an Unknown OpTypeImage format on
+	//	every storage image the source leaves unannotated, so a mounted RWTexture2D<float> with no
+	//	[[vk::image_format]] needs these two features rather than a guess at the view's format. Enabled only
+	//	when reported (enabling an unreported feature fails vkCreateDevice). The halves are
+	//	independent: an HLSL RWTexture load is an OpImageRead (ReadWithoutFormat) and a store an
+	//	OpImageWrite (WriteWithoutFormat), and the module declares only what it uses, so a write-only
+	//	kernel such as HDAO runs on a device reporting write alone.
+	hw.has_storage_image_read_without_format = supported.shaderStorageImageReadWithoutFormat ? TRUE : FALSE;
+	hw.has_storage_image_write_without_format = supported.shaderStorageImageWriteWithoutFormat ? TRUE : FALSE;
+	enable.shaderStorageImageReadWithoutFormat = hw.has_storage_image_read_without_format;
+	enable.shaderStorageImageWriteWithoutFormat = hw.has_storage_image_write_without_format;
+	if (!hw.has_storage_image_read_without_format || !hw.has_storage_image_write_without_format)
+		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+			"VK: unformatted storage images partly unavailable (read %s, write %s) - any compute kernel declaring "
+			"the matching StorageImage*WithoutFormat capability is refused rather than bound with a guessed format",
+			hw.has_storage_image_read_without_format ? "yes" : "no",
+			hw.has_storage_image_write_without_format ? "yes" : "no");
+
+	//	Optional shader features a mounted modpack shader may declare as SPIR-V capabilities (Float64,
+	//	Int64, MinLod, CullDistance). Enabled exactly when the device reports them, never required: the
+	//	engine's own shaders use none, and VK_ConstantTable refuses a module declaring one the device did
+	//	not enable.
+	hw.has_shader_float64 = supported.shaderFloat64 ? TRUE : FALSE;
+	hw.has_shader_int64 = supported.shaderInt64 ? TRUE : FALSE;
+	hw.has_shader_resource_min_lod = supported.shaderResourceMinLod ? TRUE : FALSE;
+	hw.has_shader_cull_distance = supported.shaderCullDistance ? TRUE : FALSE;
+	enable.shaderFloat64 = hw.has_shader_float64;
+	enable.shaderInt64 = hw.has_shader_int64;
+	enable.shaderResourceMinLod = hw.has_shader_resource_min_lod;
+	enable.shaderCullDistance = hw.has_shader_cull_distance;
+	{
+		RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+			"VK: optional shader features enabled - shaderFloat64 %s, shaderInt64 %s, shaderResourceMinLod %s, "
+			"shaderCullDistance %s, storageImageReadWithoutFormat %s, storageImageWriteWithoutFormat %s",
+			hw.has_shader_float64 ? "yes" : "no", hw.has_shader_int64 ? "yes" : "no",
+			hw.has_shader_resource_min_lod ? "yes" : "no", hw.has_shader_cull_distance ? "yes" : "no",
+			hw.has_storage_image_read_without_format ? "yes" : "no",
+			hw.has_storage_image_write_without_format ? "yes" : "no");
+#if XR_PROFILER_ENABLED
+		char text[160];
+		xr_sprintf(text, "VK: shader features f64 %d i64 %d minlod %d cull %d rwof %d/%d", hw.has_shader_float64,
+			hw.has_shader_int64, hw.has_shader_resource_min_lod, hw.has_shader_cull_distance,
+			hw.has_storage_image_read_without_format, hw.has_storage_image_write_without_format);
+		PROF_MSG_C(text, 0x00FFFF);
+#endif
+	}
+}
+
 void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 {
 	//	One queue on the graphics+compute+present family: every upload, copy and compute dispatch is
@@ -1123,114 +1242,8 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 			"VK: tessellationShader not supported - tess.hs/tess.ds blenders render flat (device has no tessellation)");
 
-	//	rt_ssao (D3DFMT_R16F -> VK_FORMAT_R16_SFLOAT) wants VK_IMAGE_USAGE_STORAGE_BIT for the HDAO-ultra
-	//	compute kernel. R16_SFLOAT storage-image support is not in Vulkan's core-mandatory set (only
-	//	R8G8B8A8_*, R32_*, R32G32_* and R32G32B32A32_*), so it needs this feature. The feature bit is the
-	//	spec-level guarantee; the format query below answers for this one format and mirrors the
-	//	probe in CreateDeviceDepthStencilFormat.
-	has_storage_ext_formats = s.supported.shaderStorageImageExtendedFormats ? TRUE : FALSE;
-	s.f2.features.shaderStorageImageExtendedFormats = has_storage_ext_formats;
-	if (has_storage_ext_formats)
-	{
-		VkFormatProperties ssao_fmt{};
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R16_SFLOAT, &ssao_fmt);
-		if (!(ssao_fmt.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
-			has_storage_ext_formats = FALSE;
-	}
-	if (!has_storage_ext_formats)
-		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			"VK: shaderStorageImageExtendedFormats not supported - HDAO-ultra cannot run, falls back to the pixel-shader HDAO path");
-
-	//	Texel-buffer features the shader bus buffer lanes need (has_bus_texel_* in vkHW.h). Format-property
-	//	queries only; no device feature is involved. A missing feature leaves the flag FALSE and the bus
-	//	refuses its buffer lanes / compute buffer passes cleanly.
-	{
-		VkFormatProperties f4{}, u4{}, u1{};
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32G32B32A32_SFLOAT, &f4);
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32G32B32A32_UINT, &u4);
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32_UINT, &u1);
-		has_bus_texel_srv = ((f4.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) &&
-			(u4.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT)) ? TRUE : FALSE;
-		has_bus_texel_uav = ((f4.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) &&
-			(u4.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT) &&
-			(u1.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)) ? TRUE : FALSE;
-		has_bus_texel_atomic = (u1.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT) ? TRUE : FALSE;
-		if (!has_bus_texel_srv || !has_bus_texel_uav || !has_bus_texel_atomic)
-			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-				"VK: texel buffer features incomplete (uniform %s, storage %s, R32_UINT atomic %s) - shader bus "
-				"buffer lanes and compute buffer passes are refused",
-				has_bus_texel_srv ? "yes" : "no", has_bus_texel_uav ? "yes" : "no",
-				has_bus_texel_atomic ? "yes" : "no");
-	}
-
-	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT and SNORM, which must be
-	//	vertex-buffer capable (VUID-00623); when off, those elements fail as unmapped instead of creating
-	//	an invalid pipeline. The SINT format (the signedness coercion) is probed separately so its absence
-	//	does not disable those two types.
-	{
-		VkFormatProperties uf{}, sf{}, nf{};
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_UINT_PACK32, &uf);
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SINT_PACK32, &sf);
-		vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32, &nf);
-		const bool fetch_ok = (uf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) &&
-			(nf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT);
-		const bool fetch_sint_ok = (sf.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
-		has_vertex_fetch_a2b10g10r10 = fetch_ok ? TRUE : FALSE;
-		has_vertex_fetch_a2b10g10r10_sint = fetch_sint_ok ? TRUE : FALSE;
-		if (!fetch_ok)
-			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-				"VK: A2B10G10R10 UINT/SNORM vertex fetch unsupported - UDEC3/DEC3N declarations are refused");
-		if (!fetch_sint_ok)
-			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-				"VK: A2B10G10R10 SINT vertex fetch unsupported - signed-coerced 10-bit declarations are refused");
-	}
-
-	//	Unknown-format storage images. The shader compiler asks DXC for an Unknown OpTypeImage format on
-	//	every storage image the source leaves unannotated, so a mounted RWTexture2D<float> with no
-	//	[[vk::image_format]] needs these two features rather than a guess at the view's format. Probed and
-	//	enabled like the two above (enabling an unreported feature fails vkCreateDevice). The halves are
-	//	independent: an HLSL RWTexture load is an OpImageRead (ReadWithoutFormat) and a store an
-	//	OpImageWrite (WriteWithoutFormat), and the module declares only what it uses, so a write-only
-	//	kernel such as HDAO runs on a device reporting write alone.
-	has_storage_image_read_without_format = s.supported.shaderStorageImageReadWithoutFormat ? TRUE : FALSE;
-	has_storage_image_write_without_format = s.supported.shaderStorageImageWriteWithoutFormat ? TRUE : FALSE;
-	s.f2.features.shaderStorageImageReadWithoutFormat = has_storage_image_read_without_format;
-	s.f2.features.shaderStorageImageWriteWithoutFormat = has_storage_image_write_without_format;
-	if (!has_storage_image_read_without_format || !has_storage_image_write_without_format)
-		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-			"VK: unformatted storage images partly unavailable (read %s, write %s) - any compute kernel declaring "
-			"the matching StorageImage*WithoutFormat capability is refused rather than bound with a guessed format",
-			has_storage_image_read_without_format ? "yes" : "no",
-			has_storage_image_write_without_format ? "yes" : "no");
-
-	//	Optional shader features a mounted modpack shader may declare as SPIR-V capabilities (Float64,
-	//	Int64, MinLod, CullDistance). Enabled exactly when the device reports them, never required: the
-	//	engine's own shaders use none, and VK_ConstantTable refuses a module declaring one the device did
-	//	not enable.
-	has_shader_float64 = s.supported.shaderFloat64 ? TRUE : FALSE;
-	has_shader_int64 = s.supported.shaderInt64 ? TRUE : FALSE;
-	has_shader_resource_min_lod = s.supported.shaderResourceMinLod ? TRUE : FALSE;
-	has_shader_cull_distance = s.supported.shaderCullDistance ? TRUE : FALSE;
-	s.f2.features.shaderFloat64 = has_shader_float64;
-	s.f2.features.shaderInt64 = has_shader_int64;
-	s.f2.features.shaderResourceMinLod = has_shader_resource_min_lod;
-	s.f2.features.shaderCullDistance = has_shader_cull_distance;
-	{
-		RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-			"VK: optional shader features enabled - shaderFloat64 %s, shaderInt64 %s, shaderResourceMinLod %s, "
-			"shaderCullDistance %s, storageImageReadWithoutFormat %s, storageImageWriteWithoutFormat %s",
-			has_shader_float64 ? "yes" : "no", has_shader_int64 ? "yes" : "no",
-			has_shader_resource_min_lod ? "yes" : "no", has_shader_cull_distance ? "yes" : "no",
-			has_storage_image_read_without_format ? "yes" : "no",
-			has_storage_image_write_without_format ? "yes" : "no");
-#if XR_PROFILER_ENABLED
-		char text[160];
-		xr_sprintf(text, "VK: shader features f64 %d i64 %d minlod %d cull %d rwof %d/%d", has_shader_float64,
-			has_shader_int64, has_shader_resource_min_lod, has_shader_cull_distance,
-			has_storage_image_read_without_format, has_storage_image_write_without_format);
-		PROF_MSG_C(text, 0x00FFFF);
-#endif
-	}
+	r5_probe_format_features(*this, s.supported, s.f2.features);
+	r5_enable_shader_capabilities(*this, s.supported, s.f2.features);
 
 	//	geometryShader and samplerAnisotropy are required by r5_device_suitable, so these are TRUE here by
 	//	construction; they are queried and enabled the same way so a change to that gate can never start

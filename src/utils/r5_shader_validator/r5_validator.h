@@ -2,7 +2,7 @@
 //
 // Everything here is standalone: no xrCore, no xrRender, no Vulkan device.
 // The engine sources it compiles are vkShaderShim.cpp (see
-// r5_standalone_shim.h), vkInterfaceFill.cpp and r5_hdr10_screenshot.cpp.
+// r5_standalone_shim.h), vkInterfaceFill.cpp, vkFxcLink.cpp and r5_hdr10_screenshot.cpp.
 
 #pragma once
 
@@ -174,11 +174,12 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
 // Outputs of the stage feeding the pixel shader against its inputs, as the
 // pipeline would see them (VUID-VkGraphicsPipelineCreateInfo-Input-08743 and
 // friends). A mismatch on a semantic written at another Location is a warning:
-// the engine's register retarget may move the input. A shape, type or width
-// mismatch on an array or a matrix is always a failure. A differing semantic
-// name alone is a warning. When `ps` is the engine's repaired copy,
-// `compiled` is the module as compiled, so that an input the zero-fill replaced
-// although the producer writes its semantic is still reported.
+// the engine's register retarget may move the input. On an array or a matrix a
+// different shape or type, or a read of more components than are written, is
+// always a failure. A differing semantic name alone is a warning. When
+// `ps` is the engine's repaired copy, `compiled` is the module as compiled, so
+// that an input the zero-fill replaced although the producer writes its semantic
+// is still reported.
 void CrossStageCheck(const StageInfo& producer, const StageInfo& ps, std::vector<Issue>& out,
                      const StageInfo* compiled = nullptr);
 

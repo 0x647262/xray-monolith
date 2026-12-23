@@ -1,7 +1,7 @@
 // r5_engine_interface.cpp - what the engine calls that is neither CRender nor the device render: the render console init, the
 // video-mode token list, the render-layer globals and CBackend debug-draw stubs shared xrRender would otherwise define,
 // CImGuiRenderR5, and the dxRenderFactory table. Declarations in r5_engine_interface.h; the renderer is
-// r5.cpp/r5_scene.cpp/r5_smap.cpp. The rest of this file family:
+// r5.cpp/r5_scene.cpp/r5_smap*.cpp. The rest of this file family:
 //   r5_device_render.cpp   CRenderDeviceRenderR5 (create/reset, Begin/End)
 //   r5_shader_options.cpp  r5_setup_shader_options, r5_build_shader_defines
 //   r5_screenshot.cpp      screenshot mirror, readback and writers

@@ -53,6 +53,7 @@
 #include "r5_bus_mask.h"
 #include "r5_ssfx_terrain.h"
 #include "r5_fluid.h"
+#include "r5_internal.h" // r5_element_route, the walks' routing
 #include "../../xrEngine/fmesh.h"
 #include "../../xrEngine/xrLevel.h"
 #include "../../xrEngine/x_ray.h"
@@ -756,10 +757,9 @@ static bool r5_element_is_hud(const ShaderElement* E)
 	return false;
 }
 
-//	One dynamic mesh leaf routed the way add_Dynamic routes it: forward when the priority half or
-//	strict-B2F says so, else the G-buffer (wallmark elements to the wallmark scope, emissive ones also to
-//	the accumulator), plus E[SE_R2_SHADOW] in the shadow scope. A HUD element that takes the G-buffer
-//	route (V->hud, or the HUD shader family for a visual not loaded with hud_loading) is also redrawn
+//	One dynamic mesh leaf routed the way add_Dynamic routes it (r5_element_route): forward, wallmark scope or
+//	G-buffer, emissive ones also to the accumulator, plus E[SE_R2_SHADOW] in the shadow scope. A HUD element that
+//	takes the G-buffer route (V->hud, or the HUD shader family for a visual not loaded with hud_loading) is also redrawn
 //	without jitter into the full-resolution HUD pass (m_hud_mask, render_hudfull). 3DSS scope elements
 //	(back and zwrite lens, the reticle with its gap-fix mask and border draws) and afterupscaling elements
 //	go to their own queues' scopes. E[4] with bDistort is a separate draw into rt_Distort whatever element
@@ -825,30 +825,27 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 			}
 			continue;
 		}
-		//	afterupscaling(true) elements (SSS24 reflex reticles, PDA overlay) are drawn once by phase_ssfx_afterupscaling
-		//	into post_scene() with the HUD depth, and nowhere else under o.ssfx_core.
-		if (RImplementation.o.ssfx_core && E->flags.afterUpscaling)
+		const bool hud = V->hud || r5_element_is_hud(E);
+		const u32 route = r5_element_route(*E, hud, false, !!RImplementation.o.ssfx_core);
+		//	SSS24 reflex reticles, PDA overlay: phase_ssfx_afterupscaling draws them into post_scene() with the HUD depth
+		if (route & R5_ROUTE_AFTER_UPSCALING)
 		{
 			warm(E, decl, s.post_hud);
 			continue;
 		}
-		const bool hud = V->hud || r5_element_is_hud(E);
-		//	add_Dynamic files E[4] for an emissive element whatever its priority, a strict one only under the HUD
-		if (E->flags.bEmissive && (hud || !E->flags.bStrictB2F))
+		if (route & R5_ROUTE_EMISSIVE)
 		{
 			ShaderElement* Ee = V->shader->E[4]._get();
 			warm(Ee, decl, s.accum);
 			warm(Ee, decl, s.bloom_emissive);
 		}
-		//	add_Dynamic keeps a non-strict HUD element in the G-buffer whatever its priority
-		if (E->flags.bStrictB2F || (E->flags.iPriority / 2 != 0 && !hud))
+		if (route & R5_ROUTE_FORWARD)
 		{
 			warm(E, decl, s.fwd);
 			continue;
 		}
-		warm(E, decl, E->flags.bWmark ? s.wmark : s.gbuf);
-		//	Wallmark elements never reach the HUD mask (add_Dynamic files them only off the HUD).
-		if (s.hudfull.ok && !E->flags.bWmark && hud)
+		warm(E, decl, (route & R5_ROUTE_WMARK) ? s.wmark : s.gbuf);
+		if (s.hudfull.ok && hud)
 			warm(E, decl, s.hudfull);
 	}
 	if (s.distort.ok)
@@ -882,9 +879,9 @@ static void r5_model_warm_arm(bool on)
 		s_model_warm_seen.reset();
 }
 
-//	Forgets every key the per-model warm has marked. Called where the pipeline
-//	cache is purged or the device is destroyed (r5.cpp reset_begin, r5_device_render.cpp
-//	OnDeviceDestroy).
+//	Forgets every key the per-model warm has marked. Called at a device reset, after
+//	which the target formats a pipeline is keyed on can differ, and when the device is
+//	destroyed (r5.cpp reset_begin; r5_device_render.cpp RecreateSwapchainBracket and OnDeviceDestroy).
 void r5_model_warm_reset_seen()
 {
 	s_model_warm_seen.reset();
@@ -1151,7 +1148,7 @@ void CRender::PrewarmPipelines()
 				continue;
 			//	render_scene_static's routing, so the G-buffer formats are only
 			//	applied to elements that actually draw into the G-buffer.
-			if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F || E->flags.bWmark ||
+			if ((r5_element_route(*E, false, false, false) & (R5_ROUTE_FORWARD | R5_ROUTE_WMARK)) ||
 				(E->flags.isWater && (o.ssfx_water || ice_routed)))
 				continue;
 			for (u32 p = 0; p < E->passes.size(); ++p)
@@ -1243,18 +1240,19 @@ void CRender::PrewarmPipelines()
 						warm_element(ssfx_e, decl, fwd_water, R5W_NONGBUF);
 					continue;
 				}
-				if (E->flags.bEmissive && !E->flags.bStrictB2F)
+				const u32 route = r5_element_route(*E, false, false, false);
+				if (route & R5_ROUTE_EMISSIVE)
 				{
 					ShaderElement* Ee = V->shader->E[4]._get();
 					warm_element(Ee, decl, accum, R5W_NONGBUF);
 					warm_element(Ee, decl, bloom_emissive, R5W_NONGBUF);
 				}
-				if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
+				if (route & R5_ROUTE_FORWARD)
 				{
 					warm_element(E, decl, fwd, R5W_NONGBUF);
 					continue;
 				}
-				if (E->flags.bWmark)
+				if (route & R5_ROUTE_WMARK)
 					warm_element(E, decl, wmark, R5W_NONGBUF);
 			}
 			//	The distortion element is pushed whichever element was selected (render_scene_static).
@@ -1363,7 +1361,7 @@ void CRender::PrewarmPipelines()
 					}
 					warm_element(E, pdecl, (ps && ps->ps_outputs > 1) ? gbuf : fwd, R5W_PARTICLES);
 					//	An emissive particle also draws E[4], strict-sorted or not (r5_route_particle_item, add_Dynamic).
-					if (E->flags.bEmissive && !(o.ssfx_core && E->flags.afterUpscaling))
+					if (r5_element_route(*E, false, true, !!o.ssfx_core) & R5_ROUTE_EMISSIVE)
 					{
 						ShaderElement* Ee = def->m_CachedShader->E[4]._get();
 						warm_element(Ee, pdecl, accum, R5W_PARTICLES);
@@ -1371,7 +1369,7 @@ void CRender::PrewarmPipelines()
 					}
 				}
 				//	Heat-haze effects (campfire, anomalies) draw only their E[4] distortion element
-				//	(r5_route_particle_item's push_distort); it can be the effect's sole element.
+				//	(r5_route_particle_item files it); it can be the effect's sole element.
 				if (scopes.distort.ok)
 				{
 					ShaderElement* Ed = def->m_CachedShader->E[4]._get();
@@ -1823,8 +1821,6 @@ void CRender::level_Unload()
 	m_walk_sector_root.clear();
 	m_camera_walk_scratch = R5_WalkScratch();
 	m_camera_walk_vis.clear();
-	m_gather_frustums = R5_SectorFrustums();
-	m_gather_scratch = R5_WalkScratch();
 	m_camera_sector_frustums = R5_SectorFrustums();
 	//	The next level's spatials can reuse this level's addresses.
 	hom_dyn_cache_reset();

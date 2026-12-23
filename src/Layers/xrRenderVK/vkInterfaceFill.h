@@ -114,6 +114,7 @@ bool r5_spirv_strip_fragment_outputs(const u32* words, size_t count, xr_vector<u
 // register assignment of both stages and retarget the pixel input Locations
 // where the two disagree. Nothing here touches Vulkan or engine state, so the
 // offline validator (--fxc-link) runs the very same code.
+// Defined in vkFxcLink.cpp; r5_spirv_stage_interface and r5_spirv_retarget_inputs in vkInterfaceFill.cpp.
 // ---------------------------------------------------------------------------
 
 // One user-defined (Location-decorated, non-BuiltIn) Input or Output variable.

@@ -227,8 +227,8 @@ void VK_FrameLoop::DestroyResources()
 //	depth is one, because BeginFrame applies a job's result before it acquires again. That keeps at most
 //	one acquired-but-unpresented image, as the synchronous path does, and satisfies the swapchain's
 //	external synchronisation: acquire (render thread) and present (worker) never overlap. The worker takes
-//	queue_guard like every other queue operation and touches nothing else (no frame-loop state, recovery
-//	flags or side-effecting logging). Its VkResult is handed back and classified on the render thread.
+//	queue_guard like every other queue operation and touches no frame-loop state or recovery flags. Its
+//	VkResult is handed back and classified on the render thread.
 //	With Streamline running, the job carries the frame's token and the worker sends the two present markers
 //	around the call, so they stay on the presenting thread and name the frame being presented.
 struct VK_FrameLoop::PresentWorker

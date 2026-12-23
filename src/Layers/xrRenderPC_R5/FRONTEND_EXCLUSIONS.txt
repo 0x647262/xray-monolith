@@ -6,7 +6,7 @@ each. Keep this file in step with xrRender_R5.vcxproj when a source is added to
 or removed from either renderer.
 
 Compared: ClCompile items of src/Layers/xrRenderPC_R4/xrRender_R4.vcxproj (232)
-against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (171). 138 R4 sources are
+against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (188). 138 R4 sources are
 not in R5; the other 94 are compiled by both. R5 compiles shared files
 only where they are API neutral or carry a USE_VK arm.
 
@@ -15,7 +15,7 @@ Why R5 excludes them, in short
 1. R4's scene graph (CDSGraphManager and everything that hangs off it:
    sectors, portals, light packages, the sun cascade driver) is written against
    R4's CRenderTarget and RCache/HW.pContext phases. R5 walks the scene with
-   its own collectors (r5_scene.cpp, r5_sectors.cpp, r5_smap.cpp) so the walk
+   its own collectors (r5_scene*.cpp, r5_sectors.cpp, r5_smap*.cpp) so the walk
    can run on worker threads and feed Vulkan command recording.
 2. R4's device, resource and state classes are D3D11 objects (ID3D11*, HW,
    dx10StateManager). R5 has the same-named interfaces implemented on Vulkan
@@ -32,32 +32,33 @@ sun direction). Not yet shared: see "Sharing candidates" at the end.
 A. Scene graph, sectors, lights (xrRender/)
 -------------------------------------------
 r__dsgraph_build.cpp       R4 static/dynamic collectors (CDSGraphManager).
-                           R5: r5_scene.cpp (scene walk), IDSGraphManager in r5.h.
-r__dsgraph_manager.cpp     CDSGraphManager state, sort and capture. R5: r5_scene.cpp
+                           R5: r5_scene_static.cpp and r5_scene_dynamic.cpp (scene
+                           walks), IDSGraphManager in r5.h.
+r__dsgraph_manager.cpp     CDSGraphManager state, sort and capture. R5: r5_scene*.cpp
                            plus the R5 draw lists in r5.h.
 r__dsgraph_render.cpp      R4 draw-list playback; two direct HW.pContext calls
                            (a depth clear and a CopyResource).
-                           R5: r5_scene.cpp playback into CBackend/vkDraw.
-r__dsgraph_render_lods.cpp LOD billboard playback. R5: r5_scene.cpp.
+                           R5: r5_scene*.cpp playback into CBackend/vkDraw.
+r__dsgraph_render_lods.cpp LOD billboard playback. R5: r5_scene_static.cpp.
 r__sector.cpp              CSector::traverse is entangled with CDSGraphManager.
                            R5: CSector_R5/CPortal_R5 and TraverseSectors in
                            r5_sectors.cpp.
 r__sector_detect.cpp       Sector lookup by ray. R5: r5_sectors.cpp; both call the
                            queries in r__sector_probe.h.
 r__occlusion.cpp           D3D-coupled: QueryHelper.h, D3DQUERYTYPE_OCCLUSION.
-                           R5: occq_* in r5_smap.cpp over VkQueryPool
+                           R5: occq_* in r5_smap_occq.cpp over VkQueryPool
                            (vkHW.h occq_pool).
 Light_DB.cpp               CLight_DB: sun light objects, static lights. R5 has no
-                           light database: CLight_R5 (r5.h), LoadStaticLights
+                           light database: CLight_R5 (r5_light.h), LoadStaticLights
                            (r5_loader.cpp), CRender::GetSunDirection/Position
                            (r5.cpp).
 Light_Package.cpp          Per-frame light lists (light_Package). R5 keeps CLight_R5
-                           records in r5.h and walks them in r5_scene.cpp.
+                           records (r5_light.h) in CRender::v_all_lights.
 light.cpp                  light class, shadow matrices, GI photons. R5: CLight_R5
-                           (r5.h); spot and point matrices in r5_smap.cpp; photons in
+                           (r5_light.h); spot and point matrices in r5_smap_light.cpp; photons in
                            CLight_R5::gi_generate (r5_rendertarget_accum.cpp).
 light_vis.cpp              Light occlusion-query scheduling (BeginQuery/EndQuery).
-                           R5: occq_* in r5_smap.cpp.
+                           R5: occq_* in r5_smap_occq.cpp.
 lights_render.cpp          CRender::render_lights over a light_Package. R5: the
                            per-light accumulation loop in r5_rendertarget_accum.cpp.
 R_sun.cpp                  Sun cascade driver. R5: build_sun_xform and
@@ -121,7 +122,7 @@ dx10GpuProfiler.cpp, dx10GpuTimeline.cpp
                            vkConstantTable/Buffer/Ring.cpp,
                            vkR_constants_cache.cpp, vkBufferUtils.cpp,
                            vkState.cpp, vkSamplerCache.cpp, vkSH_RT.cpp,
-                           vkSH_Texture.cpp, vkTexture.cpp,
+                           vkSH_Texture.cpp, vkTexture*.cpp,
                            vkResourceManager_Resources.cpp,
                            vkGpuProfiler.cpp, vkGpuPhaseTimer.cpp.
 dx10DetailManager_VS.cpp   R5: r5_detail_manager_vs.cpp.
@@ -134,7 +135,7 @@ E. R4 renderer proper (xrRenderPC_R4/)
 r4.cpp, r4_loader.cpp, r4_R_render.cpp, r4_R_rain.cpp, r2_test_hw.cpp,
 stdafx.cpp, xrRender_R4.cpp
                            r5.cpp, r5_loader.cpp, r5_scene.cpp (CRender::Render),
-                           r5_smap.cpp (render_rain_smap),
+                           r5_smap_rain.cpp (render_rain_smap),
                            vkDeviceInit.cpp (test_hw), stdafx.cpp, xrRender_R5.cpp.
 r4_rendertarget*.cpp, r4_rendertarget_accum_*.cpp, r4_rendertarget_phase_*.cpp,
 r4_rendertarget_create_minmaxSM.cpp, _draw_*.cpp, _enable_scissor.cpp,
@@ -168,11 +169,11 @@ F. Not frontend
 Sharing candidates still open
 -----------------------------
 - Spot and point shadow matrices: light.cpp (R4) against build_spot_xform and
-  build_point_xform in r5_smap.cpp. Needs light.cpp's owner to extract.
+  build_point_xform in r5_smap_light.cpp. Needs light.cpp's owner to extract.
 - Sun accumulation hull: r4_rendertarget_accum_direct.cpp against
   g_sun_hull_corners in r5_rendertarget_accum.cpp (same corner and face table
   as R_sun_fit.h's clip_corners/clip_facetable).
-- Rain shadow fit: r4_R_rain.cpp against render_rain_smap in r5_smap.cpp
+- Rain shadow fit: r4_R_rain.cpp against render_rain_smap in r5_smap_rain.cpp
   (the same wform/cuboid pattern as the sun).
 - Visibility traversal (CSector::traverse against TraverseSectors): shares the
   portal gates (HOM, SSA, fade) but not storage; needs a policy-based

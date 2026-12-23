@@ -57,6 +57,19 @@ void VK_ReadbackBuffer::Retire()
 	*this = VK_ReadbackBuffer();
 }
 
+void VK_ReadbackBuffer::CopyFrameColor(VkCommandBuffer cmd, VkImage image, u32 left, u32 top, u32 w, u32 h) const
+{
+	vk_barrier::Record(cmd, vk_barrier::FrameColorToCopySrc(image));
+
+	VkBufferImageCopy region{};
+	region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	region.imageOffset = {s32(left), s32(top), 0};
+	region.imageExtent = {w, h, 1};
+	vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+
+	vk_barrier::Record(cmd, vk_barrier::FrameColorFromCopySrc(image));
+}
+
 void VK_ReadbackBuffer::HostBarrier(VkCommandBuffer cmd) const
 {
 	vk_barrier::Record(cmd, vk_barrier::WholeBuffer(buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT,

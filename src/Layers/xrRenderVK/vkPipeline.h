@@ -592,6 +592,19 @@ private:
 		PsoPlan& operator=(const PsoPlan&) = delete;
 		~PsoPlan();
 
+		//	The steps of Prepare, in call order. Each fills its own members; the pointers they set target this object,
+		//	the key or static data. FALSE: the key cannot be built, already reported.
+		void AddStage(VkShaderModule m, VkShaderStageFlagBits s, const void* next = nullptr);
+		void AddPreRasterStages(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info);
+		void AddFragmentStage(const VK_PipelineKey& key);
+		bool SetVertexInput(const VK_PipelineBuildInfo& info);
+		bool SetTopology(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info);
+		void SetRasterAndDepthState(const VK_PipelineKey& key);
+		void SetBlendState(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info);
+		void SetDynamicState();
+		void SetRenderingFormats(const VK_PipelineKey& key);
+		void SetCreateInfo(const VK_PipelineKey& key, VkPipelineLayout layout);
+
 		//	CPU::QPC() at Prepare entry: the census' "patch" part is this to the driver call.
 		u64 t_start = 0;
 		VkPipelineShaderStageCreateInfo stages[5]{};

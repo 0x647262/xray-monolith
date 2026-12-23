@@ -45,7 +45,7 @@
 #include "../xrRender/du_cone.h"
 #include "../xrRender/du_sphere_part.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
-#include "r5_rendertarget_internal.h"
+#include "r5_rendertarget_accum_internal.h"
 
 //	The moving cloud/dust mask: a plain registry asset, created once and never repointed.
 static ref_texture g_sunmask;
@@ -74,21 +74,27 @@ static bool g_default_spot_cookie_dirty = true;
 //	       samples that name on no reachable path (expected for shadow depth in an unshadowed
 //	       element) and there is nothing to rebind.
 enum { R5_ACCUM_NO_SLOT = 0xffffffffu };
-struct R5AccumPass
+struct R5AccumPass : R5Pass<STextureList*[2]>
 {
-	SVS* vs = nullptr;
-	VkShaderModule ps = VK_NULL_HANDLE;
 	//	Point shadow-sampling elements only: one body per s_smap_bucket_sizes rung, indexed by
 	//	r5_smap_bucket_index of the face map the draw binds. ps stays VK_NULL_HANDLE there. The spot
 	//	elements sample the one atlas and use ps.
 	VkShaderModule ps_bucket[4] = {};
-	R_constant_table table;
-	vkState* state = nullptr;
-	STextureList* tex[2] = {nullptr, nullptr};
 	u32 cur = 0;
 	u32 slot_lmap = R5_ACCUM_NO_SLOT;
 	u32 slot_smap = R5_ACCUM_NO_SLOT;
 	LPCSTR dbg = nullptr;
+
+protected:
+	void release_owned() override
+	{
+		R5Pass::release_owned();
+		for (VkShaderModule& m : ps_bucket)
+			r5_destroy_module(m);
+		cur = 0;
+		slot_lmap = R5_ACCUM_NO_SLOT;
+		slot_smap = R5_ACCUM_NO_SLOT;
+	}
 };
 static R5AccumPass g_accum_pt_unshadowed;
 static R5AccumPass g_accum_pt_shadowed;
@@ -425,23 +431,32 @@ static ID3DIndexBuffer* g_vol_slice_ib = nullptr;
 static ref_geom g_vol_slice_geom;
 static BOOL g_vol_slice_ready = FALSE, g_vol_slice_tried = FALSE;
 
-//	Volumetric cone pass state. One mounted pair, one reflection, one state:
-//	vertex and pixel stages share the table because they share names.
-static R_constant_table g_vol_spot_table;
-static SVS* g_vol_spot_vs = nullptr;
 //	One body per bucket size for point faces, and a fifth (R5_VOL_ATLAS_PS) compiled at the atlas
 //	edge for the spot atlas.
 enum { R5_VOL_ATLAS_PS = 4 };
-static VkShaderModule g_vol_spot_ps_bucket[R5_VOL_ATLAS_PS + 1] = {};
-static vkState* g_vol_spot_state = nullptr;
+//	A volumetric pass: ps stays VK_NULL_HANDLE and ps_bucket holds the bodies.
+struct R5VolPass : R5Pass<STextureList*[2]>
+{
+	VkShaderModule ps_bucket[R5_VOL_ATLAS_PS + 1] = {};
+
+protected:
+	void release_owned() override
+	{
+		R5Pass::release_owned();
+		for (VkShaderModule& m : ps_bucket)
+			r5_destroy_module(m);
+	}
+};
+//	Volumetric cone pass. One mounted pair, one reflection, one state:
+//	vertex and pixel stages share the table because they share names.
+static R5VolPass g_vol_spot;
 //	The projected cookie the cone is modulated by: the pass's own fixed texture, not the
 //	per-light one the surface pass takes (the volumetric shader is created with a single cookie).
 static ref_texture g_vol_spot_lmap;
-//	Two lists, alternated per draw: a list is rebound only when its POINTER changes, so one
-//	mutated in place between consecutive draws leaves the second on the first's binding. Every
-//	draw that repoints the shadow image (each sub-volume of a point light) needs a
+//	The pass has two lists, alternated per draw: a list is rebound only when its POINTER changes,
+//	so one mutated in place between consecutive draws leaves the second on the first's binding.
+//	Every draw that repoints the shadow image (each sub-volume of a point light) needs a
 //	pointer-distinct list.
-static STextureList* g_vol_spot_tex[2] = {nullptr, nullptr};
 static u32 g_vol_spot_tex_cur = 0;
 static u32 g_vol_spot_smap_slot = 0;
 
@@ -450,11 +465,7 @@ static u32 g_vol_spot_smap_slot = 0;
 //	of the slice stack above. One mounted pair (r3\pfx_volumetric_light.vs/.ps, R4's combine
 //	element 5), one reflection, one state, and the same two-list alternation as the cone pass.
 //	The pair ships with the mod that selects this mode, so an install without it keeps the slice pass.
-static R_constant_table g_vol_lv_table;
-static SVS* g_vol_lv_vs = nullptr;
-static VkShaderModule g_vol_lv_ps_bucket[R5_VOL_ATLAS_PS + 1] = {};
-static vkState* g_vol_lv_state = nullptr;
-static STextureList* g_vol_lv_tex[2] = {nullptr, nullptr};
+static R5VolPass g_vol_lv;
 static u32 g_vol_lv_tex_cur = 0;
 static u32 g_vol_lv_smap_slot = 0;
 
@@ -568,7 +579,7 @@ static void r5_vol_draw_slices(const Fmatrix& light_vp, const Fmatrix& inv_view,
 	const float sw = float(Device.dwWidth), sh = float(Device.dwHeight);
 	RCache.set_c(N.screen_res, sw, sh, 1.f / sw, 1.f / sh);
 
-	RCache.set_VS(g_vol_spot_vs);
+	RCache.set_VS(g_vol_spot.vs);
 	RCache.set_Geometry(g_vol_slice_geom);
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, u32(slices) * 4, 0, u32(slices) * 2);
 }
@@ -609,7 +620,7 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float atlas, const R5SmapRec
 	RCache.set_c(N.eye_position, Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, 1.f);
 	r5_accum_set_corpus_constants();
 
-	RCache.set_VS(g_vol_lv_vs);
+	RCache.set_VS(g_vol_lv.vs);
 	RCache.set_Geometry(g_lv_geom[shape]);
 	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, g_lv_vcount[shape], 0, g_lv_fcount[shape]);
 }
@@ -840,6 +851,44 @@ static ref_texture g_sun_jitter;
 //	format and fill from the first four.
 static ref_texture g_ssao_jitter[TEX_jitter_count];
 static ref_texture g_ssao_jitter_mipped;
+
+//	The set is per call and small: one spanning a whole texture cannot satisfy the separation bound
+//	at this density, so its rejection loop would never terminate. The attempt cap keeps a
+//	pathological RNG from spinning; an unseparated sample costs noise quality, never the frame.
+bool r5_generate_jitter(u32* dest, u32 elem_count)
+{
+	const int cmax = 8;
+	svector<Ivector2, cmax> samples;
+	bool separated = true;
+	u32 guarded = 0;
+	while (samples.size() < elem_count * 2)
+	{
+		Ivector2 test;
+		test.x = ::Random.randI(0, 256);
+		test.y = ::Random.randI(0, 256);
+		BOOL valid = TRUE;
+		for (u32 t = 0; t < samples.size(); t++)
+		{
+			const int dist = _abs(test.x - samples[t].x) + _abs(test.y - samples[t].y);
+			if (dist < 32)
+			{
+				valid = FALSE;
+				break;
+			}
+		}
+		if (valid || ++guarded >= 1024)
+		{
+			separated &= !!valid;
+			samples.push_back(test);
+			guarded = 0;
+		}
+	}
+	for (u32 it = 0; it < elem_count; ++it, ++dest)
+		*dest = color_rgba(samples[2 * it].x, samples[2 * it].y,
+		                   samples[2 * it + 1].y, samples[2 * it + 1].x);
+	return separated;
+}
+
 BOOL r5_sun_jitter_ensure()
 {
 	if (g_sun_jitter)
@@ -848,48 +897,12 @@ BOOL r5_sun_jitter_ensure()
 	//	order: shadow.h's J0.xy / J0.wz swizzle recovers the two 2D offset vectors only if the
 	//	R8G8B8A8 view of this packing matches R4's bit-for-bit.
 	const u32 size = 64;
-	struct Pair { int x, y; };
-	auto generate_jitter = [](u32* dest, u32 elem_count)
-	{
-		const int cmax = 8;
-		svector<Pair, cmax> samples;
-		int guarded = 0;
-		while (samples.size() < elem_count * 2)
-		{
-			Pair test;
-			test.x = ::Random.randI(0, 256);
-			test.y = ::Random.randI(0, 256);
-			BOOL valid = TRUE;
-			for (u32 t = 0; t < samples.size(); t++)
-			{
-				int dist = _abs(test.x - samples[t].x) + _abs(test.y - samples[t].y);
-				if (dist < 32)
-				{
-					valid = FALSE;
-					break;
-				}
-			}
-			if (valid)
-			{
-				samples.push_back(test);
-				guarded = 0;
-			}
-			else if (++guarded >= 1024)
-			{
-				samples.push_back(test);
-				guarded = 0;
-			}
-		}
-		for (u32 it = 0; it < elem_count; ++it, ++dest)
-			*dest = color_rgba(samples[2 * it].x, samples[2 * it].y,
-			                  samples[2 * it + 1].y, samples[2 * it + 1].x);
-	};
 	xr_vector<u32> data;
 	data.resize(size * size);
 	for (u32 base = 0; base < size * size; base += 4)
 	{
 		const u32 count = (size * size - base < 4) ? (size * size - base) : 4;
-		generate_jitter(&data[base], count);
+		r5_generate_jitter(&data[base], count);
 	}
 	const void* mips[1] = { &data[0] };
 	VkImage img = TexturesVK.Create2D("$user$sun_jitter_0", size, size,
@@ -949,16 +962,12 @@ const Fmatrix& r5_sun_clouds_xform(bool advance)
 }
 
 //	The min/max shadow reduction pass: its own pipeline, reflection, resource list and lifecycle.
-static R_constant_table g_minmax_table;
-static VkShaderModule g_minmax_ps = VK_NULL_HANDLE;
-static vkState* g_minmax_state = nullptr;
-static STextureList* g_minmax_tex = nullptr;
-//	The same reduction's input list bound to the far cascade, for the volumetric sun when the
-//	cascades are not ssfx_core-sized (see phase_volumetric_sun).
-static STextureList* g_minmax_tex_far = nullptr;
-//	The mounted two-coordinate vertex stub this element pairs with; it declares a real vertex
+//	List [R5_MINMAX_FAR] is the same reduction's input bound to the far cascade, for the volumetric
+//	sun when the cascades are not ssfx_core-sized (see phase_volumetric_sun).
+enum { R5_MINMAX_NEAR, R5_MINMAX_FAR };
+static R5Pass<STextureList*[2]> g_minmax;
+//	The mounted two-coordinate vertex stub this element pairs with declares a real vertex
 //	stream (36-byte stride), so the pass needs R4's quad geometry beside it.
-static SVS* g_minmax_vs = nullptr;
 static ref_geom g_minmax_geom;
 
 //	Four fixed physical shadow-map sizes; a requested size rounds UP to a rung, which never
@@ -1030,18 +1039,18 @@ BOOL CRenderTarget::minmax_init()
 		return FALSE;
 
 	//	The mounted stub, not a synthetic triangle: its passthrough and colour swizzle are the corpus's own.
-	g_minmax_vs = r5_corpus_vs("stub_notransform_2uv", "r5_smap_minmax_vs", g_minmax_table,
-	                           g_minmax_vs);
-	if (!g_minmax_vs)
+	g_minmax.vs = r5_corpus_vs("stub_notransform_2uv", "r5_smap_minmax_vs", g_minmax.table,
+	                           g_minmax.vs);
+	if (!g_minmax.vs)
 		return FALSE;
-	g_minmax_ps = r5_pp_corpus_compile("create_minmax_sm", g_minmax_table, "r5_smap_minmax");
-	if (VK_NULL_HANDLE == g_minmax_ps)
+	g_minmax.ps = r5_pp_corpus_compile("create_minmax_sm", g_minmax.table, "r5_smap_minmax");
+	if (VK_NULL_HANDLE == g_minmax.ps)
 		return FALSE;
 
 	//	Point sampling is required: the mounted body's gather arithmetic assumes raw, unfiltered depth.
-	if (!r5_pp_fixed_function_state(g_minmax_table, "smp_nofilter", g_minmax_state))
+	if (!r5_pp_fixed_function_state(g_minmax.table, "smp_nofilter", g_minmax.state))
 		return FALSE;
-	if (!g_minmax_state)
+	if (!g_minmax.state)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK minmax SM: pipeline state creation failed");
 		return FALSE;
@@ -1056,13 +1065,13 @@ BOOL CRenderTarget::minmax_init()
 		return FALSE;
 	}
 
-	const R_constant* C = r5_require_constant(g_minmax_table, "s_smap", "VK minmax SM: 's_smap' missing from reflection");
+	const R_constant* C = r5_require_constant(g_minmax.table, "s_smap", "VK minmax SM: 's_smap' missing from reflection");
 	if (!C)
 		return FALSE;
-	g_minmax_tex = xr_new<STextureList>();
-	r5_bind_tex(*g_minmax_tex, *C, rt_smap[0]->pTexture);
-	g_minmax_tex_far = xr_new<STextureList>();
-	r5_bind_tex(*g_minmax_tex_far, *C, rt_smap[R5_SMAP_CASCADES - 1]->pTexture);
+	g_minmax.tex[R5_MINMAX_NEAR] = xr_new<STextureList>();
+	r5_bind_tex(*g_minmax.tex[R5_MINMAX_NEAR], *C, rt_smap[0]->pTexture);
+	g_minmax.tex[R5_MINMAX_FAR] = xr_new<STextureList>();
+	r5_bind_tex(*g_minmax.tex[R5_MINMAX_FAR], *C, rt_smap[R5_SMAP_CASCADES - 1]->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK minmax SM: ready (%ux%u)",
 	    SmapCascadeSize(0) / 4, SmapCascadeSize(0) / 4);
@@ -1098,13 +1107,13 @@ static void r5_minmax_reduce(ref_rt& minmax, STextureList* src)
 	r5_set_single_RT(minmax->pRT, nullptr);
 	RenderScopeVK.ClearNextOpen("smap minmax build", 0.f);
 
-	RCache.set_States(g_minmax_state);
+	RCache.set_States(g_minmax.state);
 	//	Geometry BEFORE the vertex shader: the mounted stub has a non-empty input signature that
 	//	the pipeline pairs against the bound declaration.
 	RCache.set_Geometry(g_minmax_geom);
-	RCache.set_VS(g_minmax_vs);
-	RCache.set_PS((ID3DPixelShader*)g_minmax_ps, "r5_smap_minmax");
-	RCache.set_Constants(&g_minmax_table);
+	RCache.set_VS(g_minmax.vs);
+	RCache.set_PS((ID3DPixelShader*)g_minmax.ps, "r5_smap_minmax");
+	RCache.set_Constants(&g_minmax.table);
 	RCache.set_Textures(src);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 }
@@ -1126,7 +1135,7 @@ void CRenderTarget::phase_smap_minmax_build()
 		}))
 		return;
 
-	r5_minmax_reduce(rt_smap_minmax, g_minmax_tex);
+	r5_minmax_reduce(rt_smap_minmax, g_minmax.tex[R5_MINMAX_NEAR]);
 	m_smap_minmax_generated = TRUE;
 }
 
@@ -1399,6 +1408,133 @@ void CRenderTarget::vol_cones_bind()
 	RCache.set_Scissor(nullptr, "r5_light_scissor(vol cones)");
 }
 
+//	The four elements R4 selects between (by light type and whether the light shadows this
+//	frame), and the mounted logical name each resolves to. The draw sites must reproduce that
+//	choice exactly: these are independent compiles that do not agree on a slot layout.
+//
+//	A shadowing spot takes R4's FULLSIZE element when its tile is the whole atlas, its NORMAL
+//	element otherwise (the sub-rect lightmap transform corrects the cookie for a tile), and the
+//	FULLSIZE body again for a translucent light: R4's SE_L_TRANSLUENT compiles the same pass.
+//	The mounted reflected element follows as an independent VS/PS reflection pair.
+static BOOL r5_accum_compile_elements()
+{
+	if (!r5_accum_pass_compile(g_accum_pt_unshadowed, "accum_omni_unshadowed_nomsaa",
+	                           "r5_accum_point_unshadowed"))
+		return FALSE;
+	if (!r5_accum_pass_compile(g_accum_pt_shadowed, "accum_omni_normal_nomsaa",
+	                           "r5_accum_point_shadowed", true))
+		return FALSE;
+	if (!r5_accum_pass_compile(g_accum_pt_transluent, "accum_omni_transluent_nomsaa",
+	                           "r5_accum_point_transluent", true))
+		return FALSE;
+	if (!r5_accum_pass_compile(g_accum_sp_unshadowed, "accum_spot_unshadowed_nomsaa",
+	                           "r5_accum_spot_unshadowed"))
+		return FALSE;
+	if (!r5_accum_pass_compile(g_accum_sp_shadowed, "accum_spot_fullsize_nomsaa",
+	                           "r5_accum_spot_shadowed"))
+		return FALSE;
+	if (!r5_accum_pass_compile(g_accum_sp_normal, "accum_spot_normal_nomsaa",
+	                           "r5_accum_spot_normal"))
+		return FALSE;
+	return r5_accum_pass_compile(g_accum_reflected, "accum_indirect_nomsaa", "r5_accum_reflected");
+}
+
+//	One recipe, but a SEPARATE state object per pass: sampler slots come from each element's own
+//	reflection and elements do not agree on them.
+//
+//	Back-face culling is required: rasterising the BACK faces keeps the draw alive when the
+//	camera is inside the volume (front faces would be near-clipped), while culling nothing
+//	would shade every covered pixel twice.
+//
+//	Depth test off, depth never written, as R4's accumulation elements (blender_light_point /
+//	blender_light_spot record ztest FALSE, zwrite FALSE). The light is confined by the STENCIL
+//	marker r5_accum_mask_volume wrote over the receivers between the hull's two surfaces; the
+//	draw site programs the EQUAL test against it AFTER this state is bound, so the recorded
+//	state leaves the stencil test off (a draw that never gates falls back to hull coverage, not
+//	to an uninitialised stencil program).
+//
+//	Additive on RGB and alpha. The bodies return alpha 0, so summing adds zeros, but alpha is set
+//	explicitly because the API default is ONE/ZERO, which would make the accumulator's alpha mean
+//	"last light drawn". `dest` exists for the one element whose destination factor depends on
+//	the accumulator's format.
+//
+//	Each sampler is programmed only when THIS element's reflection carries it: a declaration no
+//	reachable path samples is dropped by the compiler (a comparison sampler is absent from an
+//	unshadowed element, a cookie sampler from a point one).
+static BOOL r5_accum_build_state(R5AccumPass& pass, D3DBLEND dest = D3DBLEND_ONE)
+{
+	SimulatorStates code;
+	code.set_RS(D3DRS_ZENABLE, FALSE);
+	code.set_RS(D3DRS_ZWRITEENABLE, FALSE);
+	code.set_RS(D3DRS_STENCILENABLE, FALSE);
+	code.set_RS(D3DRS_CULLMODE, D3DCULL_CW);
+	code.set_RS(D3DRS_ALPHABLENDENABLE, TRUE);
+	code.set_RS(D3DRS_SRCBLEND, D3DBLEND_ONE);
+	code.set_RS(D3DRS_DESTBLEND, dest);
+	code.set_RS(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+	code.set_RS(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
+
+	struct SampSpec { LPCSTR name; u32 filter; u32 mip; u32 addr; };
+	static const SampSpec bank[] = {
+		{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
+		{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
+		{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
+		{"smp_base", D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
+		//	R4's semantics for this name: point min/mag, NO mip filter, wrapped because the table
+		//	tiles across the screen. The noise is a sample table; filtering would blend unrelated
+		//	offset pairs into one tap.
+		{"smp_jitter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_WRAP},
+	};
+	for (const SampSpec& s : bank)
+	{
+		const R_constant* c = pass.table.get(s.name);
+		if (!c)
+			continue;
+		const u32 slot = u32(c->samp.index);
+		code.set_SAMP(slot, D3DSAMP_MINFILTER, s.filter);
+		code.set_SAMP(slot, D3DSAMP_MAGFILTER, s.filter);
+		code.set_SAMP(slot, D3DSAMP_MIPFILTER, s.mip);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSU, s.addr);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSV, s.addr);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSW, s.addr);
+	}
+	//	smp_material is not in the bank above: that loop programs all three address modes from
+	//	one field, and this sampler's W must wrap while U and V clamp.
+	r5_prog_smp_material(pass.table, code);
+	//	shadow.h's SamplerComparisonState: the recipe composite_init programs for the sun cascades.
+	if (const R_constant* c = pass.table.get("smp_smap"))
+	{
+		const u32 slot = u32(c->samp.index);
+		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
+		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
+		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
+	}
+	pass.state = vkState::Create(code);
+	if (!pass.state)
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK accum: state creation failed for %s", pass.dbg);
+	return nullptr != pass.state;
+}
+
+//	Binds `tex` into both of an element's lists and records the slot, only when the element reflects
+//	the name. A missing name is never an error, as in R4's r_dx10Texture: the compiler drops a texture
+//	whose value the lighting model does not use, and the stock lmodel.h ignores the albedo, so no stock
+//	element reflects s_diffuse.
+static void r5_accum_bind(R5AccumPass& pass, LPCSTR name, const ref_texture& tex, u32& out_slot)
+{
+	R_constant* C = pass.table.get(name);
+	if (!C)
+		return;
+	out_slot = u32(C->samp.index);
+	for (STextureList* list : pass.tex)
+		r5_bind_tex(*list, *C, tex);
+}
+
 //////////////////////////////////////////////////////////////////////////
 //	Stands up the mounted R4 accumulation pipelines, including reflected/GI.
 //	Called lazily on the first frame that asks for accumulation; idempotent.
@@ -1418,135 +1554,13 @@ BOOL CRenderTarget::accum_init()
 	if (!r5_light_volume_geom_ensure())
 		return FALSE;
 
-	//	The four elements R4 selects between (by light type and whether the light shadows this
-	//	frame), and the mounted logical name each resolves to. The draw sites must reproduce that
-	//	choice exactly: these are independent compiles that do not agree on a slot layout.
-	//
-	//	A shadowing spot takes R4's FULLSIZE element when its tile is the whole atlas, its NORMAL
-	//	element otherwise (the sub-rect lightmap transform corrects the cookie for a tile), and the
-	//	FULLSIZE body again for a translucent light: R4's SE_L_TRANSLUENT compiles the same pass.
-	if (!r5_accum_pass_compile(g_accum_pt_unshadowed, "accum_omni_unshadowed_nomsaa",
-	                           "r5_accum_point_unshadowed"))
-		return FALSE;
-	if (!r5_accum_pass_compile(g_accum_pt_shadowed, "accum_omni_normal_nomsaa",
-	                           "r5_accum_point_shadowed", true))
-		return FALSE;
-	if (!r5_accum_pass_compile(g_accum_pt_transluent, "accum_omni_transluent_nomsaa",
-	                           "r5_accum_point_transluent", true))
-		return FALSE;
-	if (!r5_accum_pass_compile(g_accum_sp_unshadowed, "accum_spot_unshadowed_nomsaa",
-	                           "r5_accum_spot_unshadowed"))
-		return FALSE;
-	if (!r5_accum_pass_compile(g_accum_sp_shadowed, "accum_spot_fullsize_nomsaa",
-	                           "r5_accum_spot_shadowed"))
-		return FALSE;
-	if (!r5_accum_pass_compile(g_accum_sp_normal, "accum_spot_normal_nomsaa",
-	                           "r5_accum_spot_normal"))
-		return FALSE;
-
-	//	Compile the mounted reflected element as an independent VS/PS reflection pair.
-	if (!r5_accum_pass_compile(g_accum_reflected, "accum_indirect_nomsaa", "r5_accum_reflected"))
+	if (!r5_accum_compile_elements())
 		return FALSE;
 
 	//	R4's stencil volume mask and marker reset, which confine every local light below. Required:
 	//	without them a light shades whatever its hull rasterises.
 	if (!r5_accum_mask_init())
 		return FALSE;
-
-	//	One recipe, but a SEPARATE state object per pass: sampler slots come from each element's own
-	//	reflection and elements do not agree on them.
-	//
-	//	Back-face culling is required: rasterising the BACK faces keeps the draw alive when the
-	//	camera is inside the volume (front faces would be near-clipped), while culling nothing
-	//	would shade every covered pixel twice.
-	//
-	//	Depth test off, depth never written, as R4's accumulation elements (blender_light_point /
-	//	blender_light_spot record ztest FALSE, zwrite FALSE). The light is confined by the STENCIL
-	//	marker r5_accum_mask_volume wrote over the receivers between the hull's two surfaces; the
-	//	draw site programs the EQUAL test against it AFTER this state is bound, so the recorded
-	//	state leaves the stencil test off (a draw that never gates falls back to hull coverage, not
-	//	to an uninitialised stencil program).
-	//
-	//	Additive on RGB and alpha. The bodies return alpha 0, so summing adds zeros, but alpha is set
-	//	explicitly because the API default is ONE/ZERO, which would make the accumulator's alpha mean
-	//	"last light drawn". `dest` exists for the one element whose destination factor depends on
-	//	the accumulator's format.
-	//
-	//	Each sampler is programmed only when THIS element's reflection carries it: a declaration no
-	//	reachable path samples is dropped by the compiler (a comparison sampler is absent from an
-	//	unshadowed element, a cookie sampler from a point one).
-	auto build_state = [](R5AccumPass& pass, D3DBLEND dest = D3DBLEND_ONE) -> BOOL
-	{
-		SimulatorStates code;
-		code.set_RS(D3DRS_ZENABLE, FALSE);
-		code.set_RS(D3DRS_ZWRITEENABLE, FALSE);
-		code.set_RS(D3DRS_STENCILENABLE, FALSE);
-		code.set_RS(D3DRS_CULLMODE, D3DCULL_CW);
-		code.set_RS(D3DRS_ALPHABLENDENABLE, TRUE);
-		code.set_RS(D3DRS_SRCBLEND, D3DBLEND_ONE);
-		code.set_RS(D3DRS_DESTBLEND, dest);
-		code.set_RS(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
-		code.set_RS(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
-
-		struct SampSpec { LPCSTR name; u32 filter; u32 mip; u32 addr; };
-		static const SampSpec bank[] = {
-			{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
-			{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
-			{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
-			{"smp_base", D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
-			//	R4's semantics for this name: point min/mag, NO mip filter, wrapped because the table
-			//	tiles across the screen. The noise is a sample table; filtering would blend unrelated
-			//	offset pairs into one tap.
-			{"smp_jitter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_WRAP},
-		};
-		for (const SampSpec& s : bank)
-		{
-			const R_constant* c = pass.table.get(s.name);
-			if (!c)
-				continue;
-			const u32 slot = u32(c->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, s.filter);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, s.filter);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, s.mip);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, s.addr);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, s.addr);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSW, s.addr);
-		}
-		//	smp_material is not in the bank above: that loop programs all three address modes from
-		//	one field, and this sampler's W must wrap while U and V clamp.
-		r5_prog_smp_material(pass.table, code);
-		//	shadow.h's SamplerComparisonState: the recipe composite_init programs for the sun cascades.
-		if (const R_constant* c = pass.table.get("smp_smap"))
-		{
-			const u32 slot = u32(c->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
-		}
-		pass.state = vkState::Create(code);
-		if (!pass.state)
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK accum: state creation failed for %s", pass.dbg);
-		return nullptr != pass.state;
-	};
-
-	//	Records the slot only when the element reflects the name. A missing name is never an error, as in
-	//	R4's r_dx10Texture: the compiler drops a texture whose value the lighting model does not use, and
-	//	the stock lmodel.h ignores the albedo, so no stock element reflects s_diffuse.
-	auto bind_opt = [](R5AccumPass& pass, LPCSTR name, const ref_texture& tex, u32& out_slot)
-	{
-		R_constant* C = pass.table.get(name);
-		if (!C)
-			return;
-		out_slot = u32(C->samp.index);
-		for (STextureList* list : pass.tex)
-			r5_bind_tex(*list, *C, tex);
-	};
 
 	//	rt_ssfx_sss_tmp exists only when o.ssfx_sss; the placeholder's content is irrelevant
 	//	(sss_id stays -1 for every light when the producer never ran), Vulkan only needs SOME valid
@@ -1579,20 +1593,20 @@ BOOL CRenderTarget::accum_init()
 		pass.tex[1] = xr_new<STextureList>();
 		//	Safe to read rt_Color: phase_accumulate renders into rt_Accumulator, so the G-buffer is a
 		//	plain shader resource for the whole pass.
-		bind_opt(pass, "s_position", rt_Position->pTexture, sink);
-		bind_opt(pass, "s_diffuse", rt_Color->pTexture, sink);
-		if (!build_state(pass))
+		r5_accum_bind(pass, "s_position", rt_Position->pTexture, sink);
+		r5_accum_bind(pass, "s_diffuse", rt_Color->pTexture, sink);
+		if (!r5_accum_build_state(pass))
 			return FALSE;
 		//	s_lmap: the projected spot cookie (USE_LMAP); a placeholder here, repointed per light by
 		//	phase_accumulate. Absent from the point elements.
-		bind_opt(pass, "s_lmap", rt_Position->pTexture, pass.slot_lmap);
+		r5_accum_bind(pass, "s_lmap", rt_Position->pTexture, pass.slot_lmap);
 		//	s_ssfx_sss: SSFX_SSS's per-light mask atlas, R4's r2_RT_ssfx_sss_tmp under the same name
 		//	(blender_light_point.cpp / blender_light_spot.cpp).
-		bind_opt(pass, "s_ssfx_sss", sss_tex, sink);
+		r5_accum_bind(pass, "s_ssfx_sss", sss_tex, sink);
 		//	s_material: R4 registers its LUT on every accumulation element; bound only when this
 		//	element's closure reflects the name (the LUT was created on that demand above).
 		if (g_material_lut)
-			bind_opt(pass, "s_material", g_material_lut, sink);
+			r5_accum_bind(pass, "s_material", g_material_lut, sink);
 		//	R4's jitter(C) list: the numbered table plus the mipped slot. Which a body samples
 		//	depends on its include closure, so each is bound only when this element reflects it and
 		//	the table exists (an empty reference would bind the black stand-in under a name the
@@ -1603,10 +1617,10 @@ BOOL CRenderTarget::accum_init()
 				continue;
 			string32 jname;
 			xr_sprintf(jname, sizeof(jname), "jitter%u", j);
-			bind_opt(pass, jname, g_ssao_jitter[j], sink);
+			r5_accum_bind(pass, jname, g_ssao_jitter[j], sink);
 		}
 		if (g_ssao_jitter_mipped)
-			bind_opt(pass, "jitterMipped", g_ssao_jitter_mipped, sink);
+			r5_accum_bind(pass, "jitterMipped", g_ssao_jitter_mipped, sink);
 	}
 
 	//	s_smap: shadow.h's depth map. Spot reads the rt_spot_smap atlas; a point light's per-face draw
@@ -1616,10 +1630,10 @@ BOOL CRenderTarget::accum_init()
 	//	the frame.
 	if (r5_rt_has_image(rt_spot_smap))
 	{
-		bind_opt(g_accum_sp_shadowed, "s_smap", rt_spot_smap->pTexture,
-		         g_accum_sp_shadowed.slot_smap);
-		bind_opt(g_accum_sp_normal, "s_smap", rt_spot_smap->pTexture,
-		         g_accum_sp_normal.slot_smap);
+		r5_accum_bind(g_accum_sp_shadowed, "s_smap", rt_spot_smap->pTexture,
+		              g_accum_sp_shadowed.slot_smap);
+		r5_accum_bind(g_accum_sp_normal, "s_smap", rt_spot_smap->pTexture,
+		              g_accum_sp_normal.slot_smap);
 		m_spot_smap_ok = (R5_ACCUM_NO_SLOT != g_accum_sp_shadowed.slot_smap) &&
 		                 (R5_ACCUM_NO_SLOT != g_accum_sp_normal.slot_smap);
 		if (!m_spot_smap_ok)
@@ -1632,10 +1646,10 @@ BOOL CRenderTarget::accum_init()
 
 	if (r5_rt_has_image(rt_point_smap[0]))
 	{
-		bind_opt(g_accum_pt_shadowed, "s_smap", rt_point_smap[0]->pTexture,
-		         g_accum_pt_shadowed.slot_smap);
-		bind_opt(g_accum_pt_transluent, "s_smap", rt_point_smap[0]->pTexture,
-		         g_accum_pt_transluent.slot_smap);
+		r5_accum_bind(g_accum_pt_shadowed, "s_smap", rt_point_smap[0]->pTexture,
+		              g_accum_pt_shadowed.slot_smap);
+		r5_accum_bind(g_accum_pt_transluent, "s_smap", rt_point_smap[0]->pTexture,
+		              g_accum_pt_transluent.slot_smap);
 		m_point_smap_ok = (R5_ACCUM_NO_SLOT != g_accum_pt_shadowed.slot_smap) &&
 		                  (R5_ACCUM_NO_SLOT != g_accum_pt_transluent.slot_smap);
 		if (!m_point_smap_ok)
@@ -1650,13 +1664,13 @@ BOOL CRenderTarget::accum_init()
 	//	or emulating a shader body.
 	g_accum_reflected.tex[0] = xr_new<STextureList>();
 	g_accum_reflected.tex[1] = xr_new<STextureList>();
-	if (!build_state(g_accum_reflected, RImplementation.o.fp16_blend ? D3DBLEND_ONE : D3DBLEND_ZERO))
+	if (!r5_accum_build_state(g_accum_reflected, RImplementation.o.fp16_blend ? D3DBLEND_ONE : D3DBLEND_ZERO))
 		return FALSE;
-	bind_opt(g_accum_reflected, "s_position", rt_Position->pTexture, sink);
-	bind_opt(g_accum_reflected, "s_diffuse", rt_Color->pTexture, sink);
+	r5_accum_bind(g_accum_reflected, "s_position", rt_Position->pTexture, sink);
+	r5_accum_bind(g_accum_reflected, "s_diffuse", rt_Color->pTexture, sink);
 	if (g_material_lut)
-		bind_opt(g_accum_reflected, "s_material", g_material_lut, sink);
-	bind_opt(g_accum_reflected, "s_accumulator", r5_white_texture(), sink);
+		r5_accum_bind(g_accum_reflected, "s_material", g_material_lut, sink);
+	r5_accum_bind(g_accum_reflected, "s_accumulator", r5_white_texture(), sink);
 
 	m_accum_ready = TRUE;
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -1676,16 +1690,11 @@ BOOL CRenderTarget::accum_init()
 //	cascade tests for it, and finer cascades retire it on pass, so no pixel is lit twice and each is
 //	lit by the finest cascade covering it. Cascade order is therefore load bearing. The mounted
 //	element has NO blend: the sun REPLACES the accumulator, so it must be the frame's first writer.
-struct R5SunPass
+//	One list per cascade this pass serves: a list is rebound only when its POINTER changes, so
+//	two cascades drawn back to back through one module need pointer-distinct lists or the
+//	second keeps the first cascade's shadow image.
+struct R5SunPass : R5Pass<STextureList*[R5_SMAP_CASCADES]>
 {
-	SVS* vs = nullptr;
-	VkShaderModule ps = VK_NULL_HANDLE;
-	vkState* state = nullptr;
-	R_constant_table table;
-	//	One list per cascade this pass serves: a list is rebound only when its POINTER changes, so
-	//	two cascades drawn back to back through one module need pointer-distinct lists or the
-	//	second keeps the first cascade's shadow image.
-	STextureList* tex[R5_SMAP_CASCADES] = {};
 	LPCSTR dbg = nullptr;
 };
 //	Serves the two finest cascades (R4 shares one element between them).
@@ -1767,36 +1776,19 @@ static void r5_sun_shadow_xform(u32 cascade, const Fmatrix& inv_view,
 	}
 }
 
-//	Vertex handles belong to the pool its own shutdown drains, so only the pointer is cleared.
-static void r5_sun_release(R5SunPass& pass)
-{
-	r5_destroy_module(pass.ps);
-	pass.table.clear();
-	for (STextureList*& list : pass.tex)
-		xr_delete(list);
-	r5_release_state(pass.state);
-	pass.vs = nullptr;
-}
-
 //	Stands up one mounted sun variant. `required` is FALSE for the min/max twin. `border_smap`
 //	selects the coarsest cascade's lit-outside-the-map border rule; finer cascades clamp, since
 //	their edge is covered by the next one out.
 static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
                            BOOL border_smap, BOOL required)
 {
-	//	A failed variant is released whole: sun_accum_cascade selects the min/max twin on `ps`.
-	auto fail = [&pass, required]() -> BOOL
-	{
-		r5_sun_release(pass);
-		return !required;
-	};
 	pass.dbg = dbg;
 	pass.vs = r5_corpus_vs("accum_sun", dbg, pass.table, pass.vs);
 	if (!pass.vs)
-		return fail();
+		return r5_drop_variant(pass, required);
 	pass.ps = r5_pp_corpus_compile(ps_name, pass.table, dbg);
 	if (VK_NULL_HANDLE == pass.ps)
-		return fail();
+		return r5_drop_variant(pass, required);
 
 	//	Depth tested with no write, stencil driving the cascade partition, NO blending. Cull, depth
 	//	function and every stencil field are overridden per draw, so only the enables and the blend
@@ -1808,7 +1800,7 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
 	code.set_RS(D3DRS_CULLMODE, D3DCULL_CCW);
 	if (!r5_pp_prog_samplers(pass.table, code, "smp_nofilter"))
-		return fail();
+		return r5_drop_variant(pass, required);
 	r5_prog_smp_material(pass.table, code);
 	if (const R_constant* c = pass.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(c->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
@@ -1818,7 +1810,7 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK sun accum: 'smp_smap' missing from %s reflection", dbg);
-		return fail();
+		return r5_drop_variant(pass, required);
 	}
 	{
 		const u32 slot = u32(smp_smap->samp.index);
@@ -1835,7 +1827,7 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 	}
 	pass.state = vkState::Create(code);
-	return pass.state ? TRUE : fail();
+	return pass.state ? TRUE : r5_drop_variant(pass, required);
 }
 
 //	This pass's per-cascade resource lists. `first`/`count` name the cascades it serves; each gets
@@ -1858,11 +1850,6 @@ static BOOL r5_sun_bind(R5SunPass& pass, u32 first, u32 count, ref_rt* smap,
 		r5_bind_tex(*list, *C, tex);
 		return TRUE;
 	};
-	auto opt = [&pass](STextureList* list, LPCSTR name, const ref_texture& tex)
-	{
-		if (tex)
-			r5_bind_tex(*list, pass.table, name, tex);
-	};
 	for (u32 c = first; c < first + count; ++c)
 	{
 		xr_delete(pass.tex[c]);
@@ -1875,25 +1862,25 @@ static BOOL r5_sun_bind(R5SunPass& pass, u32 first, u32 count, ref_rt* smap,
 			return FALSE;
 		//	Declared by some closures and not others; the material table is created on demand only.
 		if (pass.table.get("s_material") && r5_material_lut_ensure())
-			opt(list, "s_material", g_material_lut);
-		opt(list, "s_lmap", g_sunmask);
+			r5_bind_loaded_tex(*list, pass.table, "s_material", g_material_lut);
+		r5_bind_loaded_tex(*list, pass.table, "s_lmap", g_sunmask);
 		if (sss)
-			opt(list, "s_ssfx_sss", sss->pTexture);
+			r5_bind_loaded_tex(*list, pass.table, "s_ssfx_sss", sss->pTexture);
 		if (smap_minmax)
-			opt(list, "s_smap_minmax", smap_minmax->pTexture);
+			r5_bind_loaded_tex(*list, pass.table, "s_smap_minmax", smap_minmax->pTexture);
 		//	Slot 0 is the sun's own noise table; the rest are the shared set.
-		opt(list, "jitter0", g_sun_jitter);
+		r5_bind_loaded_tex(*list, pass.table, "jitter0", g_sun_jitter);
 		for (u32 j = 1; j < TEX_jitter_count; ++j)
 		{
 			string32 nm;
 			xr_sprintf(nm, sizeof(nm), "jitter%u", j);
-			opt(list, nm, g_ssao_jitter[j]);
+			r5_bind_loaded_tex(*list, pass.table, nm, g_ssao_jitter[j]);
 		}
-		opt(list, "jitterMipped", g_ssao_jitter_mipped);
+		r5_bind_loaded_tex(*list, pass.table, "jitterMipped", g_ssao_jitter_mipped);
 		//	The target this pass WRITES: a closure sampling it would read its own colour attachment,
 		//	so the reflected slot gets a neutral stand-in and the frame keeps drawing.
 		if (pass.table.get("s_accumulator"))
-			opt(list, "s_accumulator", r5_white_texture());
+			r5_bind_loaded_tex(*list, pass.table, "s_accumulator", r5_white_texture());
 	}
 	return TRUE;
 }
@@ -2188,11 +2175,9 @@ void CRenderTarget::sun_accum()
 		sun_accum_cascade(c, inv_view, sun_dir_view, sun_color, r5_sun_clouds_xform(true));
 }
 
-//	Retires the four mounted sun elements plus the hull and mask geometry.
+//	Retires the hull and mask geometry of the four mounted sun elements.
 void r5_sun_accum_shutdown()
 {
-	for (R5SunPass* pass : {&g_sun_near, &g_sun_near_minmax, &g_sun_far, &g_sun_mask})
-		r5_sun_release(*pass);
 	g_sun_hull_geom.destroy();
 	_RELEASE(g_sun_hull_ib);
 	g_sun_mask_geom.destroy();
@@ -2426,15 +2411,12 @@ static void r5_render_indirect(CLight_R5* L, u32 slot, const Fmatrix& inv_view, 
 //	their HDR sum or the exposure would read the HDR image. R4 has no metering-off fallback scale:
 //	$user$tonemap IS rt_LUM_pool, and an unmetered frame reads the 127/255 value phase_frame_begin
 //	primes it with.
-static VkShaderModule g_vol_spot_combine_ps = VK_NULL_HANDLE;
-//	The MOUNTED r3\combine_1.vs: one handle into the r5_corpus_vs/r5_adapter_vs pool, whose rule is
-//	that the vertex reflection lands in THIS pass's table, so no module is shared with another pass.
-static SVS* g_vol_spot_combine_vs = nullptr;
-static vkState* g_vol_spot_combine_state = nullptr;
-static R_constant_table g_vol_spot_combine_table;
-//	Two lists, one per exposure-pool parity, as the composite uses: only s_tonemap differs, and here
-//	it is a VERTEX-stage texture (its reflected index carries R5_RST_VERTEX, which set_Textures routes on).
-static STextureList* g_vol_spot_combine_tex[2] = {nullptr, nullptr};
+//	Its vertex module is the MOUNTED r3\combine_1.vs: one handle into the r5_corpus_vs/r5_adapter_vs
+//	pool, whose rule is that the vertex reflection lands in THIS pass's table, so no module is shared
+//	with another pass. Two lists, one per exposure-pool parity, as the composite uses: only s_tonemap
+//	differs, and here it is a VERTEX-stage texture (its reflected index carries R5_RST_VERTEX, which
+//	set_Textures routes on).
+static R5Pass<STextureList*[2]> g_vol_spot_combine;
 //	combine_volumetric.ps's own optional reads, s_position (sky-discard depth tap) and noise_tex
 //	(dither), which the vertex/pixel pair does not declare as required. Bound if present, as
 //	elsewhere in this file (g_final_noise_1's corpus_tex loop): an absent slot leaves the read on
@@ -2448,50 +2430,25 @@ static ref_texture g_vol_spot_combine_noise;
 static BOOL g_vol_combine_ready = FALSE;
 static BOOL g_vol_combine_failed = FALSE;
 
-//	Retires the cone accumulate pass AND the shared combine pass (modules, state, texture lists,
-//	slice geometry) plus the combine's latches. Every device object here must go before the device.
+//	Retires what the cone accumulate pass and the shared combine pass hold beside themselves (slice
+//	geometry, noise and cookie textures) plus the combine's latches.
 void r5_vol_spot_shutdown()
 {
-	for (VkShaderModule& m : g_vol_spot_ps_bucket)
-		r5_destroy_module(m);
-	g_vol_spot_table.clear();
-	xr_delete(g_vol_spot_tex[0]);
-	xr_delete(g_vol_spot_tex[1]);
-	r5_release_state(g_vol_spot_state);
-	//	Handle into the shared vertex-module pool, which its own shutdown drains first; only the
-	//	dangling pointer is cleared here.
-	g_vol_spot_vs = nullptr;
 	r5_vol_slice_geom_destroy();
-
-	r5_destroy_module(g_vol_spot_combine_ps);
-	g_vol_spot_combine_table.clear();
-	for (STextureList*& list : g_vol_spot_combine_tex)
-		xr_delete(list);
 	g_vol_spot_combine_noise = 0;
-	r5_release_state(g_vol_spot_combine_state);
-	//	Handle into the pool r5_adapter_vs_shutdown drains; Destroy calls r5_composite_shutdown BEFORE
-	//	this, so the SVS is gone and only the dangling pointer is cleared.
-	g_vol_spot_combine_vs = nullptr;
 	//	Latches, not resources: cleared so a device rebuild stands the combine back up instead of
 	//	inheriting the old device's verdict.
 	g_vol_combine_ready = FALSE;
 	g_vol_combine_failed = FALSE;
-	//	The texture lists that held it are gone above, so this drops the last ref.
+	//	The texture lists that held it are already released, so this drops the last ref.
 	g_vol_spot_lmap.destroy();
 }
 
-//	Retires the accum_volumetric_lv pass: modules, state, lists, table. Also the failure path of
+//	Retires the accum_volumetric_lv pass and resets its per-draw selectors. Also the failure path of
 //	vol_lv_init, so a half-built pass never lingers.
 void r5_vol_lv_shutdown()
 {
-	for (VkShaderModule& m : g_vol_lv_ps_bucket)
-		r5_destroy_module(m);
-	g_vol_lv_table.clear();
-	xr_delete(g_vol_lv_tex[0]);
-	xr_delete(g_vol_lv_tex[1]);
-	r5_release_state(g_vol_lv_state);
-	//	Handle into the shared vertex-module pool - see r5_vol_spot_shutdown.
-	g_vol_lv_vs = nullptr;
+	g_vol_lv.release();
 	g_vol_lv_tex_cur = 0;
 	g_vol_lv_smap_slot = 0;
 }
@@ -2516,13 +2473,13 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 		//	The MOUNTED pair combine_volumetric.s names, reflected into one table: the vertex stage's
 		//	s_tonemap and the pixel stage's s_vollight must share it (parse_vk merges the two stages'
 		//	views of a name). The previous handle is passed back so a re-init recycles the pool slot.
-		g_vol_spot_combine_vs = r5_corpus_vs("combine_1", "r5_combine_vol_spot_vs",
-		                                     g_vol_spot_combine_table, g_vol_spot_combine_vs);
-		if (!g_vol_spot_combine_vs)
+		g_vol_spot_combine.vs = r5_corpus_vs("combine_1", "r5_combine_vol_spot_vs",
+		                                     g_vol_spot_combine.table, g_vol_spot_combine.vs);
+		if (!g_vol_spot_combine.vs)
 			return FALSE;
-		g_vol_spot_combine_ps = r5_pp_corpus_compile("combine_volumetric", g_vol_spot_combine_table,
+		g_vol_spot_combine.ps = r5_pp_corpus_compile("combine_volumetric", g_vol_spot_combine.table,
 		                                             "r5_combine_vol_spot");
-		if (VK_NULL_HANDLE == g_vol_spot_combine_ps)
+		if (VK_NULL_HANDLE == g_vol_spot_combine.ps)
 			return FALSE;
 		//	The shared screen-space quad, ensured here (as g_final_geom is) because it only matters
 		//	once the mounted VS that consumes it compiled.
@@ -2542,36 +2499,25 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 		//	The stock body reads s_vollight through .Load alone and reflects no sampler. The SSFX body
 		//	samples through smp_nofilter and smp_linear, whose wrap tiles its noise texture. The result is
 		//	ignored: a body with only unknown samplers still draws, through the unbound-slot sampler.
-		r5_pp_prog_samplers(g_vol_spot_combine_table, combine_code, nullptr);
-		g_vol_spot_combine_state = vkState::Create(combine_code);
-		if (!g_vol_spot_combine_state)
+		r5_pp_prog_samplers(g_vol_spot_combine.table, combine_code, nullptr);
+		g_vol_spot_combine.state = vkState::Create(combine_code);
+		if (!g_vol_spot_combine.state)
 			return FALSE;
 		//	Two lists, one per exposure-pool parity, as volumetric_sun_init does.
 		for (u32 parity = 0; parity < 2; ++parity)
 		{
-			auto cbind = [&parity](LPCSTR name, ref_rt& rt) -> BOOL
-			{
-				R_constant* C = g_vol_spot_combine_table.get(name);
-				if (!C)
-				{
-					RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK vol combine: '%s' missing from reflection", name);
-					return FALSE;
-				}
-				if (!g_vol_spot_combine_tex[parity])
-					g_vol_spot_combine_tex[parity] = xr_new<STextureList>();
-				r5_bind_tex(*g_vol_spot_combine_tex[parity], *C, rt->pTexture);
-				return TRUE;
-			};
 			//	s_vollight is combine_volumetric.ps's name for $user$generic2, which IS the accumulator
 			//	(r2_RT_generic2).
-			if (!cbind("s_vollight", vol))
+			if (!r5_bind_required_rt(g_vol_spot_combine.table, g_vol_spot_combine.tex[parity], "vol combine",
+			                         "s_vollight", vol))
 				return FALSE;
 			//	VERTEX-stage bind at combine_1.vs's native local t0: the reflected index carries
 			//	R5_RST_VERTEX, which routes it to textures_vs[] and keeps it clear of s_vollight's
 			//	pixel-stage t0 under the per-stage binding windows. It is the one source of the tonemap
 			//	scale, bind-if-present: a missing pool leaves the engine stand-in and costs the exposure,
 			//	not the frame.
-			if (lum[parity] && !cbind("s_tonemap", lum[parity]))
+			if (lum[parity] && !r5_bind_required_rt(g_vol_spot_combine.table, g_vol_spot_combine.tex[parity],
+			                                        "vol combine", "s_tonemap", lum[parity]))
 				return FALSE;
 			//	s_position, bind-if-present: combine_volumetric.ps's optional sky-discard read
 			//	`s_position.Sample(...).z`. Absent, the transparent-black stand-in reads z = 0, so
@@ -2579,21 +2525,21 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 			//	pixels never drop out of the volumetric-fog additive term (the SURFACE colour is unaffected).
 			//	The required s_vollight bind above created this parity's list.
 			if (position)
-				r5_bind_rt(*g_vol_spot_combine_tex[parity], g_vol_spot_combine_table, "s_position", position);
+				r5_bind_rt(*g_vol_spot_combine.tex[parity], g_vol_spot_combine.table, "s_position", position);
 			//	noise_tex: the SSFX body dithers the volumetric term with it, and SSFX's
 			//	combine_volumetric.s binds it to fx\blue_noise. The stock body does not declare it. Without
 			//	the asset the slot gets an explicit black stand-in, so the dither term is 0.
-			if (const R_constant* C = g_vol_spot_combine_table.get("noise_tex"))
+			if (const R_constant* C = g_vol_spot_combine.table.get("noise_tex"))
 			{
 				string_path fn;
 				const bool real_asset = !!g_vol_spot_combine_noise ||
 				                        FS.exist(fn, "$game_textures$", "fx\\blue_noise", ".dds");
 				if (real_asset && !g_vol_spot_combine_noise)
 					g_vol_spot_combine_noise.create("fx\\blue_noise");
-				if (!g_vol_spot_combine_tex[parity])
-					g_vol_spot_combine_tex[parity] = xr_new<STextureList>();
+				if (!g_vol_spot_combine.tex[parity])
+					g_vol_spot_combine.tex[parity] = xr_new<STextureList>();
 				const ref_texture& bound = real_asset ? g_vol_spot_combine_noise : r5_black_texture();
-				r5_bind_tex(*g_vol_spot_combine_tex[parity], *C, bound);
+				r5_bind_tex(*g_vol_spot_combine.tex[parity], *C, bound);
 				if (RenderDebug::Enabled() && 0 == parity)
 				{
 					static bool s_noise_tex_logged = false;
@@ -2635,21 +2581,21 @@ BOOL CRenderTarget::vol_spot_init()
 	//	The mounted pair, reflected into one table: the vertex stage's volume bounds and clip planes
 	//	and the pixel stage's light constants are addressed by the same names from one call site.
 	//	The previous handle is passed back so a re-init recycles the pool slot.
-	g_vol_spot_vs = r5_corpus_vs("accum_volumetric", "r5_vol_spot_vs", g_vol_spot_table,
-	                             g_vol_spot_vs);
-	if (!g_vol_spot_vs)
+	g_vol_spot.vs = r5_corpus_vs("accum_volumetric", "r5_vol_spot_vs", g_vol_spot.table,
+	                             g_vol_spot.vs);
+	if (!g_vol_spot.vs)
 		return FALSE;
 	for (u32 b = 0; b < 4; ++b)
 	{
 		R5SmapSizeScope smap(s_smap_bucket_sizes[b]);
-		g_vol_spot_ps_bucket[b] = r5_pp_corpus_compile("accum_volumetric", g_vol_spot_table, "r5_vol_spot");
-		if (VK_NULL_HANDLE == g_vol_spot_ps_bucket[b])
+		g_vol_spot.ps_bucket[b] = r5_pp_corpus_compile("accum_volumetric", g_vol_spot.table, "r5_vol_spot");
+		if (VK_NULL_HANDLE == g_vol_spot.ps_bucket[b])
 			return FALSE;
 	}
 	//	The spot atlas variant: SMAP_size stays the configured atlas edge.
-	g_vol_spot_ps_bucket[R5_VOL_ATLAS_PS] =
-	    r5_pp_corpus_compile("accum_volumetric", g_vol_spot_table, "r5_vol_spot");
-	if (VK_NULL_HANDLE == g_vol_spot_ps_bucket[R5_VOL_ATLAS_PS])
+	g_vol_spot.ps_bucket[R5_VOL_ATLAS_PS] =
+	    r5_pp_corpus_compile("accum_volumetric", g_vol_spot.table, "r5_vol_spot");
+	if (VK_NULL_HANDLE == g_vol_spot.ps_bucket[R5_VOL_ATLAS_PS])
 		return FALSE;
 	if (!r5_vol_slice_geom_ensure())
 		return FALSE;
@@ -2671,13 +2617,13 @@ BOOL CRenderTarget::vol_spot_init()
 	//	Bank samplers by name, each at its own reflected slot. Which a body declares is the body's
 	//	business (an override may reach the position target through a point sampler, the cookie
 	//	through a tiling one, or neither).
-	if (!r5_pp_prog_samplers(g_vol_spot_table, code, nullptr))
+	if (!r5_pp_prog_samplers(g_vol_spot.table, code, nullptr))
 		return FALSE;
-	if (const R_constant* J = g_vol_spot_table.get("smp_jitter"))
+	if (const R_constant* J = g_vol_spot.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
 	//	The shadow comparison sampler is required: a body with no depth compare has no shadow term,
 	//	and this pass is reached only for lights that cast one.
-	const R_constant* smp_smap = g_vol_spot_table.get("smp_smap");
+	const R_constant* smp_smap = g_vol_spot.table.get("smp_smap");
 	if (!smp_smap)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK vol spot: 'smp_smap' missing from reflection");
@@ -2694,38 +2640,30 @@ BOOL CRenderTarget::vol_spot_init()
 		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
 		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 	}
-	g_vol_spot_state = vkState::Create(code);
-	if (!g_vol_spot_state)
+	g_vol_spot.state = vkState::Create(code);
+	if (!g_vol_spot.state)
 		return FALSE;
 
-	g_vol_spot_tex[0] = xr_new<STextureList>();
-	g_vol_spot_tex[1] = xr_new<STextureList>();
+	g_vol_spot.tex[0] = xr_new<STextureList>();
+	g_vol_spot.tex[1] = xr_new<STextureList>();
 	//	Bound only when the resolved body declares the name: a body that resolves occlusion by depth
 	//	test alone never samples the position target, and one without a cookie term never samples
 	//	s_lmap; neither absence is an error.
-	auto bind_opt = [](LPCSTR name, const ref_texture& tex)
-	{
-		R_constant* C = g_vol_spot_table.get(name);
-		if (!C)
-			return;
-		for (STextureList* list : g_vol_spot_tex)
-			r5_bind_tex(*list, *C, tex);
-	};
-	bind_opt("s_position", rt_Position->pTexture);
+	r5_bind_pair(g_vol_spot.tex, g_vol_spot.table, "s_position", rt_Position->pTexture);
 	//	The pass's fixed cookie, resolved through the texture registry so an override is honoured.
 	if (!g_vol_spot_lmap)
 		g_vol_spot_lmap.create("lights\\lights_spot01");
-	bind_opt("s_lmap", g_vol_spot_lmap);
+	r5_bind_pair(g_vol_spot.tex, g_vol_spot.table, "s_lmap", g_vol_spot_lmap);
 	//	Required: the shadow image the per-draw m_shadow matrix is built against. Its slot is kept
 	//	because the draw site repoints it (spot map, or the map of the sub-volume being drawn).
 	{
 		const R_constant* C =
-		    r5_require_constant(g_vol_spot_table, "s_smap", "VK vol spot: 's_smap' missing from reflection");
+		    r5_require_constant(g_vol_spot.table, "s_smap", "VK vol spot: 's_smap' missing from reflection");
 		if (!C)
 			return FALSE;
 		g_vol_spot_smap_slot = u32(C->samp.index);
-		r5_bind_tex(*g_vol_spot_tex[0], *C, rt_spot_smap->pTexture);
-		r5_bind_tex(*g_vol_spot_tex[1], *C, rt_spot_smap->pTexture);
+		r5_bind_tex(*g_vol_spot.tex[0], *C, rt_spot_smap->pTexture);
+		r5_bind_tex(*g_vol_spot.tex[1], *C, rt_spot_smap->pTexture);
 	}
 
 	//	The cone needs the combine too, so it is stood up in the same call.
@@ -2736,7 +2674,7 @@ BOOL CRenderTarget::vol_spot_init()
 	return TRUE;
 }
 
-//	Sets up the accum_volumetric_lv pass (see g_vol_lv_table). Called lazily from phase_accumulate
+//	Sets up the accum_volumetric_lv pass (see g_vol_lv.table). Called lazily from phase_accumulate
 //	the first frame pfx_volumetric_mode is 1, after vol_spot_init (it accumulates into the same
 //	target and is combined by the same phase_volumetric_spot), and latched on failure like every
 //	best-effort pass here: FALSE leaves the slice pass in charge.
@@ -2755,19 +2693,19 @@ BOOL CRenderTarget::vol_lv_init()
 
 	auto build = [this]() -> BOOL
 	{
-		g_vol_lv_vs = r5_corpus_vs("pfx_volumetric_light", "r5_vol_lv_vs", g_vol_lv_table, g_vol_lv_vs);
-		if (!g_vol_lv_vs)
+		g_vol_lv.vs = r5_corpus_vs("pfx_volumetric_light", "r5_vol_lv_vs", g_vol_lv.table, g_vol_lv.vs);
+		if (!g_vol_lv.vs)
 			return FALSE;
 		for (u32 b = 0; b < 4; ++b)
 		{
 			R5SmapSizeScope smap(s_smap_bucket_sizes[b]);
-			g_vol_lv_ps_bucket[b] = r5_pp_corpus_compile("pfx_volumetric_light", g_vol_lv_table, "r5_vol_lv");
-			if (VK_NULL_HANDLE == g_vol_lv_ps_bucket[b])
+			g_vol_lv.ps_bucket[b] = r5_pp_corpus_compile("pfx_volumetric_light", g_vol_lv.table, "r5_vol_lv");
+			if (VK_NULL_HANDLE == g_vol_lv.ps_bucket[b])
 				return FALSE;
 		}
-		g_vol_lv_ps_bucket[R5_VOL_ATLAS_PS] =
-		    r5_pp_corpus_compile("pfx_volumetric_light", g_vol_lv_table, "r5_vol_lv");
-		if (VK_NULL_HANDLE == g_vol_lv_ps_bucket[R5_VOL_ATLAS_PS])
+		g_vol_lv.ps_bucket[R5_VOL_ATLAS_PS] =
+		    r5_pp_corpus_compile("pfx_volumetric_light", g_vol_lv.table, "r5_vol_lv");
+		if (VK_NULL_HANDLE == g_vol_lv.ps_bucket[R5_VOL_ATLAS_PS])
 			return FALSE;
 
 		SimulatorStates code;
@@ -2780,10 +2718,10 @@ BOOL CRenderTarget::vol_lv_init()
 		code.set_RS(D3DRS_DESTBLEND, D3DBLEND_ONE);
 		code.set_RS(D3DRS_COLORWRITEENABLE,
 		            D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
-		if (!r5_pp_prog_samplers(g_vol_lv_table, code, nullptr))
+		if (!r5_pp_prog_samplers(g_vol_lv.table, code, nullptr))
 			return FALSE;
 		//	R4's smp_smap: the depth comparison the eight taps rely on.
-		const R_constant* smp_smap = g_vol_lv_table.get("smp_smap");
+		const R_constant* smp_smap = g_vol_lv.table.get("smp_smap");
 		if (!smp_smap)
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -2801,22 +2739,22 @@ BOOL CRenderTarget::vol_lv_init()
 			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
 			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 		}
-		g_vol_lv_state = vkState::Create(code);
-		if (!g_vol_lv_state)
+		g_vol_lv.state = vkState::Create(code);
+		if (!g_vol_lv.state)
 			return FALSE;
 
-		g_vol_lv_tex[0] = xr_new<STextureList>();
-		g_vol_lv_tex[1] = xr_new<STextureList>();
-		if (const R_constant* C = g_vol_lv_table.get("s_position"))
-			for (STextureList* list : g_vol_lv_tex)
+		g_vol_lv.tex[0] = xr_new<STextureList>();
+		g_vol_lv.tex[1] = xr_new<STextureList>();
+		if (const R_constant* C = g_vol_lv.table.get("s_position"))
+			for (STextureList* list : g_vol_lv.tex)
 				r5_bind_tex(*list, *C, rt_Position->pTexture);
 		const R_constant* C =
-		    r5_require_constant(g_vol_lv_table, "s_smap", "VK vol lv: 's_smap' missing from reflection");
+		    r5_require_constant(g_vol_lv.table, "s_smap", "VK vol lv: 's_smap' missing from reflection");
 		if (!C)
 			return FALSE;
 		g_vol_lv_smap_slot = u32(C->samp.index);
-		r5_bind_tex(*g_vol_lv_tex[0], *C, rt_spot_smap->pTexture);
-		r5_bind_tex(*g_vol_lv_tex[1], *C, rt_spot_smap->pTexture);
+		r5_bind_tex(*g_vol_lv.tex[0], *C, rt_spot_smap->pTexture);
+		r5_bind_tex(*g_vol_lv.tex[1], *C, rt_spot_smap->pTexture);
 		return TRUE;
 	};
 	if (!build())
@@ -2834,17 +2772,12 @@ BOOL CRenderTarget::vol_lv_init()
 //	for it and is idempotent. The jitter noise is generated procedurally, as R4 builds its jitter
 //	textures at device creation.
 
-static R_constant_table g_ssao_table;
-static VkShaderModule g_ssao_ps = VK_NULL_HANDLE;
-static vkState* g_ssao_state = nullptr;
 //	One list per exposure-pool parity: the mounted vertex stage reads s_tonemap itself, so the
 //	resource set differs between the two pool entries, and set_Textures rebinds on list POINTER
 //	identity (mutating one list in place would leave the second parity sampling the first's
-//	exposure).
-static STextureList* g_ssao_tex[2] = {nullptr, nullptr};
-//	The mounted vertex shader, with its own pool slot: the vertex reflection MUST land in this
-//	pass's table, so no module is shared with another pass even when both compile the same file.
-static SVS* g_ssao_vs = nullptr;
+//	exposure). The mounted vertex shader has its own pool slot: the vertex reflection MUST land in
+//	this pass's table, so no module is shared with another pass even when both compile the same file.
+static R5Pass<STextureList*[2]> g_ssao;
 static BOOL g_ssao_jitter_ready = FALSE;
 //	HDAO-ultra's compute variant: a compute pipeline and compute-stage reflection cannot share a
 //	module, table or resource list with the pixel statics above, so it owns its own.
@@ -2856,13 +2789,9 @@ static R_constant_table g_ssao_cs_table;
 //	into a single table, with its own state and pool slot. Nothing is shared with the AO statics
 //	above: a different element has a different reflection, and a shared table would give one pass
 //	the other's register assignment.
-static R_constant_table g_halfdepth_table;
-static VkShaderModule g_halfdepth_ps = VK_NULL_HANDLE;
-static SVS* g_halfdepth_vs = nullptr;
-static vkState* g_halfdepth_state = nullptr;
 //	One list per exposure-pool parity, for the reason the AO pass keeps two (the mounted vertex
 //	stage reads the exposure texture itself).
-static STextureList* g_halfdepth_tex[2] = {nullptr, nullptr};
+static R5Pass<STextureList*[2]> g_halfdepth;
 
 
 
@@ -2887,57 +2816,22 @@ BOOL r5_ssao_jitter_ensure()
 	const u32 texels = size * size;
 	const u32 packed_count = TEX_jitter_count - 1;
 
-	//	Rejection-sampled pairs, mutually separated in L1. The set is per-call and small: one
-	//	spanning the whole texture cannot satisfy the separation bound at this density, so its
-	//	rejection loop would never terminate. The attempt cap keeps a pathological RNG from
-	//	spinning; an unseparated sample costs noise quality, never the frame.
-	auto generate_jitter = [](u32* dest, u32 elem_count)
-	{
-		const int cmax = 8;
-		svector<Ivector2, cmax> samples;
-		u32 guarded = 0;
-		while (samples.size() < elem_count * 2)
-		{
-			Ivector2 test;
-			test.set(::Random.randI(0, 256), ::Random.randI(0, 256));
-			BOOL valid = TRUE;
-			for (u32 t = 0; t < samples.size(); t++)
-			{
-				const int dist = _abs(test.x - samples[t].x) + _abs(test.y - samples[t].y);
-				if (dist < 32)
-				{
-					valid = FALSE;
-					break;
-				}
-			}
-			if (valid || ++guarded >= 1024)
-			{
-				if (!valid)
-				{
-					static bool logged = false;
-					if (!logged)
-					{
-						logged = true;
-						RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-						    "VK AO: jitter rejection sampler hit its attempt cap; accepted an unseparated sample");
-					}
-				}
-				samples.push_back(test);
-				guarded = 0;
-			}
-		}
-		for (u32 it = 0; it < elem_count; it++, dest++)
-			*dest = color_rgba(samples[2 * it].x, samples[2 * it].y,
-			                   samples[2 * it + 1].y, samples[2 * it + 1].x);
-	};
-
 	//	Heaped: TEX_jitter_count-1 full textures will not sit on the stack.
 	xr_vector<u32> packed;
 	packed.resize(size_t(packed_count) * texels);
 	for (u32 texel = 0; texel < texels; ++texel)
 	{
 		u32 quad[TEX_jitter_count - 1];
-		generate_jitter(quad, packed_count);
+		if (!r5_generate_jitter(quad, packed_count))
+		{
+			static bool logged = false;
+			if (!logged)
+			{
+				logged = true;
+				RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
+				    "VK AO: jitter rejection sampler hit its attempt cap; accepted an unseparated sample");
+			}
+		}
 		for (u32 it = 0; it < packed_count; ++it)
 			packed[size_t(it) * texels + texel] = quad[it];
 	}
@@ -3140,7 +3034,7 @@ BOOL CRenderTarget::ssao_init()
 			    "VK AO: hdao-ultra sampler not reflected - no AO pass this session");
 			return FALSE;
 		}
-		g_ssao_state = vkState::Create(code);
+		g_ssao.state = vkState::Create(code);
 
 		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 		    "VK AO: hdao ready (quality ultra, mounted compute)");
@@ -3155,12 +3049,12 @@ BOOL CRenderTarget::ssao_init()
 		return FALSE;
 
 	//	The previous handle is passed back so a re-init recycles this pass's pool slot.
-	g_ssao_vs = r5_corpus_vs("combine_1", "r5_ssao_vs", g_ssao_table, g_ssao_vs);
-	if (!g_ssao_vs)
+	g_ssao.vs = r5_corpus_vs("combine_1", "r5_ssao_vs", g_ssao.table, g_ssao.vs);
+	if (!g_ssao.vs)
 		return FALSE;
 
-	if (!r5_ssao_corpus_stage("ssao_calc_nomsaa", ".ps", "ps_5_0", RC_dest_pixel, g_ssao_table,
-	                          g_ssao_ps, ps_stage, 3))
+	if (!r5_ssao_corpus_stage("ssao_calc_nomsaa", ".ps", "ps_5_0", RC_dest_pixel, g_ssao.table,
+	                          g_ssao.ps, ps_stage, 3))
 		return FALSE;
 
 	//	The shared screen-space quad stream, ensured here because it names the dynamic vertex buffer,
@@ -3195,7 +3089,7 @@ BOOL CRenderTarget::ssao_init()
 		u32 programmed = 0;
 		for (const SampSpec& s : bank)
 		{
-			const R_constant* C = g_ssao_table.get(s.name);
+			const R_constant* C = g_ssao.table.get(s.name);
 			if (!C)
 				continue;
 			const u32 slot = u32(C->samp.index);
@@ -3208,59 +3102,50 @@ BOOL CRenderTarget::ssao_init()
 		}
 		//	smp_material wraps W and has its own helper: this loop sets U and V only, so leaving the
 		//	name in the bank would drop the wrap R4's recorder sets.
-		r5_prog_smp_material(g_ssao_table, code);
-		if (!programmed && r5_table_declares_sampler(g_ssao_table))
+		r5_prog_smp_material(g_ssao.table, code);
+		if (!programmed && r5_table_declares_sampler(g_ssao.table))
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK AO: mounted ssao body reflected no known sampler");
 			return FALSE;
 		}
 	}
-	g_ssao_state = vkState::Create(code);
-	if (!g_ssao_state)
+	g_ssao.state = vkState::Create(code);
+	if (!g_ssao.state)
 		return FALSE;
 
 	//	R4's resource map for this element, bound at reflected indices for names the compiled body
 	//	kept. Every slot other than the G-buffer is bind-if-present: which a body reads depends on the
 	//	include closure the VFS resolved, and a name this renderer cannot satisfy must cost that slot,
 	//	never the pass.
-	for (STextureList*& list : g_ssao_tex)
+	for (STextureList*& list : g_ssao.tex)
 	{
 		xr_delete(list);
 		list = xr_new<STextureList>();
 	}
-	auto bind_both = [](LPCSTR name, const ref_texture& tex) -> BOOL
-	{
-		const R_constant* C = g_ssao_table.get(name);
-		if (!C || !tex)
-			return FALSE;
-		for (STextureList* list : g_ssao_tex)
-			r5_bind_tex(*list, *C, tex);
-		return TRUE;
-	};
-	if (!rt_Position || !bind_both("s_position", rt_Position->pTexture))
+	if (!rt_Position || !r5_bind_pair(g_ssao.tex, g_ssao.table, "s_position", rt_Position->pTexture))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK AO: 's_position' missing from the mounted ssao reflection");
 		return FALSE;
 	}
 	if (rt_Color)
-		bind_both("s_diffuse", rt_Color->pTexture);
+		r5_bind_pair(g_ssao.tex, g_ssao.table, "s_diffuse", rt_Color->pTexture);
 	if (rt_Accumulator)
-		bind_both("s_accumulator", rt_Accumulator->pTexture);
+		r5_bind_pair(g_ssao.tex, g_ssao.table, "s_accumulator", rt_Accumulator->pTexture);
 	for (u32 it = 0; it < TEX_jitter_count; ++it)
 	{
 		string32 jname;
 		xr_sprintf(jname, sizeof(jname), "jitter%d", it);
-		bind_both(jname, g_ssao_jitter[it]);
+		r5_bind_pair(g_ssao.tex, g_ssao.table, jname, g_ssao_jitter[it]);
 	}
-	bind_both("jitterMipped", g_ssao_jitter_mipped);
+	r5_bind_pair(g_ssao.tex, g_ssao.table, "jitterMipped", g_ssao_jitter_mipped);
 	//	The downsampled depth the sibling pass in this slot fills, bound when the option that creates
 	//	it is on. When off, a body that reads the name lands on the unbound-slot stand-in, as R4 does
 	//	in that configuration; logged once so it does not look like a missing feature.
 	if (rt_half_depth)
-		bind_both("s_half_depth", rt_half_depth->pTexture);
-	else if (g_ssao_table.get("s_half_depth"))
+		r5_bind_pair(g_ssao.tex, g_ssao.table, "s_half_depth", rt_half_depth->pTexture);
+	else if (g_ssao.table.get("s_half_depth"))
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 		    "VK AO: mounted ssao body reads s_half_depth but the opt-data option is "
 		    "off - reads the stand-in, R4's own behaviour in this configuration");
@@ -3269,7 +3154,7 @@ BOOL CRenderTarget::ssao_init()
 	for (u32 parity = 0; parity < 2; ++parity)
 	{
 		if (rt_LUM_pool[parity])
-			r5_bind_rt(*g_ssao_tex[parity], g_ssao_table, "s_tonemap", rt_LUM_pool[parity]);
+			r5_bind_rt(*g_ssao.tex[parity], g_ssao.table, "s_tonemap", rt_LUM_pool[parity]);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -3456,6 +3341,81 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 	return TRUE;
 }
 
+//	phase_occq's cheap rejects, phase_accumulate's own in its order: sector visibility, fog distance from
+//	the registration sphere, behind the camera, and an empty screen rectangle. LOD is implied by
+//	is_shadowing(), which the caller has already tested.
+static bool r5_occq_light_in_view(CLight_R5* L, const CEnvDescriptorMixer* fog_env, u32 width, u32 height)
+{
+	if (!RImplementation.light_visible_from_sectors(L))
+		return false;
+	if (!fog_env)
+		return false; // phase_accumulate fails closed without an environment
+	{
+		Fvector fog_sphere_P;
+		float fog_sphere_R;
+		L->registration_sphere(fog_sphere_P, fog_sphere_R);
+		if (Device.vCameraPosition.distance_to_sqr(fog_sphere_P) > _sqr(fog_env->fog_distance))
+			return false;
+	}
+	Fvector posVS;
+	Device.mView.transform_tiny(posVS, L->get_position());
+	const float effectiveRange = L->get_range() * 0.95f;
+	if (posVS.z + effectiveRange < 0.f)
+		return false;
+	Irect rect{};
+	if (r5_light_scissor(posVS, effectiveRange, width, height, rect) &&
+	    (rect.x2 <= rect.x1 || rect.y2 <= rect.y1))
+		return false; // phase_accumulate's n_offscreen
+	return true;
+}
+
+//	Re-applies the G-buffer set ahead of phase_occq's first hull draw. false when no rendering scope
+//	opened: a hull drawn outside one is dropped and would read as hidden. With `occq_dbg` it also records
+//	the draw state the frame's first hull sees.
+static bool r5_occq_open_scope(CRenderTarget& rt, u32 frame, bool occq_dbg)
+{
+	//	The scope normally still holds the G-buffer set and this is a no-op re-bind. If a
+	//	dispatch closed it, RCache's RT cache was invalidated; the explicit invalidate here
+	//	makes the reopen unconditional even if that stops being true.
+	const bool scope_was_open = RenderScopeVK.IsOpen();
+	if (!scope_was_open)
+		RCache.invalidate_RT();
+	RCache.set_RT(rt.rt_Position->pRT, 0);
+	RCache.set_RT(rt.rt_Color->pRT, 1);
+	RCache.set_RT(rt.rt_Heat->pRT, 2);
+	RCache.set_RT(rt.rt_MotionVectors->pRT, 3);
+	RCache.set_ZB(rt.rt_Depth->pZRT);
+	RCache.set_RT_apply();
+	RCache.set_Scissor(nullptr, "r5_occq");
+	if (!RenderScopeVK.IsOpen())
+		return false;
+	if (occq_dbg)
+	{
+		//	First-hull draw state: is the depth the hulls test the scene's own, when was it
+		//	last cleared, and what viewport/scissor the hull draws see.
+		CRender::OccqScopeProbe sp{};
+		sp.frame = frame;
+		sp.depth_view = u64((uintptr_t)RenderScopeVK.DepthView());
+		sp.depth_image = u64((uintptr_t)RenderTargetsVK.ImageOf(RenderScopeVK.DepthView()));
+		sp.scene_depth_image = u64((uintptr_t)RenderTargetsVK.ImageOf((VkImageView)rt.rt_Depth->pZRT));
+		sp.extent_w = RenderScopeVK.Extent().width;
+		sp.extent_h = RenderScopeVK.Extent().height;
+		sp.opens = RenderScopeVK.Opens();
+		sp.depth_clear_frame = RenderScopeVK.LastDepthClearFrame();
+		sp.depth_clear_opens = RenderScopeVK.LastDepthClearOpens();
+		sp.depth_clear_who = RenderScopeVK.LastDepthClearWho();
+		sp.open_cleared_depth = RenderScopeVK.OpenedWithDepthClear() ? true : false;
+		sp.scope_was_open = scope_was_open;
+		sp.scissor_enabled = RCache.m_scissor_enabled;
+		sp.scissor = RCache.m_scissor;
+		sp.vp_override_w = RCache.get_ViewportSizeOverride().x;
+		sp.vp_override_h = RCache.get_ViewportSizeOverride().y;
+		sp.depth_format = u32(RenderScopeVK.DepthFormat());
+		RImplementation.occq_note_scope(sp);
+	}
+	return true;
+}
+
 //	R4's light::vis_prepare() occlusion test, ported to async Vulkan occlusion queries. Modes 1 and 2
 //	issue queries and keep state identically; the mode-1 GATE lives in phase_accumulate /
 //	smap_static_prefetch (CRender::light_occq_visible), which read this function's verdicts. This
@@ -3479,7 +3439,8 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	distance from the registration sphere (fail closed without an environment); behind-camera z; the
 //	off-screen scissor rect; and point_face_camera_culled. The last also skips the faces of
 //	volumetric lights, which phase_accumulate renders regardless: unqueried, such a face reads
-//	visible, so turning the camera onto it never waits for a result.
+//	visible once its last result is older than R5_OCCQ_STALE_FRAMES, and its shadow map is rendered
+//	even when the lamp is hidden (R4 queries all six faces and drops it).
 //	Exempt (always visible, never queried): HUD-mode lights (their position is in HUD space until the
 //	accumulate bracket's hud_to_world_apply, so they are skipped before ANY position-dependent test),
 //	lights whose owner cleared get_occq_mode() (R4's flags.bOccq), and the player torch.
@@ -3487,7 +3448,7 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	the light's own volume (R4's draw_volume: the cone of a spot, the sphere part of a point face),
 //	not the lamp's origin: the hull is convex and the camera outside it, so any point inside it that is
 //	in front of the scene lies behind a front face that is also in front, and that pixel passes (R4's
-//	four-sample minimum aside).
+//	four-sample minimum aside). The march is clipped to the light's frustum, so it adds nothing outside the hull.
 //
 //	SCHEDULE and STATE are R4's, per face: a face tests when Device.dwFrame >= frame2test. The
 //	camera-inside rule is light::vis_prepare's (distance to the registration sphere <= R*1.01 +
@@ -3593,30 +3554,8 @@ void CRenderTarget::phase_occq()
 		if (skip_test)
 			continue;
 
-		//	phase_accumulate's cheap rejects, same order. LOD is implied by
-		//	is_shadowing() above.
-		if (!RImplementation.light_visible_from_sectors(L))
+		if (!r5_occq_light_in_view(L, fog_env, m_width, m_height))
 			continue;
-		if (!fog_env)
-			continue; // phase_accumulate fails closed without an environment
-		{
-			Fvector fog_sphere_P;
-			float fog_sphere_R;
-			L->registration_sphere(fog_sphere_P, fog_sphere_R);
-			if (Device.vCameraPosition.distance_to_sqr(fog_sphere_P) > _sqr(fog_env->fog_distance))
-				continue;
-		}
-		Fvector posVS;
-		Device.mView.transform_tiny(posVS, L->get_position());
-		const float effectiveRange = L->get_range() * 0.95f;
-		if (posVS.z + effectiveRange < 0.f)
-			continue;
-		{
-			Irect rect{};
-			if (r5_light_scissor(posVS, effectiveRange, m_width, m_height, rect) &&
-			    (rect.x2 <= rect.x1 || rect.y2 <= rect.y1))
-				continue; // phase_accumulate's n_offscreen
-		}
 
 		//	Exempt: always visible, never queried.
 		if (L->get_is_playerlight())
@@ -3654,46 +3593,9 @@ void CRenderTarget::phase_occq()
 			if (!bound)
 			{
 				bound = true;
-				//	The scope normally still holds the G-buffer set and this is a no-op re-bind. If a
-				//	dispatch closed it, RCache's RT cache was invalidated; the explicit invalidate here
-				//	makes the reopen unconditional even if that stops being true.
-				const bool scope_was_open = RenderScopeVK.IsOpen();
-				if (!scope_was_open)
-					RCache.invalidate_RT();
-				RCache.set_RT(rt_Position->pRT, 0);
-				RCache.set_RT(rt_Color->pRT, 1);
-				RCache.set_RT(rt_Heat->pRT, 2);
-				RCache.set_RT(rt_MotionVectors->pRT, 3);
-				RCache.set_ZB(rt_Depth->pZRT);
-				RCache.set_RT_apply();
-				RCache.set_Scissor(nullptr, "r5_occq");
-				scope_ok = RenderScopeVK.IsOpen() ? true : false;
+				scope_ok = r5_occq_open_scope(*this, frame, occq_dbg);
 				if (!scope_ok)
-					break; // a hull drawn outside a scope would be dropped and read as hidden
-				if (occq_dbg)
-				{
-					//	First-hull draw state: is the depth the hulls test the scene's own, when was it
-					//	last cleared, and what viewport/scissor the hull draws see.
-					CRender::OccqScopeProbe sp{};
-					sp.frame = frame;
-					sp.depth_view = u64((uintptr_t)RenderScopeVK.DepthView());
-					sp.depth_image = u64((uintptr_t)RenderTargetsVK.ImageOf(RenderScopeVK.DepthView()));
-					sp.scene_depth_image = u64((uintptr_t)RenderTargetsVK.ImageOf((VkImageView)rt_Depth->pZRT));
-					sp.extent_w = RenderScopeVK.Extent().width;
-					sp.extent_h = RenderScopeVK.Extent().height;
-					sp.opens = RenderScopeVK.Opens();
-					sp.depth_clear_frame = RenderScopeVK.LastDepthClearFrame();
-					sp.depth_clear_opens = RenderScopeVK.LastDepthClearOpens();
-					sp.depth_clear_who = RenderScopeVK.LastDepthClearWho();
-					sp.open_cleared_depth = RenderScopeVK.OpenedWithDepthClear() ? true : false;
-					sp.scope_was_open = scope_was_open;
-					sp.scissor_enabled = RCache.m_scissor_enabled;
-					sp.scissor = RCache.m_scissor;
-					sp.vp_override_w = RCache.get_ViewportSizeOverride().x;
-					sp.vp_override_h = RCache.get_ViewportSizeOverride().y;
-					sp.depth_format = u32(RenderScopeVK.DepthFormat());
-					RImplementation.occq_note_scope(sp);
-				}
+					break;
 			}
 
 			Fmatrix volume;
@@ -3775,7 +3677,7 @@ struct R5AccumFrame
 	//	its port is phase_occq plus the occlusion-query gate in the light loop
 	//	(CRender::light_occq_visible), with its own census (g_occq_*). Where R4 runs it, it is
 	//	redundant with the per-pixel att<=0 reject the point/spot accumulation shaders carry (see
-	//	CLight_R5::m_hom, r5.h, for the chain, and why the bleed-through-walls fix is R4's
+	//	CLight_R5::m_hom, r5_light.h, for the chain, and why the bleed-through-walls fix is R4's
 	//	sector-limited shadow-map content gather, light::export_ in lights_render.cpp).
 	u32 n_point = 0, n_spot = 0, n_shadowing = 0, n_behind = 0, n_bounded = 0, n_offscreen = 0;
 	CFrustum point_cull_cam;
@@ -3941,7 +3843,7 @@ static void r5_accum_frame_begin(R5AccumFrame& af)
 	//	scene and lights. Per-light view-space transforms (posVS/dirVS) use Device.mView directly; the
 	//	spot/point cookie and shadow projection (build_spot_xform) comes from the LIGHT's live
 	//	position/direction, never Device.mView, as R4's always-current unshadowed arm does.
-	//	c_proj/m_inv_view are TABLE-RELATIVE constants: RCache.set_c(LPCSTR,...) resolves the name
+	//	c_proj/m_inv_view are TABLE-RELATIVE constants: RCache.set_c resolves the name
 	//	against whichever ctable is CURRENTLY BOUND and otherwise no-ops or writes a foreign table.
 	//	No accumulation table is bound yet here, so an upload would stage into whatever table the
 	//	previous frame's last r5_set_pass left bound. r5_set_accum_recon_constants uploads both from
@@ -3981,9 +3883,9 @@ static bool r5_accum_admit_light(R5AccumFrame& af, CLight_R5* L)
 	//	R4's admission gate (r__dsgraph_render.cpp, `L->get_LOD() > ps_r2_shadow_lod_min &&
 	//	L->has_light_visible_from_sectors(*this)`) drops a rejected light from RImplementation.Lights
 	//	ENTIRELY, before it is classified shadowed/unshadowed: it casts no shadow AND adds no
-	//	unshadowed light (see is_shadowing() in r5.h). This block is the get_LOD() half; the
+	//	unshadowed light (see is_shadowing() in r5_light.h). This block is the get_LOD() half; the
 	//	sector half is CRender::light_visible_from_sectors below, counted separately.
-	//	get_LOD() returns 1.f for a non-shadow-casting light (r5.h, as R4's light::get_LOD) and
+	//	get_LOD() returns 1.f for a non-shadow-casting light (r5_light.h, as R4's light::get_LOD) and
 	//	ps_r2_shadow_lod_min is in [0,1] (default 0.02), so this test can only reject a light with its
 	//	own shadow flag set, as R4. It reads get_shadow(), not is_shadowing(): is_shadowing() also
 	//	folds g_r5_noshadows, but R4's -noshadows/-r4_dev suppression clears flags.bShadow on every
@@ -4328,7 +4230,7 @@ void CRenderTarget::accum_spot_cookie_census(CLight_R5* L, const ref_texture& lm
 	//	A cookie stand-in frame and a change of accumulate element are independent causes of a
 	//	one-frame artefact, and the record above reports only the first. This line names the CHANGED
 	//	input, not just the flipped outcome: every term `shadowed` derives from is printed as
-	//	previous->current. CLight_R5::is_shadowing() (r5.h) is m_shadow && !g_r5_noshadows &&
+	//	previous->current. CLight_R5::is_shadowing() (r5_light.h) is m_shadow && !g_r5_noshadows &&
 	//	get_LOD() > ps_r2_shadow_lod_min; this site ANDs it with m_spot_smap_ok and drops the light on
 	//	a genuinely empty non-volumetric capture, so `shadowed` here is the FINAL value this draw used.
 	//	site is the load-bearing field when the inputs do not move: several are configuration-time
@@ -4866,6 +4768,128 @@ void CRenderTarget::accum_light_indirect(R5AccumFrame& af, R5AccumLight& al, CLi
 		RCache.set_Scissor(al.have_rect ? &al.rect : nullptr, "r5_light_scissor(gi restore)");
 }
 
+//	Hands the render target back to the light loop after a volumetric draw, loading rather than
+//	clearing (as the pack restore after the shadow pass) so earlier lights' contributions survive. The
+//	scene depth-stencil comes back with it, unconditionally: the mask passes that confine the next
+//	light test depth and write the stencil marker, and a colour-only rebind silently disables both.
+static void r5_vol_restore_accumulator(R5AccumLight& al, const ref_rt& accumulator, const ref_rt& depth)
+{
+	r5_set_single_RT(accumulator->pRT, depth->pZRT, true);
+	RCache.set_RT_apply();
+	if (al.have_rect)
+		RCache.set_Scissor(&al.rect, "r5_light_scissor(vol restore)");
+}
+
+//	Colour, quality and slice count of one light's slice march, composed in the order the light's own
+//	volumetric settings apply. Two arms (the distance-faded one and the light's authored quality), each
+//	with its own slice budget and normalising denominator, so slice count trades resolution for cost
+//	without changing how bright the volume reads.
+struct R5VolBudget
+{
+	Fvector clr; // without the LOD fade: each volume applies its own
+	int slices;
+	float quality;
+};
+
+static R5VolBudget r5_vol_slice_budget(CLight_R5* L, BOOL is_spot, float intensity)
+{
+	const Fcolor& vclr = L->get_color();
+	Fvector L_clr;
+	L_clr.set(vclr.r, vclr.g, vclr.b);
+	L_clr.mul(L->get_volumetric_distance());
+
+	int slices = 0;
+	float quality = 0.f;
+	if (ps_ssfx_volumetric.x <= 0.f)
+	{
+		quality = L->get_volumetric_quality();
+		slices = int(float(R5_VOLUMETRIC_SLICES) * quality);
+		slices = _max(10, slices);
+		quality = float(slices) / float(R5_VOLUMETRIC_SLICES);
+		L_clr.mul(L->get_volumetric_intensity());
+		L_clr.mul(1.f / quality);
+	}
+	else
+	{
+		//	The dim applies to a light whose volume is tiled by sub-volumes and to the player's lamp,
+		//	which is modelled far brighter than its in-cone contribution should read at eye distance.
+		const float dim = (!is_spot || L->get_is_playerlight()) ? 0.2f : 1.f;
+		quality = ps_ssfx_volumetric.z;
+		slices = int(24.f * quality);
+		L_clr.mul(intensity * dim);
+		L_clr.mul(1.f / quality);
+		quality = float(slices) / float(R5_VOLUMETRIC_SLICE_BUDGET);
+	}
+	//	Buffer bound only: the slice geometry is sized to the largest count either arm can select, so
+	//	this never fires for an in-range setting; it stops an out-of-range console value indexing past
+	//	the buffer. The count and the fraction the colour was normalised by stay as selected.
+	slices = _min(slices, int(R5_VOLUMETRIC_SLICE_CAPACITY));
+	return {L_clr, slices, quality};
+}
+
+//	One slice march per rendered face of a shadowed point light, each sampling its own face map and
+//	clipped to that face's frustum. Returns the number of sub-volumes drawn.
+static u32 r5_vol_draw_point_faces(CRenderTarget& rt, R5AccumFrame& af, R5AccumLight& al, CLight_R5* L,
+                                   const R5VolBudget& budget, float att_factor)
+{
+	const float vol_distance = L->get_volumetric_distance();
+	const Fvector& posWS = L->get_position();
+	u32 point_face_draws = 0;
+	for (u32 f = 0; f < 6; ++f)
+	{
+		if (!al.face_rendered[f] || !rt.rt_point_smap[f])
+			continue;
+		//	Each sub-volume samples its OWN depth image, so each draw needs a pointer-distinct list.
+		g_vol_spot_tex_cur ^= 1;
+		STextureList* vol_pt_tex = g_vol_spot.tex[g_vol_spot_tex_cur];
+		for (auto& kv : *vol_pt_tex)
+		{
+			if (kv.first != g_vol_spot_smap_slot)
+				continue;
+			kv.second = rt.rt_point_smap[f]->pTexture;
+			break;
+		}
+		r5_set_pass(g_vol_spot.state,
+		            g_vol_spot.ps_bucket[r5_smap_bucket_index(rt.rt_point_smap[f]->dwWidth)],
+		            "r5_vol_spot", &g_vol_spot.table, vol_pt_tex);
+		Fvector sphere_P;
+		float sphere_R;
+		r5_light_spatial_sphere(R5_LV_SPHERE_PART, posWS, r5_lv_face_axis[f],
+		                        L->get_range(), PI_DIV_2, sphere_P, sphere_R);
+		//	This sub-volume's own fade: R4 evaluates get_LOD on the OMNIPART child that draws this
+		//	wedge, whose registration sphere is the face sphere derived just above for the slice march,
+		//	so one sphere drives both. Ldynamic_color.w stays u_diffuse2s of the ALREADY-faded colour,
+		//	the roughpow drive the mounted closure reads (see the surface arm).
+		const float face_vol_lod =
+		    CLight_R5::lod_from_sphere(sphere_P, sphere_R);
+		Fvector face_L_clr = budget.clr;
+		face_L_clr.mul(face_vol_lod);
+		const float face_L_spec = u_diffuse2s(face_L_clr);
+		//	This wedge's OWN axis in the view space posVS is in, matching the face_xform[f] handed in
+		//	beside it, not the parent light's aim, which would fall the whole decomposition off
+		//	against one face's direction.
+		Fvector face_dir_vs;
+		Device.mView.transform_dir(face_dir_vs, r5_lv_face_axis[f]);
+		face_dir_vs.normalize_safe();
+		r5_vol_draw_slices(al.face_xform[f], af.inv_view,
+		                   float(rt.rt_point_smap[f]->dwWidth),
+		                   r5_whole_map_tile(rt.rt_point_smap[f]->dwWidth), posWS, sphere_P,
+		                   sphere_R, vol_distance, budget.quality, budget.slices, al.posVS,
+		                   face_dir_vs, att_factor, face_L_clr, face_L_spec);
+		++point_face_draws;
+	}
+	//	Both lists go back to the spot map immediately: the next light through this pass alternates
+	//	onto one of them and must not inherit a sub-volume's image.
+	for (u32 list_i = 0; list_i < 2; ++list_i)
+		for (auto& kv : *g_vol_spot.tex[list_i])
+			if (kv.first == g_vol_spot_smap_slot)
+			{
+				kv.second = rt.rt_spot_smap->pTexture;
+				break;
+			}
+	return point_face_draws;
+}
+
 //	pfx_volumetric_mode 1: R4's accum_volumetric_lv in place of the slice stack, for a
 //	spot with its shadow map or the faces of a point light that rendered one.
 void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLight_R5* L, float intensity)
@@ -4882,10 +4906,10 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 	u32 lv_draws = 0;
 	if (al.is_spot)
 	{
-		STextureList* lv_tex = g_vol_lv_tex[g_vol_lv_tex_cur];
+		STextureList* lv_tex = g_vol_lv.tex[g_vol_lv_tex_cur];
 		g_vol_lv_tex_cur ^= 1;
-		r5_set_pass(g_vol_lv_state, g_vol_lv_ps_bucket[R5_VOL_ATLAS_PS],
-		            "r5_vol_lv", &g_vol_lv_table, lv_tex);
+		r5_set_pass(g_vol_lv.state, g_vol_lv.ps_bucket[R5_VOL_ATLAS_PS],
+		            "r5_vol_lv", &g_vol_lv.table, lv_tex);
 		const float lv_lod = L->get_LOD();
 		Fvector lv_clr = lv_base;
 		lv_clr.mul(lv_lod);
@@ -4902,9 +4926,9 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 			if (!al.face_rendered[f] || !rt_point_smap[f])
 				continue;
 			//	Each face samples its OWN depth image, so each draw takes a pointer-distinct list (see
-			//	g_vol_spot_tex).
+			//	g_vol_spot.tex).
 			g_vol_lv_tex_cur ^= 1;
-			STextureList* lv_tex = g_vol_lv_tex[g_vol_lv_tex_cur];
+			STextureList* lv_tex = g_vol_lv.tex[g_vol_lv_tex_cur];
 			for (auto& kv : *lv_tex)
 			{
 				if (kv.first != g_vol_lv_smap_slot)
@@ -4912,9 +4936,9 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 				kv.second = rt_point_smap[f]->pTexture;
 				break;
 			}
-			r5_set_pass(g_vol_lv_state,
-			            g_vol_lv_ps_bucket[r5_smap_bucket_index(rt_point_smap[f]->dwWidth)],
-			            "r5_vol_lv", &g_vol_lv_table, lv_tex);
+			r5_set_pass(g_vol_lv.state,
+			            g_vol_lv.ps_bucket[r5_smap_bucket_index(rt_point_smap[f]->dwWidth)],
+			            "r5_vol_lv", &g_vol_lv.table, lv_tex);
 			Fvector lv_sphere_P;
 			float lv_sphere_R;
 			r5_light_spatial_sphere(R5_LV_SPHERE_PART, lv_pos, r5_lv_face_axis[f], lv_range,
@@ -4931,20 +4955,16 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 		//	Both lists go back to the spot map: the next light through this pass alternates onto one of
 		//	them and must not inherit a face's image.
 		for (u32 list_i = 0; list_i < 2; ++list_i)
-			for (auto& kv : *g_vol_lv_tex[list_i])
+			for (auto& kv : *g_vol_lv.tex[list_i])
 				if (kv.first == g_vol_lv_smap_slot)
 				{
 					kv.second = rt_spot_smap->pTexture;
 					break;
 				}
 	}
-	//	The same restore and counting the slice path ends with: the accumulator and depth come back
-	//	for the next light, the light's scissor is re-applied, and the SSFX combine's "a local cone
-	//	drew this frame" latch reads these counters.
-	r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT, true);
-	RCache.set_RT_apply();
-	if (al.have_rect)
-		RCache.set_Scissor(&al.rect, "r5_light_scissor(vol restore)");
+	//	The same restore and counting the slice path ends with; the SSFX combine's "a local cone drew
+	//	this frame" latch reads these counters.
+	r5_vol_restore_accumulator(al, rt_Accumulator, rt_Depth);
 	if (lv_draws > 0)
 	{
 		if (al.is_spot)
@@ -4994,13 +5014,13 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	if (!(L->is_shadowing() && m_vol_spot_ready && L->get_volumetric() &&
 	      ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS)))
 		return;
-	R5_PHASE(R5P_vol_spot); // doubles as the point-cone timer - see r5.h's R5P_vol_spot comment
+	R5_PHASE(R5P_vol_spot); // doubles as the point-cone timer - see r5_phase.h's R5P_vol_spot comment
 	//	R4's legacy distance fade (accum_spot, both SSFX arms), live whenever ps_ssfx_volumetric.x is
 	//	positive. R4's input is L->vis.distance, which light::vis_update sets to the camera's distance
 	//	to the light's REGISTRATION-SPHERE CENTRE, not its position: for a cone that centre sits up to
 	//	a whole enclosing-sphere radius down the beam, so metering from the position fades a spot by
 	//	tens of metres of the wrong distance. These lights carry no spatial node;
-	//	CLight_R5::registration_sphere (r5.h) rebuilds the sphere light::spatial_move would have
+	//	CLight_R5::registration_sphere (r5_light.h) rebuilds the sphere light::spatial_move would have
 	//	registered. The falloff has no is_spot term; it serves both types.
 	float intensity = L->get_volumetric_intensity();
 	BOOL volumetric = TRUE;
@@ -5032,62 +5052,20 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 		return;
 	}
 
-	//	Colour, quality and slice count, composed in the order the light's own volumetric settings
-	//	apply. Two arms (the distance-faded one and the light's authored quality), each with its own
-	//	slice budget and normalising denominator, so slice count trades resolution for cost without
-	//	changing how bright the volume reads.
-	const Fcolor& vclr = L->get_color();
-	const float vol_distance = L->get_volumetric_distance();
-	//	The light's distance fade for the SINGLE-volume arms below (shadowed spot, and the point
-	//	fallback that draws one whole volume). A shadowed point light's sub-volumes do NOT use it: R4
-	//	runs accum_volumetric once per OMNIPART child, so each wedge fades by its own face sphere (see
-	//	the per-face loop).
-	const float vol_lod = L->get_LOD();
-	Fvector L_clr;
-	L_clr.set(vclr.r, vclr.g, vclr.b);
-	L_clr.mul(vol_distance);
-
-	int slices = 0;
-	float quality = 0.f;
-	if (ps_ssfx_volumetric.x <= 0.f)
+	const R5VolBudget budget = r5_vol_slice_budget(L, al.is_spot, intensity);
+	if (budget.slices <= 0)
 	{
-		quality = L->get_volumetric_quality();
-		slices = int(float(R5_VOLUMETRIC_SLICES) * quality);
-		slices = _max(10, slices);
-		quality = float(slices) / float(R5_VOLUMETRIC_SLICES);
-		L_clr.mul(L->get_volumetric_intensity());
-		L_clr.mul(1.f / quality);
-	}
-	else
-	{
-		//	The dim applies to a light whose volume is tiled by sub-volumes and to the player's lamp,
-		//	which is modelled far brighter than its in-cone contribution should read at eye distance.
-		const float dim = (!al.is_spot || L->get_is_playerlight()) ? 0.2f : 1.f;
-		quality = ps_ssfx_volumetric.z;
-		slices = int(24.f * quality);
-		L_clr.mul(intensity * dim);
-		L_clr.mul(1.f / quality);
-		quality = float(slices) / float(R5_VOLUMETRIC_SLICE_BUDGET);
-	}
-	//	Composed WITHOUT the fade so the per-face loop can apply its own; the single-volume arms take
-	//	the whole-light value immediately below.
-	const Fvector L_clr_base = L_clr;
-	L_clr.mul(vol_lod);
-	const float L_spec = u_diffuse2s(L_clr);
-	//	Buffer bound only: the slice geometry is sized to the largest count either arm can select, so
-	//	this never fires for an in-range setting; it stops an out-of-range console value indexing past
-	//	the buffer. The count and the fraction the colour was normalised by stay as selected.
-	slices = _min(slices, int(R5_VOLUMETRIC_SLICE_CAPACITY));
-	if (slices <= 0)
-	{
-		//	The cone target was bound above; the rest of the light loop expects the light accumulator,
-		//	as the tail of this block restores it.
-		r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT, true);
-		RCache.set_RT_apply();
-		if (al.have_rect)
-			RCache.set_Scissor(&al.rect, "r5_light_scissor(vol restore)");
+		//	The cone target was bound above; the rest of the light loop expects the light accumulator.
+		r5_vol_restore_accumulator(al, rt_Accumulator, rt_Depth);
 		return;
 	}
+	//	The light's distance fade for the single-volume spot arm below. A shadowed point light's
+	//	sub-volumes do NOT use it: R4 runs accum_volumetric once per OMNIPART child, so each wedge
+	//	fades by its own face sphere (r5_vol_draw_point_faces).
+	Fvector L_clr = budget.clr;
+	L_clr.mul(L->get_LOD());
+	const float L_spec = u_diffuse2s(L_clr);
+	const float vol_distance = L->get_volumetric_distance();
 
 	//	Attenuation reach: the light's own range, shortened by its volumetric distance and by the same
 	//	margin the surface pass applies.
@@ -5105,67 +5083,16 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	bool spot_face_drawn = false;
 	if (!al.is_spot && al.point_shadow_active && al.point_any_face)
 	{
-		for (u32 f = 0; f < 6; ++f)
-		{
-			if (!al.face_rendered[f] || !rt_point_smap[f])
-				continue;
-			//	Each sub-volume samples its OWN depth image, so each draw needs a pointer-distinct list.
-			g_vol_spot_tex_cur ^= 1;
-			STextureList* vol_pt_tex = g_vol_spot_tex[g_vol_spot_tex_cur];
-			for (auto& kv : *vol_pt_tex)
-			{
-				if (kv.first != g_vol_spot_smap_slot)
-					continue;
-				kv.second = rt_point_smap[f]->pTexture;
-				break;
-			}
-			r5_set_pass(g_vol_spot_state,
-			            g_vol_spot_ps_bucket[r5_smap_bucket_index(rt_point_smap[f]->dwWidth)],
-			            "r5_vol_spot", &g_vol_spot_table, vol_pt_tex);
-			Fvector sphere_P;
-			float sphere_R;
-			r5_light_spatial_sphere(R5_LV_SPHERE_PART, posWS, r5_lv_face_axis[f],
-			                        L->get_range(), PI_DIV_2, sphere_P, sphere_R);
-			//	This sub-volume's own fade: R4 evaluates get_LOD on the OMNIPART child that draws this
-			//	wedge, whose registration sphere is the face sphere derived just above for the slice march,
-			//	so one sphere drives both. Ldynamic_color.w stays u_diffuse2s of the ALREADY-faded colour,
-			//	the roughpow drive the mounted closure reads (see the surface arm).
-			const float face_vol_lod =
-			    CLight_R5::lod_from_sphere(sphere_P, sphere_R);
-			Fvector face_L_clr = L_clr_base;
-			face_L_clr.mul(face_vol_lod);
-			const float face_L_spec = u_diffuse2s(face_L_clr);
-			//	This wedge's OWN axis in the view space posVS is in, matching the face_xform[f] handed in
-			//	beside it, not the parent light's aim, which would fall the whole decomposition off
-			//	against one face's direction.
-			Fvector face_dir_vs;
-			Device.mView.transform_dir(face_dir_vs, r5_lv_face_axis[f]);
-			face_dir_vs.normalize_safe();
-			r5_vol_draw_slices(al.face_xform[f], af.inv_view,
-			                   float(rt_point_smap[f]->dwWidth),
-			                   r5_whole_map_tile(rt_point_smap[f]->dwWidth), posWS, sphere_P,
-			                   sphere_R, vol_distance, quality, slices, al.posVS,
-			                   face_dir_vs, att_factor, face_L_clr, face_L_spec);
-			++point_face_draws;
-		}
-		//	Both lists go back to the spot map immediately: the next light through this pass alternates
-		//	onto one of them and must not inherit a sub-volume's image.
-		for (u32 list_i = 0; list_i < 2; ++list_i)
-			for (auto& kv : *g_vol_spot_tex[list_i])
-				if (kv.first == g_vol_spot_smap_slot)
-				{
-					kv.second = rt_spot_smap->pTexture;
-					break;
-				}
+		point_face_draws = r5_vol_draw_point_faces(*this, af, al, L, budget, att_factor);
 		if (point_face_draws > 0)
 			++af.n_vol_point_shadowed;
 	}
 	else if (al.is_spot && al.shadowed)
 	{
-		STextureList* vol_sp_tex = g_vol_spot_tex[g_vol_spot_tex_cur];
+		STextureList* vol_sp_tex = g_vol_spot.tex[g_vol_spot_tex_cur];
 		g_vol_spot_tex_cur ^= 1;
-		r5_set_pass(g_vol_spot_state, g_vol_spot_ps_bucket[R5_VOL_ATLAS_PS],
-		            "r5_vol_spot", &g_vol_spot_table, vol_sp_tex);
+		r5_set_pass(g_vol_spot.state, g_vol_spot.ps_bucket[R5_VOL_ATLAS_PS],
+		            "r5_vol_spot", &g_vol_spot.table, vol_sp_tex);
 		Fvector sphere_P;
 		float sphere_R;
 		r5_light_spatial_sphere(R5_LV_CONE, posWS, L->get_direction(),
@@ -5176,21 +5103,14 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 		spot_dir_vs.normalize_safe();
 		r5_vol_draw_slices(al.light_vp, af.inv_view,
 		                   float(rt_spot_smap->dwWidth), al.tile,
-		                   posWS, sphere_P, sphere_R, vol_distance, quality, slices,
+		                   posWS, sphere_P, sphere_R, vol_distance, budget.quality, budget.slices,
 		                   al.posVS, spot_dir_vs, att_factor, L_clr, L_spec);
 		++af.n_vol_spot_shadowed_draws;
 		spot_face_drawn = true;
 	}
 
 
-	//	Back to the accumulator for the rest of the light loop, loading rather than clearing (as the
-	//	pack restore after the shadow pass) so earlier lights' contributions survive. The scene
-	//	depth-stencil comes back with it, unconditionally: the mask passes that confine the next light
-	//	test depth and write the stencil marker, and a colour-only rebind silently disables both.
-	r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT, true);
-	RCache.set_RT_apply();
-	if (al.have_rect)
-		RCache.set_Scissor(&al.rect, "r5_light_scissor(vol restore)");
+	r5_vol_restore_accumulator(al, rt_Accumulator, rt_Depth);
 	if (al.is_spot && spot_face_drawn)
 		++af.n_vol_spot;
 	else if (!al.is_spot && point_face_draws > 0)
@@ -5733,13 +5653,13 @@ BOOL CRenderTarget::halfdepth_init()
 	if (!r5_screen_geom_ensure())
 		return FALSE;
 
-	g_halfdepth_vs = r5_corpus_vs("combine_1", "r5_half_depth_vs", g_halfdepth_table, g_halfdepth_vs);
-	if (!g_halfdepth_vs)
+	g_halfdepth.vs = r5_corpus_vs("combine_1", "r5_half_depth_vs", g_halfdepth.table, g_halfdepth.vs);
+	if (!g_halfdepth.vs)
 		return FALSE;
 	//	The plain corpus compile, not the AO helper, whose quality-define retry is for the AO body;
 	//	this one reads no quality define.
-	g_halfdepth_ps = r5_pp_corpus_compile("depth_downs", g_halfdepth_table, "r5_half_depth");
-	if (VK_NULL_HANDLE == g_halfdepth_ps)
+	g_halfdepth.ps = r5_pp_corpus_compile("depth_downs", g_halfdepth.table, "r5_half_depth");
+	if (VK_NULL_HANDLE == g_halfdepth.ps)
 		return FALSE;
 
 	//	R4's element state: no depth test, depth write, stencil, blend or culling. It binds no
@@ -5761,7 +5681,7 @@ BOOL CRenderTarget::halfdepth_init()
 		u32 programmed = 0;
 		for (const SampSpec& s : bank)
 		{
-			const R_constant* C = g_halfdepth_table.get(s.name);
+			const R_constant* C = g_halfdepth.table.get(s.name);
 			if (!C)
 				continue;
 			const u32 slot = u32(C->samp.index);
@@ -5774,35 +5694,26 @@ BOOL CRenderTarget::halfdepth_init()
 		}
 		//	smp_material wraps W and has its own helper; it is not in the bank above because that
 		//	loop sets U and V only.
-		r5_prog_smp_material(g_halfdepth_table, code);
-		if (!programmed && r5_table_declares_sampler(g_halfdepth_table))
+		r5_prog_smp_material(g_halfdepth.table, code);
+		if (!programmed && r5_table_declares_sampler(g_halfdepth.table))
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK half-depth: mounted depth_downs body reflected no known sampler");
 			return FALSE;
 		}
 	}
-	g_halfdepth_state = vkState::Create(code);
-	if (!g_halfdepth_state)
+	g_halfdepth.state = vkState::Create(code);
+	if (!g_halfdepth.state)
 		return FALSE;
 
 	//	Two lists, one per exposure parity. This pass PRODUCES the downsampled depth, so it binds no
 	//	such name itself (nor does R4's element).
-	for (STextureList*& list : g_halfdepth_tex)
+	for (STextureList*& list : g_halfdepth.tex)
 	{
 		xr_delete(list);
 		list = xr_new<STextureList>();
 	}
-	auto bind_both = [](LPCSTR name, const ref_texture& tex) -> BOOL
-	{
-		const R_constant* C = g_halfdepth_table.get(name);
-		if (!C || !tex)
-			return FALSE;
-		for (STextureList* list : g_halfdepth_tex)
-			r5_bind_tex(*list, *C, tex);
-		return TRUE;
-	};
-	if (!rt_Position || !bind_both("s_position", rt_Position->pTexture))
+	if (!rt_Position || !r5_bind_pair(g_halfdepth.tex, g_halfdepth.table, "s_position", rt_Position->pTexture))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK half-depth: 's_position' missing from the mounted depth_downs reflection");
@@ -5813,7 +5724,7 @@ BOOL CRenderTarget::halfdepth_init()
 	for (u32 parity = 0; parity < 2; ++parity)
 	{
 		if (rt_LUM_pool[parity])
-			r5_bind_rt(*g_halfdepth_tex[parity], g_halfdepth_table, "s_tonemap", rt_LUM_pool[parity]);
+			r5_bind_rt(*g_halfdepth.tex[parity], g_halfdepth.table, "s_tonemap", rt_LUM_pool[parity]);
 	}
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -5846,11 +5757,11 @@ void CRenderTarget::phase_downsamp()
 	const float sw = float(Device.dwWidth);
 	const float sh = float(Device.dwHeight);
 
-	RCache.set_States(g_halfdepth_state);
-	RCache.set_VS(g_halfdepth_vs);
-	RCache.set_PS((ID3DPixelShader*)g_halfdepth_ps, "r5_half_depth");
-	RCache.set_Constants(&g_halfdepth_table);
-	RCache.set_Textures(g_halfdepth_tex[m_lum_cur ^ 1]);
+	RCache.set_States(g_halfdepth.state);
+	RCache.set_VS(g_halfdepth.vs);
+	RCache.set_PS((ID3DPixelShader*)g_halfdepth.ps, "r5_half_depth");
+	RCache.set_Constants(&g_halfdepth.table);
+	RCache.set_Textures(g_halfdepth.tex[m_lum_cur ^ 1]);
 
 	//	Uploaded by name over any standard binder the table carries (r5_attach_standard_binders).
 	//	screen_res stays FULL screen even when the target is half of it: the
@@ -5967,7 +5878,7 @@ void CRenderTarget::phase_ssao()
 		//	below applies. The dispatch call closes whatever rendering scope was open and owns the
 		//	layout transitions; no scope or barrier code belongs here.
 		RCache.set_CS((ID3D11ComputeShader*)g_ssao_cs, "r5_hdao_ultra");
-		RCache.set_States(g_ssao_state);
+		RCache.set_States(g_ssao.state);
 		RCache.set_Constants(&g_ssao_cs_table);
 		RCache.set_Textures(g_ssao_cs_tex);
 		RCache.set_c("screen_res", float(Device.dwWidth), float(Device.dwHeight),
@@ -5991,15 +5902,15 @@ void CRenderTarget::phase_ssao()
 	const float sw = float(Device.dwWidth);
 	const float sh = float(Device.dwHeight);
 
-	RCache.set_States(g_ssao_state);
+	RCache.set_States(g_ssao.state);
 
 	//	Mounted family: R4's own vertex body over R4's own quad stream.
-	RCache.set_VS(g_ssao_vs);
-	RCache.set_PS((ID3DPixelShader*)g_ssao_ps, "r5_ssao");
-	RCache.set_Constants(&g_ssao_table);
+	RCache.set_VS(g_ssao.vs);
+	RCache.set_PS((ID3DPixelShader*)g_ssao.ps, "r5_ssao");
+	RCache.set_Constants(&g_ssao.table);
 	//	The finished exposure entry, not the one this frame's meter is still writing: the vertex
 	//	stage samples it.
-	RCache.set_Textures(g_ssao_tex[m_lum_cur ^ 1]);
+	RCache.set_Textures(g_ssao.tex[m_lum_cur ^ 1]);
 
 	//	R4's field-of-view compensation on both kernel scalars: the tangent ratio against a fixed
 	//	reference angle keeps the sampling radius the same angular size at any zoom.
@@ -6072,26 +5983,15 @@ void CRenderTarget::phase_ssao()
 //	the mounted body owns the formula, and a renderer-side blend that agrees today silently diverges
 //	when an override changes it.
 
-static VkShaderModule g_ss_mask_ps = VK_NULL_HANDLE;
-static SVS* g_ss_mask_vs = nullptr;
-static VkShaderModule g_ss_blur_ps = VK_NULL_HANDLE;
-static SVS* g_ss_blur_vs = nullptr;
-static VkShaderModule g_ss_final_ps = VK_NULL_HANDLE;
-static SVS* g_ss_final_vs = nullptr;
-static vkState* g_ss_mask_state = nullptr;
-static vkState* g_ss_blur_state = nullptr;
-static vkState* g_ss_final_state = nullptr;
-static R_constant_table g_ss_mask_table;
-static R_constant_table g_ss_blur_table;
-static R_constant_table g_ss_final_table;
-static STextureList* g_ss_mask_tex = nullptr;
-static STextureList* g_ss_blur_tex[2] = {nullptr, nullptr};
-static STextureList* g_ss_final_tex = nullptr;
+static R5Pass<> g_ss_mask;
+static R5Pass<STextureList*[2]> g_ss_blur;
+static R5Pass<> g_ss_final;
 
-//	The copy half of R4's scratch-then-copy topology. It has its own source lists rather than the
-//	shared copy stage's: CBackend::set_Textures early-outs on list POINTER equality, so a list shared
-//	with another pass whose source differs would leave one of the two draws sampling the other's texture.
-static STextureList* g_ss_copy_from_scratch = nullptr;
+//	The copy half of R4's scratch-then-copy topology: a source list only, drawn by the shared copy
+//	stage. It has its own list rather than one of that stage's: CBackend::set_Textures early-outs on
+//	list POINTER equality, so a list shared with another pass whose source differs would leave one of
+//	the two draws sampling the other's texture.
+static R5Pass<> g_ss_copy;
 
 BOOL CRenderTarget::sunshafts_init()
 {
@@ -6102,16 +6002,16 @@ BOOL CRenderTarget::sunshafts_init()
 	//	for this family and carries the standard R5 define set (SUN_SHAFTS_QUALITY included) into both
 	//	the compile and the cache key. No embedded fallback: a corpus file this install lacks fails the
 	//	pass, as for every stage on this route.
-	if (!pp_stage_init("ssss_notransform", "ogse_sunshafts_mask", "r5_sunshafts_mask", g_ss_mask_table, g_ss_mask_ps, g_ss_mask_vs))
+	if (!pp_stage_init("ssss_notransform", "ogse_sunshafts_mask", "r5_sunshafts_mask", g_ss_mask.table, g_ss_mask.ps, g_ss_mask.vs))
 		return FALSE;
-	if (!pp_stage_init("ssss_notransform", "ogse_sunshafts_blur", "r5_sunshafts_blur", g_ss_blur_table, g_ss_blur_ps, g_ss_blur_vs))
+	if (!pp_stage_init("ssss_notransform", "ogse_sunshafts_blur", "r5_sunshafts_blur", g_ss_blur.table, g_ss_blur.ps, g_ss_blur.vs))
 		return FALSE;
 
-	if (!pp_stage_init("ssss_notransform", "ogse_sunshafts_final", "r5_sunshafts_final", g_ss_final_table, g_ss_final_ps, g_ss_final_vs))
+	if (!pp_stage_init("ssss_notransform", "ogse_sunshafts_final", "r5_sunshafts_final", g_ss_final.table, g_ss_final.ps, g_ss_final.vs))
 		return FALSE;
 	//	The mounted body samples only through smp_rtlinear, and R4's element 4 carries no blend: an
 	//	opaque draw into the scratch.
-	if (!r5_pp_fixed_function_state(g_ss_final_table, "smp_rtlinear", g_ss_final_state))
+	if (!r5_pp_fixed_function_state(g_ss_final.table, "smp_rtlinear", g_ss_final.state))
 		return FALSE;
 
 	//	The copy-back draw fallback needs the shared copy stage, which is lazy and owned by the SSFX
@@ -6151,40 +6051,27 @@ BOOL CRenderTarget::sunshafts_init()
 		return vkState::Create(code);
 	};
 	//	The mask's three neighbour taps are depth samples: point, never linear.
-	g_ss_mask_state = make_state(g_ss_mask_table, "smp_nofilter", D3DTEXF_POINT);
-	g_ss_blur_state = make_state(g_ss_blur_table, "smp_rtlinear", D3DTEXF_LINEAR);
-	if (!g_ss_mask_state || !g_ss_blur_state)
+	g_ss_mask.state = make_state(g_ss_mask.table, "smp_nofilter", D3DTEXF_POINT);
+	g_ss_blur.state = make_state(g_ss_blur.table, "smp_rtlinear", D3DTEXF_LINEAR);
+	if (!g_ss_mask.state || !g_ss_blur.state)
 		return FALSE;
 
-	auto bind_rt = [](R_constant_table& table, STextureList*& list, LPCSTR name, ref_rt& rt) -> BOOL
-	{
-		R_constant* C = table.get(name);
-		if (!C)
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK sunshafts: '%s' missing from reflection", name);
-			return FALSE;
-		}
-		if (!list)
-			list = xr_new<STextureList>();
-		r5_bind_tex(*list, *C, rt->pTexture);
-		return TRUE;
-	};
-	if (!bind_rt(g_ss_mask_table, g_ss_mask_tex, "s_position", rt_Position))
+	if (!r5_bind_required_rt(g_ss_mask.table, g_ss_mask.tex, "sunshafts", "s_position", rt_Position))
 		return FALSE;
-	if (!bind_rt(g_ss_blur_table, g_ss_blur_tex[0], "s_sun_shafts", rt_sunshafts_0) ||
-	    !bind_rt(g_ss_blur_table, g_ss_blur_tex[1], "s_sun_shafts", rt_sunshafts_1))
+	if (!r5_bind_required_rt(g_ss_blur.table, g_ss_blur.tex[0], "sunshafts", "s_sun_shafts", rt_sunshafts_0) ||
+	    !r5_bind_required_rt(g_ss_blur.table, g_ss_blur.tex[1], "sunshafts", "s_sun_shafts", rt_sunshafts_1))
 		return FALSE;
 	//	R4's element 4 binds s_sun_shafts to the shaft buffer and s_image to the LDR. The corpus body
 	//	reads both; the position target and jitter R4 also binds are dead in it and never reach reflection.
-	if (!bind_rt(g_ss_final_table, g_ss_final_tex, "s_sun_shafts", rt_sunshafts_1) ||
-	    !bind_rt(g_ss_final_table, g_ss_final_tex, "s_image", rt_scene))
+	if (!r5_bind_required_rt(g_ss_final.table, g_ss_final.tex, "sunshafts", "s_sun_shafts", rt_sunshafts_1) ||
+	    !r5_bind_required_rt(g_ss_final.table, g_ss_final.tex, "sunshafts", "s_image", rt_scene))
 		return FALSE;
 
-	xr_delete(g_ss_copy_from_scratch);
+	xr_delete(g_ss_copy.tex);
 	if (m_ssfx_copy_ready)
 	{
-		g_ss_copy_from_scratch = r5_ssfx_copy_list(rt_ssfx_generic_temp->pTexture);
-		if (!g_ss_copy_from_scratch)
+		g_ss_copy.tex = r5_ssfx_copy_list(rt_ssfx_generic_temp->pTexture);
+		if (!g_ss_copy.tex)
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK sunshafts: copy-back source lists unavailable");
@@ -6257,9 +6144,9 @@ void CRenderTarget::phase_sunshafts()
 	};
 
 	//	1: the sky mask. R4 sets no c_sunshafts here and the shader reads none.
-	begin_pass(rt_sunshafts_0, g_ss_mask_vs);
-	r5_set_pass(g_ss_mask_state, g_ss_mask_ps, "r5_sunshafts_mask",
-	            &g_ss_mask_table, g_ss_mask_tex);
+	begin_pass(rt_sunshafts_0, g_ss_mask.vs);
+	r5_set_pass(g_ss_mask.state, g_ss_mask.ps, "r5_sunshafts_mask",
+	            &g_ss_mask.table, g_ss_mask.tex);
 	//	R4's sunshafts quad: device pixels, its own half-texel coordinates, and no vertex colour (the
 	//	mounted body applies the position offset itself).
 	r5_screen_quad_draw_kd(w, h, Fvector2().set(0.5f / w, 0.5f / h),
@@ -6271,9 +6158,9 @@ void CRenderTarget::phase_sunshafts()
 	static const float weights[3] = {1.0f, 0.7f, 0.3f};
 	for (u32 pass = 0; pass < 3; ++pass)
 	{
-		begin_pass((pass & 1) ? rt_sunshafts_0 : rt_sunshafts_1, g_ss_blur_vs);
-		r5_set_pass(g_ss_blur_state, g_ss_blur_ps, "r5_sunshafts_blur",
-		            &g_ss_blur_table, g_ss_blur_tex[pass & 1]);
+		begin_pass((pass & 1) ? rt_sunshafts_0 : rt_sunshafts_1, g_ss_blur.vs);
+		r5_set_pass(g_ss_blur.state, g_ss_blur.ps, "r5_sunshafts_blur",
+		            &g_ss_blur.table, g_ss_blur.tex[pass & 1]);
 		params.z = weights[pass];
 		RCache.set_c("c_sunshafts", params);
 		set_common(TRUE);
@@ -6285,9 +6172,9 @@ void CRenderTarget::phase_sunshafts()
 	//	5: R4's element 4, an OPAQUE draw into the scratch: the corpus body samples s_image, so the
 	//	LDR is an input here and cannot be the target.
 	r5_set_single_RT(rt_ssfx_generic_temp->pRT, nullptr);
-	RCache.set_VS(g_ss_final_vs);
-	r5_set_pass(g_ss_final_state, g_ss_final_ps, "r5_sunshafts_final",
-	            &g_ss_final_table, g_ss_final_tex);
+	RCache.set_VS(g_ss_final.vs);
+	r5_set_pass(g_ss_final.state, g_ss_final.ps, "r5_sunshafts_final",
+	            &g_ss_final.table, g_ss_final.tex);
 	params.z = 0.f;
 	RCache.set_c("c_sunshafts", params);
 	set_common(FALSE);
@@ -6303,7 +6190,7 @@ void CRenderTarget::phase_sunshafts()
 	//	6: R4's copy back into the LDR.
 	if (!r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_scene))
 	{
-		if (!g_ss_copy_from_scratch)
+		if (!g_ss_copy.tex)
 		{
 			static u32 s_ss_copyfail_last = 0;
 			if (RenderDebug::Throttled(s_ss_copyfail_last, 5000))
@@ -6313,7 +6200,7 @@ void CRenderTarget::phase_sunshafts()
 		}
 		r5_set_single_RT(rt_scene->pRT, nullptr);
 		r5_open_overwrite(rt_scene, "sunshafts copy back");
-		r5_ssfx_copy_blit(g_ss_copy_from_scratch);
+		r5_ssfx_copy_blit(g_ss_copy.tex);
 	}
 }
 
@@ -6339,14 +6226,7 @@ void CRenderTarget::phase_sunshafts()
 
 //	One variant. Vertex and pixel stages share a table because they share names; each variant
 //	compiles its own vertex module so its vertex reflection lands in its own table.
-struct R5VolSunPass
-{
-	SVS* vs = nullptr;
-	VkShaderModule ps = VK_NULL_HANDLE;
-	vkState* state = nullptr;
-	R_constant_table table;
-	STextureList* tex = nullptr;
-};
+using R5VolSunPass = R5Pass<>;
 static R5VolSunPass g_vol_sun;
 //	Optional. When it fails to stand up the pass runs the plain variant every frame. The stock file only
 //	defines USE_MINMAX_SM and includes the plain one, which gets that define with r3_minmax_sm on anyway.
@@ -6355,59 +6235,16 @@ static R5VolSunPass g_vol_sun_minmax;
 //	rather than a transformed-position usage: that is the input the corpus vertex body takes, and the
 //	layout builder matches declarations to shader inputs by semantic name.
 static ref_geom g_vol_sun_geom;
-//	The mounted ssfx_volumetric_combine stage. Owned by the SSFX volumetric blur section of
-//	r5_rendertarget_ssfx.cpp (ssfxvolcombine_init / r5_ssfxvolblur_shutdown); defined here because
-//	phase_volumetric_spot, later in this file, consumes it.
-VkShaderModule g_ssfxvolcombine_ps = VK_NULL_HANDLE;
-SVS* g_ssfxvolcombine_vs = nullptr;
-vkState* g_ssfxvolcombine_state = nullptr;
-static R_constant_table g_ssfxvolcombine_table;
-STextureList* g_ssfxvolcombine_tex = nullptr;
+//	The mounted ssfx_volumetric_combine stage. Stood up by the SSFX volumetric blur section of
+//	r5_rendertarget_ssfx.cpp (ssfxvolcombine_init); defined here because phase_volumetric_spot,
+//	later in this file, consumes it.
+R5Pass<> g_ssfxvolcombine;
 
-//	The vertex handle is a pool entry the pool's own shutdown drains, so only the pointer is cleared.
-static void r5_vol_sun_release(R5VolSunPass& pass)
-{
-	r5_destroy_module(pass.ps);
-	pass.table.clear();
-	xr_delete(pass.tex);
-	r5_release_state(pass.state);
-	pass.vs = nullptr;
-}
-
-//	Every device object this pass owns must go before the device does. The geometry wraps the shared
-//	dynamic stream and index buffer, which device teardown frees, so the reference must not outlive
-//	it either.
+//	The geometry wraps the shared dynamic stream and index buffer, which device teardown frees, so
+//	the reference must not outlive it.
 void r5_volsun_shutdown()
 {
-	r5_vol_sun_release(g_vol_sun);
-	r5_vol_sun_release(g_vol_sun_minmax);
 	g_vol_sun_geom.destroy();
-}
-
-
-//	Mandatory: without it three VkShaderModules leak per vid_restart, and because the texture lists
-//	survive while m_sunshafts_ready resets with the new CRenderTarget, sunshafts_init's bind_rt
-//	APPENDS to them, leaving one stale duplicate descriptor pair per restart, each naming a destroyed
-//	target that resolves to the stand-in.
-void r5_sunshafts_shutdown()
-{
-	r5_destroy_module(g_ss_mask_ps);
-	g_ss_mask_vs = nullptr;
-	r5_destroy_module(g_ss_blur_ps);
-	g_ss_blur_vs = nullptr;
-	r5_destroy_module(g_ss_final_ps);
-	g_ss_final_vs = nullptr;
-	g_ss_mask_table.clear();
-	g_ss_blur_table.clear();
-	g_ss_final_table.clear();
-	xr_delete(g_ss_mask_tex);
-	for (STextureList*& list : g_ss_blur_tex)
-		xr_delete(list);
-	xr_delete(g_ss_final_tex);
-	r5_release_state(g_ss_mask_state);
-	r5_release_state(g_ss_blur_state);
-	r5_release_state(g_ss_final_state);
-	xr_delete(g_ss_copy_from_scratch);
 }
 
 //	Stands up one variant. `required` is FALSE for the min/max twin: an install whose corpus has no
@@ -6416,18 +6253,12 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
                                ref_rt& smap_far, ref_rt& smap_minmax, ref_rt& position,
                                const ref_texture& jitter, BOOL required)
 {
-	//	A failed variant is released whole: phase_volumetric_sun selects on `ps`.
-	auto fail = [&pass, required]() -> BOOL
-	{
-		r5_vol_sun_release(pass);
-		return !required;
-	};
 	pass.vs = r5_corpus_vs("accum_sun", dbg, pass.table, pass.vs);
 	if (!pass.vs)
-		return fail();
+		return r5_drop_variant(pass, required);
 	pass.ps = r5_pp_corpus_compile(ps_name, pass.table, dbg);
 	if (VK_NULL_HANDLE == pass.ps)
-		return fail();
+		return r5_drop_variant(pass, required);
 
 	//	No depth attachment and no depth test: the march resolves its own occlusion from the position
 	//	target. Additive, as one contributor to a sum. Back-face culled, as R4 asks for this draw.
@@ -6441,7 +6272,7 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	code.set_RS(D3DRS_DESTBLEND, D3DBLEND_ONE);
 	//	Bank samplers at their own reflected slots; which the resolved body declares is its business.
 	if (!r5_pp_prog_samplers(pass.table, code, nullptr))
-		return fail();
+		return r5_drop_variant(pass, required);
 	if (const R_constant* J = pass.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
 	//	The shadow comparison sampler, programmed when the body kept it. A body that resolves its own
@@ -6463,30 +6294,25 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	}
 	pass.state = vkState::Create(code);
 	if (!pass.state)
-		return fail();
+		return r5_drop_variant(pass, required);
 
 	xr_delete(pass.tex);
 	pass.tex = xr_new<STextureList>();
-	auto bind_opt = [&pass](LPCSTR name, const ref_texture& tex)
-	{
-		if (tex)
-			r5_bind_tex(*pass.tex, pass.table, name, tex);
-	};
 	//	The shadow image is the one input this pass cannot do without.
 	R_constant* C_smap = pass.table.get("s_smap");
 	if (!C_smap || !smap_far)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK volumetric shafts: 's_smap' unavailable for %s", dbg);
-		return fail();
+		return r5_drop_variant(pass, required);
 	}
 	r5_bind_tex(*pass.tex, *C_smap, smap_far->pTexture);
 	//	The rest are declared by some bodies and not others.
 	if (position)
-		bind_opt("s_position", position->pTexture);
+		r5_bind_loaded_tex(*pass.tex, pass.table, "s_position", position->pTexture);
 	if (smap_minmax)
-		bind_opt("s_smap_minmax", smap_minmax->pTexture);
-	bind_opt("jitter0", jitter);
+		r5_bind_loaded_tex(*pass.tex, pass.table, "s_smap_minmax", smap_minmax->pTexture);
+	r5_bind_loaded_tex(*pass.tex, pass.table, "jitter0", jitter);
 	return TRUE;
 }
 
@@ -6570,8 +6396,8 @@ void CRenderTarget::phase_volumetric_sun()
 	//	from cascade 0 and is paired with the far map, as here, so nothing changes. All maps share one
 	//	size without ssfx_core, so the reduction target fits.
 	if (!RImplementation.o.ssfx_core && m_smap_minmax_generated && VK_NULL_HANDLE != g_vol_sun_minmax.ps &&
-	    g_minmax_tex_far)
-		r5_minmax_reduce(rt_smap_minmax, g_minmax_tex_far);
+	    g_minmax.tex[R5_MINMAX_FAR])
+		r5_minmax_reduce(rt_smap_minmax, g_minmax.tex[R5_MINMAX_FAR]);
 
 	//	Variant selection: the min/max body has something to read only on a frame whose reduction
 	//	was built.
@@ -6730,10 +6556,10 @@ void CRenderTarget::phase_volumetric_spot()
 		//	The sum rewrites every pixel of rt_vol_spot, so nothing in it needs loading.
 		r5_set_single_RT(rt_vol_spot->pRT, nullptr);
 		r5_open_overwrite(rt_vol_spot, "ssfx_volumetric_combine");
-		RCache.set_VS(g_ssfxvolcombine_vs);
-		r5_set_pass(g_ssfxvolcombine_state, g_ssfxvolcombine_ps,
-		            "r5_ssfx_volumetric_combine", &g_ssfxvolcombine_table,
-		            g_ssfxvolcombine_tex);
+		RCache.set_VS(g_ssfxvolcombine.vs);
+		r5_set_pass(g_ssfxvolcombine.state, g_ssfxvolcombine.ps,
+		            "r5_ssfx_volumetric_combine", &g_ssfxvolcombine.table,
+		            g_ssfxvolcombine.tex);
 		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 		                    color_rgba(0, 0, 0, 255));
@@ -6747,7 +6573,7 @@ void CRenderTarget::phase_volumetric_spot()
 	if (!r5_vol_combine_init(rt_scene, rt_vol_spot, rt_LUM_pool, rt_Position))
 		return;
 
-	if (VK_NULL_HANDLE == g_vol_spot_combine_ps || !g_vol_spot_combine_vs ||
+	if (VK_NULL_HANDLE == g_vol_spot_combine.ps || !g_vol_spot_combine.vs ||
 	    !r5_shared_screen_geom())
 		return;
 
@@ -6759,17 +6585,17 @@ void CRenderTarget::phase_volumetric_spot()
 		r5_set_single_RT(rt_scene->pRT, nullptr);
 	//	The MOUNTED r3\combine_1.vs, not g_comp_vs: it consumes a real POSITIONT/TEXCOORD0 vertex
 	//	stream and reads s_tonemap itself.
-	RCache.set_VS(g_vol_spot_combine_vs);
-	RCache.set_States(g_vol_spot_combine_state);
-	RCache.set_PS((ID3DPixelShader*)g_vol_spot_combine_ps, "r5_combine_vol_spot");
-	RCache.set_Constants(&g_vol_spot_combine_table);
+	RCache.set_VS(g_vol_spot_combine.vs);
+	RCache.set_States(g_vol_spot_combine.state);
+	RCache.set_PS((ID3DPixelShader*)g_vol_spot_combine.ps, "r5_combine_vol_spot");
+	RCache.set_Constants(&g_vol_spot_combine.table);
 	//	[m_lum_cur ^ 1], the SAME entry phase_composite reads. The flip happens in phase_luminance,
 	//	nested inside phase_bloom, which runs AFTER this pass, so here m_lum_cur still names the entry
 	//	phase_luminance overwrites later this frame: a scale two frames old, racing its own write. The
 	//	shaft would be exposed with a different scale than the frame it is added to and, since only the
 	//	shaft takes this second lookup, would flicker while the scene stayed steady.
 	//	The list carries BOTH stages' textures: s_vollight (pixel t0) and s_tonemap (vertex t0).
-	RCache.set_Textures(g_vol_spot_combine_tex[m_lum_cur ^ 1]);
+	RCache.set_Textures(g_vol_spot_combine.tex[m_lum_cur ^ 1]);
 	//	The stock pixel body Loads s_vollight at int3(tc0.xy * screen_res.xy, 0); the SSFX one also
 	//	builds its noise UV from screen_res. (w, h, 1/w, 1/h), as every pass here uploads; rt_vol_spot is
 	//	created at exactly m_width/m_height == Device's. combine_1.vs reads no constant (its transform is
@@ -6828,21 +6654,9 @@ void CRenderTarget::phase_volumetric_spot()
 //	Rain pass state: one mounted pixel module, one mounted vertex module, one reflection, one state
 //	and one resource list per element. Separate tables are required (see rain_init: one shared
 //	vertex handle would starve two of the three).
-static VkShaderModule g_rain_patch_ps = VK_NULL_HANDLE;
-static VkShaderModule g_rain_applyn_ps = VK_NULL_HANDLE;
-static VkShaderModule g_rain_applyg_ps = VK_NULL_HANDLE;
-static SVS* g_rain_patch_vs = nullptr;
-static SVS* g_rain_applyn_vs = nullptr;
-static SVS* g_rain_applyg_vs = nullptr;
-static vkState* g_rain_patch_state = nullptr;
-static vkState* g_rain_applyn_state = nullptr;
-static vkState* g_rain_applyg_state = nullptr;
-static R_constant_table g_rain_patch_table;
-static R_constant_table g_rain_applyn_table;
-static R_constant_table g_rain_applyg_table;
-static STextureList* g_rain_patch_tex = nullptr;
-static STextureList* g_rain_applyn_tex = nullptr;
-static STextureList* g_rain_applyg_tex = nullptr;
+static R5Pass<> g_rain_patch;
+static R5Pass<> g_rain_applyn;
+static R5Pass<> g_rain_applyg;
 //	R4's quad stream for this family, shared by the three elements.
 static ref_geom g_rain_geom;
 //	Registry assets under their own logical names, created once and never repointed; their
@@ -6851,6 +6665,184 @@ static ref_texture g_waterfall;
 static ref_texture g_watervol;
 //	The 2D stand-in for s_water on packs whose rain patch declares it Texture2D without the ripple target.
 static ref_texture g_waterbump2d;
+
+//	Depth, stencil and cull are identical for all three elements: depth TESTED with an inverted
+//	compare and NOT written, stencil comparing bit 0 against 1 and writing nothing, no culling.
+//	That state selects live G-buffer pixels, so no body needs a coverage test of its own.
+static void r5_rain_base_state(SimulatorStates& code)
+{
+	code.set_RS(D3DRS_ZENABLE, TRUE);
+	code.set_RS(D3DRS_ZWRITEENABLE, FALSE);
+	code.set_RS(D3DRS_ZFUNC, D3DCMP_GREATER);
+	code.set_RS(D3DRS_CULLMODE, D3DCULL_NONE);
+	code.set_RS(D3DRS_ALPHATESTENABLE, FALSE);
+	code.set_RS(D3DRS_STENCILENABLE, TRUE);
+	code.set_RS(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+	code.set_RS(D3DRS_STENCILREF, 0x01);
+	code.set_RS(D3DRS_STENCILMASK, 0x01);
+	code.set_RS(D3DRS_STENCILWRITEMASK, 0x00);
+}
+
+//	Every reflected standard sampler, each at its own reflected slot; which an element declares is
+//	its business. The shadow comparison sampler additionally needs its compare mode, which the
+//	generic bank cannot express.
+static BOOL r5_rain_prog_samplers(R_constant_table& table, SimulatorStates& code)
+{
+	if (!r5_pp_prog_samplers(table, code, nullptr))
+		return FALSE;
+	//	The generic bank has no material recipe, and this sampler's W must wrap where its U and V
+	//	clamp, so the shared helper programs it.
+	r5_prog_smp_material(table, code);
+	//	The generic recipe supplies this sampler's filtering and U/V wrap. The third coordinate
+	//	addresses animated volume time, so it must wrap rather than clamp or the animation freezes
+	//	at the end of the volume.
+	if (const R_constant* B = table.get("smp_base"))
+		code.set_SAMP(u32(B->samp.index), D3DSAMP_ADDRESSW, D3DTADDRESS_WRAP);
+	if (const R_constant* J = table.get("smp_jitter"))
+		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
+	if (const R_constant* S = table.get("smp_smap"))
+	{
+		const u32 slot = u32(S->samp.index);
+		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
+		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
+		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
+	}
+	return TRUE;
+}
+
+//	One state object per element, from that element's own reflected samplers.
+static BOOL r5_rain_build_states()
+{
+	//	The patch element writes the scratch with no blending.
+	{
+		SimulatorStates code;
+		r5_rain_base_state(code);
+		code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
+		if (!r5_rain_prog_samplers(g_rain_patch.table, code))
+			return FALSE;
+		g_rain_patch.state = vkState::Create(code);
+	}
+	//	The normal element writes RED and GREEN only (the two channels the position target carries a
+	//	normal in) and does not blend.
+	{
+		SimulatorStates code;
+		r5_rain_base_state(code);
+		code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
+		code.set_RS(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN);
+		if (!r5_rain_prog_samplers(g_rain_applyn.table, code))
+			return FALSE;
+		g_rain_applyn.state = vkState::Create(code);
+	}
+	//	The gloss element multiplies the destination by its own output on RGB and leaves alpha summed,
+	//	writing every channel. The factors are the contract; no renderer-side clamp or formula belongs
+	//	here.
+	{
+		SimulatorStates code;
+		r5_rain_base_state(code);
+		code.set_RS(D3DRS_ALPHABLENDENABLE, TRUE);
+		code.set_RS(D3DRS_SRCBLEND, D3DBLEND_ZERO);
+		code.set_RS(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
+		code.set_RS(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+		code.set_RS(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
+		if (!r5_rain_prog_samplers(g_rain_applyg.table, code))
+			return FALSE;
+		g_rain_applyg.state = vkState::Create(code);
+	}
+	if (!g_rain_patch.state || !g_rain_applyn.state || !g_rain_applyg.state)
+	{
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK rain: pipeline state creation failed");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+//	One resource alias a rain element may declare.
+struct R5RainAlias { LPCSTR name; CTexture* tex; };
+
+//	s_water is a different resource per shader family, told apart by the dimension the body
+//	declared (R4, dx10RainBlender.cpp, binds $user$ssfx_rain_ripples for it on SSS24): a 2D slot
+//	takes the ripple target when the water-data module owns it, else the 2D bump map; any other
+//	dimension takes the bump volume.
+static CTexture* r5_rain_water_for(const R_constant& C)
+{
+	if (C.vk_dim != R_constant::VK_DIM_2D)
+		return g_watervol._get();
+	if (CTexture* ripples = r5_ssfx_rain_ripples_texture())
+		return ripples;
+	return g_waterbump2d._get();
+}
+
+//	Builds one element's resource list from its reflection. `skip_alias` names one alias this element
+//	must NOT receive though it declares it. Exactly one element needs it: apply-normal WRITES
+//	rt_Position while its closure declares s_position against the same image. R4 is in that state too
+//	(dx10RainBlender's case 2 declares s_position and draw_rain binds rt_Position as the render target)
+//	and D3D unbinds the view, so R4's apply-normal body reads zero. Leaving the slot unbound lands the
+//	same zero through the descriptor fallback and avoids sampling an image that is also a colour
+//	attachment (undefined without an explicit feedback-loop layout). The other two elements read a real
+//	position: patch-normal writes rt_rain_patch and apply-gloss writes rt_Color.
+template <u32 N>
+static BOOL r5_rain_bind_table(const R5RainAlias (&aliases)[N], R_constant_table& table, STextureList*& list,
+                               LPCSTR skip_alias = nullptr)
+{
+	xr_delete(list);
+	list = xr_new<STextureList>();
+	for (const R5RainAlias& a : aliases)
+	{
+		const R_constant* C = table.get(a.name);
+		if (!C)
+			continue;
+		if (skip_alias && 0 == xr_strcmp(a.name, skip_alias))
+			continue;
+		CTexture* const tex = 0 == xr_strcmp(a.name, "s_water") ? r5_rain_water_for(*C) : a.tex;
+		if (!tex)
+		{
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+			    "VK rain: '%s' is declared but its source is unavailable", a.name);
+			return FALSE;
+		}
+		r5_bind_tex(*list, *C, ref_texture(tex));
+	}
+	//	The numbered noise slots, by the same rule: only what is declared.
+	for (u32 j = 0; j < TEX_jitter_count; ++j)
+	{
+		string32 jname;
+		xr_sprintf(jname, sizeof(jname), "jitter%d", j);
+		const R_constant* C = table.get(jname);
+		if (!C || !g_ssao_jitter[j])
+			continue;
+		r5_bind_tex(*list, *C, g_ssao_jitter[j]);
+	}
+	return TRUE;
+}
+
+//	Resource aliases, bound BY REFLECTION: an element gets a binding for a name only if it
+//	declares one, so an arbitrary override can read a different subset without renderer knowledge
+//	of which body resolved. A name absent from a table is skipped, never defaulted.
+static BOOL r5_rain_bind_resources(CRenderTarget& rt)
+{
+	const R5RainAlias aliases[] = {
+		{"s_position", rt.rt_Position ? rt.rt_Position->pTexture._get() : nullptr},
+		{"s_diffuse", rt.rt_Color ? rt.rt_Color->pTexture._get() : nullptr},
+		{"s_accumulator", rt.rt_rain_patch ? rt.rt_rain_patch->pTexture._get() : nullptr},
+		{"s_patched_normal", rt.rt_rain_patch ? rt.rt_rain_patch->pTexture._get() : nullptr},
+		{"s_material", g_material_lut._get()},
+		{"s_lmap", g_sunmask._get()},
+		{"s_smap", rt.rt_rain_smap ? rt.rt_rain_smap->pTexture._get() : nullptr},
+		{"s_water", nullptr}, // per table: see r5_rain_water_for()
+		{"s_waterFall", g_waterfall._get()},
+		{"s_hud_mask", rt.rt_MotionVectors ? rt.rt_MotionVectors->pTexture._get() : nullptr},
+		{"jitterMipped", g_ssao_jitter_mipped._get()},
+	};
+	return r5_rain_bind_table(aliases, g_rain_patch.table, g_rain_patch.tex) &&
+	       r5_rain_bind_table(aliases, g_rain_applyn.table, g_rain_applyn.tex, "s_position") &&
+	       r5_rain_bind_table(aliases, g_rain_applyg.table, g_rain_applyg.tex);
+}
 
 
 BOOL CRenderTarget::rain_init()
@@ -6871,34 +6863,34 @@ BOOL CRenderTarget::rain_init()
 	//	merges that stub's vertex constants into the consumer's own table, so one shared handle would
 	//	leave two of the three tables without them. An override that adds a vertex constant must reach
 	//	its own element.
-	g_rain_patch_vs = r5_corpus_vs("stub_notransform_2uv", "r5_rain_patch_vs",
-	                               g_rain_patch_table, g_rain_patch_vs);
-	g_rain_applyn_vs = r5_corpus_vs("stub_notransform_2uv", "r5_rain_apply_n_vs",
-	                                g_rain_applyn_table, g_rain_applyn_vs);
-	g_rain_applyg_vs = r5_corpus_vs("stub_notransform_2uv", "r5_rain_apply_g_vs",
-	                                g_rain_applyg_table, g_rain_applyg_vs);
-	if (!g_rain_patch_vs || !g_rain_applyn_vs || !g_rain_applyg_vs)
+	g_rain_patch.vs = r5_corpus_vs("stub_notransform_2uv", "r5_rain_patch_vs",
+	                               g_rain_patch.table, g_rain_patch.vs);
+	g_rain_applyn.vs = r5_corpus_vs("stub_notransform_2uv", "r5_rain_apply_n_vs",
+	                                g_rain_applyn.table, g_rain_applyn.vs);
+	g_rain_applyg.vs = r5_corpus_vs("stub_notransform_2uv", "r5_rain_apply_g_vs",
+	                                g_rain_applyg.table, g_rain_applyg.vs);
+	if (!g_rain_patch.vs || !g_rain_applyn.vs || !g_rain_applyg.vs)
 		return FALSE;
 	//	SMAP_size is the rain shelter map's own grid (s_smap). With no shelter map (m_rain_smap_size
 	//	0) the scope is a no-op and the configured size stands, which nothing samples.
 	{
 		R5SmapSizeScope smap(m_rain_smap_size);
-		g_rain_patch_ps = r5_pp_corpus_compile("rain_patch_normal_nomsaa", g_rain_patch_table,
+		g_rain_patch.ps = r5_pp_corpus_compile("rain_patch_normal_nomsaa", g_rain_patch.table,
 		                                       "r5_rain_patch");
-		g_rain_applyn_ps = r5_pp_corpus_compile("rain_apply_normal_nomsaa", g_rain_applyn_table,
+		g_rain_applyn.ps = r5_pp_corpus_compile("rain_apply_normal_nomsaa", g_rain_applyn.table,
 		                                        "r5_rain_apply_n");
-		g_rain_applyg_ps = r5_pp_corpus_compile("rain_apply_gloss_nomsaa", g_rain_applyg_table,
+		g_rain_applyg.ps = r5_pp_corpus_compile("rain_apply_gloss_nomsaa", g_rain_applyg.table,
 		                                        "r5_rain_apply_g");
 	}
-	if (VK_NULL_HANDLE == g_rain_patch_ps || VK_NULL_HANDLE == g_rain_applyn_ps ||
-	    VK_NULL_HANDLE == g_rain_applyg_ps)
+	if (VK_NULL_HANDLE == g_rain_patch.ps || VK_NULL_HANDLE == g_rain_applyn.ps ||
+	    VK_NULL_HANDLE == g_rain_applyg.ps)
 		return FALSE;
 
 	//	The material LUT, created only if one of the three elements reflects it, so it is demanded
 	//	after the compiles above whose reflection answers the question. A closure that never samples
 	//	the table costs nothing.
-	if (g_rain_patch_table.get("s_material") || g_rain_applyn_table.get("s_material") ||
-	    g_rain_applyg_table.get("s_material"))
+	if (g_rain_patch.table.get("s_material") || g_rain_applyn.table.get("s_material") ||
+	    g_rain_applyg.table.get("s_material"))
 	{
 		if (!r5_material_lut_ensure())
 		{
@@ -6927,169 +6919,7 @@ BOOL CRenderTarget::rain_init()
 	if (!g_waterbump2d)
 		g_waterbump2d.create("fx\\water_sbumpvolume");
 
-	//	Depth, stencil and cull are identical for all three elements: depth TESTED with an inverted
-	//	compare and NOT written, stencil comparing bit 0 against 1 and writing nothing, no culling.
-	//	That state selects live G-buffer pixels, so no body needs a coverage test of its own.
-	auto base_state = [](SimulatorStates& code)
-	{
-		code.set_RS(D3DRS_ZENABLE, TRUE);
-		code.set_RS(D3DRS_ZWRITEENABLE, FALSE);
-		code.set_RS(D3DRS_ZFUNC, D3DCMP_GREATER);
-		code.set_RS(D3DRS_CULLMODE, D3DCULL_NONE);
-		code.set_RS(D3DRS_ALPHATESTENABLE, FALSE);
-		code.set_RS(D3DRS_STENCILENABLE, TRUE);
-		code.set_RS(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
-		code.set_RS(D3DRS_STENCILREF, 0x01);
-		code.set_RS(D3DRS_STENCILMASK, 0x01);
-		code.set_RS(D3DRS_STENCILWRITEMASK, 0x00);
-	};
-	//	Every reflected standard sampler, each at its own reflected slot; which an element declares is
-	//	its business. The shadow comparison sampler additionally needs its compare mode, which the
-	//	generic bank cannot express.
-	auto prog_samplers = [](R_constant_table& table, SimulatorStates& code) -> BOOL
-	{
-		if (!r5_pp_prog_samplers(table, code, nullptr))
-			return FALSE;
-		//	The generic bank has no material recipe, and this sampler's W must wrap where its U and V
-		//	clamp, so the shared helper programs it.
-		r5_prog_smp_material(table, code);
-		//	The generic recipe supplies this sampler's filtering and U/V wrap. The third coordinate
-		//	addresses animated volume time, so it must wrap rather than clamp or the animation freezes
-		//	at the end of the volume.
-		if (const R_constant* B = table.get("smp_base"))
-			code.set_SAMP(u32(B->samp.index), D3DSAMP_ADDRESSW, D3DTADDRESS_WRAP);
-		if (const R_constant* J = table.get("smp_jitter"))
-			r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
-		if (const R_constant* S = table.get("smp_smap"))
-		{
-			const u32 slot = u32(S->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
-		}
-		return TRUE;
-	};
-
-	//	The patch element writes the scratch with no blending.
-	{
-		SimulatorStates code;
-		base_state(code);
-		code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
-		if (!prog_samplers(g_rain_patch_table, code))
-			return FALSE;
-		g_rain_patch_state = vkState::Create(code);
-	}
-	//	The normal element writes RED and GREEN only (the two channels the position target carries a
-	//	normal in) and does not blend.
-	{
-		SimulatorStates code;
-		base_state(code);
-		code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
-		code.set_RS(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN);
-		if (!prog_samplers(g_rain_applyn_table, code))
-			return FALSE;
-		g_rain_applyn_state = vkState::Create(code);
-	}
-	//	The gloss element multiplies the destination by its own output on RGB and leaves alpha summed,
-	//	writing every channel. The factors are the contract; no renderer-side clamp or formula belongs
-	//	here.
-	{
-		SimulatorStates code;
-		base_state(code);
-		code.set_RS(D3DRS_ALPHABLENDENABLE, TRUE);
-		code.set_RS(D3DRS_SRCBLEND, D3DBLEND_ZERO);
-		code.set_RS(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
-		code.set_RS(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
-		code.set_RS(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
-		if (!prog_samplers(g_rain_applyg_table, code))
-			return FALSE;
-		g_rain_applyg_state = vkState::Create(code);
-	}
-	if (!g_rain_patch_state || !g_rain_applyn_state || !g_rain_applyg_state)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK rain: pipeline state creation failed");
-		return FALSE;
-	}
-
-	//	Resource aliases, bound BY REFLECTION: an element gets a binding for a name only if it
-	//	declares one, so an arbitrary override can read a different subset without renderer knowledge
-	//	of which body resolved. A name absent from a table is skipped, never defaulted.
-	struct Alias { LPCSTR name; CTexture* tex; };
-	const Alias aliases[] = {
-		{"s_position", rt_Position ? rt_Position->pTexture._get() : nullptr},
-		{"s_diffuse", rt_Color ? rt_Color->pTexture._get() : nullptr},
-		{"s_accumulator", rt_rain_patch ? rt_rain_patch->pTexture._get() : nullptr},
-		{"s_patched_normal", rt_rain_patch ? rt_rain_patch->pTexture._get() : nullptr},
-		{"s_material", g_material_lut._get()},
-		{"s_lmap", g_sunmask._get()},
-		{"s_smap", rt_rain_smap ? rt_rain_smap->pTexture._get() : nullptr},
-		{"s_water", nullptr}, // per table: see water_for()
-		{"s_waterFall", g_waterfall._get()},
-		{"s_hud_mask", rt_MotionVectors ? rt_MotionVectors->pTexture._get() : nullptr},
-		{"jitterMipped", g_ssao_jitter_mipped._get()},
-	};
-	//	s_water is a different resource per shader family, told apart by the dimension the body
-	//	declared (R4, dx10RainBlender.cpp, binds $user$ssfx_rain_ripples for it on SSS24): a 2D slot
-	//	takes the ripple target when the water-data module owns it, else the 2D bump map; any other
-	//	dimension takes the bump volume.
-	auto water_for = [](const R_constant& C) -> CTexture*
-	{
-		if (C.vk_dim != R_constant::VK_DIM_2D)
-			return g_watervol._get();
-		if (CTexture* ripples = r5_ssfx_rain_ripples_texture())
-			return ripples;
-		return g_waterbump2d._get();
-	};
-	//	`skip_alias` names one alias this element must NOT receive though it declares it. Exactly one
-	//	element needs it: apply-normal WRITES rt_Position while its closure declares s_position against
-	//	the same image. R4 is in that state too (dx10RainBlender's case 2 declares s_position and
-	//	draw_rain binds rt_Position as the render target) and D3D unbinds the view, so R4's
-	//	apply-normal body reads zero. Leaving the slot unbound lands the same zero through the
-	//	descriptor fallback and avoids sampling an image that is also a colour attachment (undefined
-	//	without an explicit feedback-loop layout). The other two elements read a real position:
-	//	patch-normal writes rt_rain_patch and apply-gloss writes rt_Color.
-	auto bind_table = [&aliases, &water_for](R_constant_table& table, STextureList*& list,
-	                                        LPCSTR skip_alias = nullptr) -> BOOL
-	{
-		xr_delete(list);
-		list = xr_new<STextureList>();
-		for (const Alias& a : aliases)
-		{
-			const R_constant* C = table.get(a.name);
-			if (!C)
-				continue;
-			if (skip_alias && 0 == xr_strcmp(a.name, skip_alias))
-				continue;
-			CTexture* const tex = 0 == xr_strcmp(a.name, "s_water") ? water_for(*C) : a.tex;
-			if (!tex)
-			{
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK rain: '%s' is declared but its source is unavailable", a.name);
-				return FALSE;
-			}
-			r5_bind_tex(*list, *C, ref_texture(tex));
-		}
-		//	The numbered noise slots, by the same rule: only what is declared.
-		for (u32 j = 0; j < TEX_jitter_count; ++j)
-		{
-			string32 jname;
-			xr_sprintf(jname, sizeof(jname), "jitter%d", j);
-			const R_constant* C = table.get(jname);
-			if (!C || !g_ssao_jitter[j])
-				continue;
-			r5_bind_tex(*list, *C, g_ssao_jitter[j]);
-		}
-		return TRUE;
-	};
-	if (!bind_table(g_rain_patch_table, g_rain_patch_tex) ||
-	    !bind_table(g_rain_applyn_table, g_rain_applyn_tex, "s_position") ||
-	    !bind_table(g_rain_applyg_table, g_rain_applyg_tex))
+	if (!r5_rain_build_states() || !r5_rain_bind_resources(*this))
 		return FALSE;
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -7215,12 +7045,12 @@ void CRenderTarget::phase_rain()
 		RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
 	};
 
-	draw_element(rt_rain_patch, g_rain_patch_state, g_rain_patch_vs, g_rain_patch_ps,
-	             "r5_rain_patch", g_rain_patch_table, g_rain_patch_tex);
-	draw_element(rt_Position, g_rain_applyn_state, g_rain_applyn_vs, g_rain_applyn_ps,
-	             "r5_rain_apply_n", g_rain_applyn_table, g_rain_applyn_tex);
-	draw_element(rt_Color, g_rain_applyg_state, g_rain_applyg_vs, g_rain_applyg_ps,
-	             "r5_rain_apply_g", g_rain_applyg_table, g_rain_applyg_tex);
+	draw_element(rt_rain_patch, g_rain_patch.state, g_rain_patch.vs, g_rain_patch.ps,
+	             "r5_rain_patch", g_rain_patch.table, g_rain_patch.tex);
+	draw_element(rt_Position, g_rain_applyn.state, g_rain_applyn.vs, g_rain_applyn.ps,
+	             "r5_rain_apply_n", g_rain_applyn.table, g_rain_applyn.tex);
+	draw_element(rt_Color, g_rain_applyg.state, g_rain_applyg.vs, g_rain_applyg.ps,
+	             "r5_rain_apply_g", g_rain_applyg.table, g_rain_applyg.tex);
 }
 
 //	LEVEL-LOAD PIPELINE PREWARM for the lighting, volumetric and rain passes. Each is conditional
@@ -7325,6 +7155,210 @@ enum
 };
 } // namespace
 
+//	The sun: the stencil mask and one hull body per cascade element, in the accumulator scope under
+//	the scene depth (the mask and the hull share that scope's formats).
+static void r5_warm_sun_passes(const R5AccumWarmEmitter& out, CRenderTarget& rt)
+{
+	if (!g_sun_mask_geom || !g_sun_mask_geom->dcl || !g_sun_hull_geom || !g_sun_hull_geom->dcl)
+		return;
+	const R5AccumWarmScope acc = r5_warm_scope_single(rt.rt_Accumulator, rt.rt_Depth);
+	out.one(g_sun_mask.vs, g_sun_mask.ps, g_sun_mask.state, &g_sun_mask.table, g_sun_mask.dbg,
+	        g_sun_mask_geom->dcl._get(), acc);
+	//	The near-cascade min/max body is drawn only on a frame whose reduction was built, which needs the
+	//	reduction target.
+	for (R5SunPass* pass : {&g_sun_near, &g_sun_far, &g_sun_near_minmax})
+		if (pass != &g_sun_near_minmax || rt.rt_smap_minmax)
+			out.one(pass->vs, pass->ps, pass->state, &pass->table, pass->dbg, g_sun_hull_geom->dcl._get(), acc);
+}
+
+//	Volumetric sun shafts: one quad into rt_vol_spot, or into rt_ssfx_accum on the frames the mounted
+//	SSFX combine consumes the sun term. No depth attached.
+static void r5_warm_vol_sun_passes(const R5AccumWarmEmitter& out, CRenderTarget& rt)
+{
+	if (!g_vol_sun_geom || !g_vol_sun_geom->dcl)
+		return;
+	const SDeclaration* const decl = g_vol_sun_geom->dcl._get();
+	for (ref_rt* dst : {&rt.rt_vol_spot, &rt.rt_ssfx_accum})
+	{
+		if (dst == &rt.rt_ssfx_accum && !RImplementation.o.ssfx_volumetric)
+			continue;
+		R5AccumWarmScope sc;
+		sc.count = 1;
+		sc.color[0] = r5_warm_color_format(*dst);
+		if (VK_FORMAT_UNDEFINED == sc.color[0])
+			continue;
+		for (R5VolSunPass* pass : {&g_vol_sun, &g_vol_sun_minmax})
+			if (pass == &g_vol_sun || rt.rt_smap_minmax)
+				out.one(pass->vs, pass->ps, pass->state, &pass->table, "r5_volumetric_sun", decl, sc);
+	}
+}
+
+//	Screen-space sun shafts: the sky mask into rt_sunshafts_0, three radial blurs ping-ponging the
+//	pair, and the blend into the scratch the copy-back reads. The stream is the one without vertex
+//	colour.
+static void r5_warm_sunshafts_passes(const R5AccumWarmEmitter& out, CRenderTarget& rt)
+{
+	ref_geom& kd = r5_shared_screen_geom_kd();
+	if (!kd || !kd->dcl)
+		return;
+	const SDeclaration* const decl = kd->dcl._get();
+	auto single = [&](ref_rt& dst)
+	{
+		R5AccumWarmScope sc;
+		sc.count = 1;
+		sc.color[0] = r5_warm_color_format(dst);
+		if (VK_FORMAT_UNDEFINED == sc.color[0])
+			sc.count = 0;
+		return sc;
+	};
+	out.one(g_ss_mask.vs, g_ss_mask.ps, g_ss_mask.state, &g_ss_mask.table, "r5_sunshafts_mask", decl,
+	        single(rt.rt_sunshafts_0));
+	for (ref_rt* dst : {&rt.rt_sunshafts_0, &rt.rt_sunshafts_1})
+		out.one(g_ss_blur.vs, g_ss_blur.ps, g_ss_blur.state, &g_ss_blur.table, "r5_sunshafts_blur", decl,
+		        single(*dst));
+	out.one(g_ss_final.vs, g_ss_final.ps, g_ss_final.state, &g_ss_final.table, "r5_sunshafts_final", decl,
+	        single(rt.rt_ssfx_generic_temp));
+}
+
+//	The local lights' surface passes: every one phase_accumulate draws with the accumulator as the sole
+//	colour target and the scene depth attached, plus phase_occq's hull draw into the G-buffer scope.
+//	`point_shadows`/`spot_shadows` are the live m_point_smap_ok/m_spot_smap_ok gates.
+static void r5_warm_local_light_passes(const R5AccumWarmEmitter& out, CRenderTarget& rt, bool point_shadows,
+                                       bool spot_shadows)
+{
+	const R5AccumWarmScope acc = r5_warm_scope_single(rt.rt_Accumulator, rt.rt_Depth);
+
+	//	Stencil mask: colour-less, drawn over the spot cone, the point sphere and each point
+	//	face's sphere part.
+	out.hulls(g_accum_mask, g_accum_mask.ps, R5_WARM_ALL_HULLS, acc);
+	//	phase_occq issues the same mask draw inside the G-buffer scope (four colour targets) over a
+	//	spot cone or a point face's sphere part.
+	if (RImplementation.o.light_occq && rt.rt_Position && rt.rt_Color && rt.rt_Heat && rt.rt_MotionVectors &&
+	    rt.rt_Depth && rt.rt_Depth->pZRT)
+	{
+		R5AccumWarmScope gb;
+		gb.count = 4;
+		gb.color[0] = r5_warm_color_format(rt.rt_Position);
+		gb.color[1] = r5_warm_color_format(rt.rt_Color);
+		gb.color[2] = r5_warm_color_format(rt.rt_Heat);
+		gb.color[3] = r5_warm_color_format(rt.rt_MotionVectors);
+		gb.depth = RenderTargetsVK.FormatOf((VkImageView)rt.rt_Depth->pZRT);
+		bool formats_ok = VK_FORMAT_UNDEFINED != gb.depth;
+		for (VkFormat f : gb.color)
+			formats_ok = formats_ok && VK_FORMAT_UNDEFINED != f;
+		if (!formats_ok)
+			gb.count = 0;
+		out.hulls(g_accum_mask, g_accum_mask.ps, (1u << R5_LV_CONE) | (1u << R5_LV_SPHERE_PART), gb);
+	}
+
+	//	Marker reset: full-screen quad over the shared screen stream.
+	if (g_accum_marker_clear.vs && r5_shared_screen_geom() && r5_shared_screen_geom()->dcl)
+		out.one(g_accum_marker_clear.vs, g_accum_marker_clear.ps, g_accum_marker_clear.state,
+		        &g_accum_marker_clear.table, g_accum_marker_clear.dbg,
+		        r5_shared_screen_geom()->dcl._get(), acc);
+
+	//	Point: the single sphere for an unshadowed light; a shadowed one draws one sphere part per
+	//	face (translucent faces use their own body).
+	out.hulls(g_accum_pt_unshadowed, g_accum_pt_unshadowed.ps, 1u << R5_LV_SPHERE, acc);
+	if (point_shadows)
+	{
+		out.buckets(g_accum_pt_shadowed, 1u << R5_LV_SPHERE_PART, acc);
+		out.buckets(g_accum_pt_transluent, 1u << R5_LV_SPHERE_PART, acc);
+	}
+	//	Spot: always the cone.
+	out.hulls(g_accum_sp_unshadowed, g_accum_sp_unshadowed.ps, 1u << R5_LV_CONE, acc);
+	if (spot_shadows)
+	{
+		out.hulls(g_accum_sp_shadowed, g_accum_sp_shadowed.ps, 1u << R5_LV_CONE, acc);
+		out.hulls(g_accum_sp_normal, g_accum_sp_normal.ps, 1u << R5_LV_CONE, acc);
+	}
+	//	GI reflected sample: only drawn while r2_gi is on.
+	if (ps_r2_ls_flags.test(R2FLAG_GI))
+		out.hulls(g_accum_reflected, g_accum_reflected.ps, 1u << R5_LV_SPHERE, acc);
+}
+
+//	The volumetric cones and their combine. `reduced` is vol_cones_reduced(), `lv_ready` the
+//	pfx_volumetric_mode 1 pass.
+static void r5_warm_vol_cone_passes(const R5AccumWarmEmitter& out, CRenderTarget& rt, bool reduced, bool lv_ready)
+{
+	//	The formats vol_cones_bind() binds: the reduced target alone, or rt_vol_spot with depth.
+	R5AccumWarmScope vol;
+	if (reduced)
+	{
+		vol.color[0] = r5_warm_color_format(rt.rt_ssfx_volumetric);
+		vol.count = VK_FORMAT_UNDEFINED != vol.color[0] ? 1 : 0;
+	}
+	else
+		vol = r5_warm_scope_single(rt.rt_vol_spot, rt.rt_Depth);
+	if (g_vol_slice_geom && g_vol_slice_geom->dcl)
+	{
+		const SDeclaration* decl = g_vol_slice_geom->dcl._get();
+		for (VkShaderModule ps : g_vol_spot.ps_bucket)
+			out.one(g_vol_spot.vs, ps, g_vol_spot.state, &g_vol_spot.table, "r5_vol_spot",
+			        decl, vol);
+	}
+	//	pfx_volumetric_mode 1 draws the light's own hull instead: the spot cone or one sphere part
+	//	per point face.
+	if (lv_ready)
+	{
+		const SDeclaration* seen[R5_LV_COUNT] = {};
+		u32 n_seen = 0;
+		for (u32 k : {u32(R5_LV_CONE), u32(R5_LV_SPHERE_PART)})
+		{
+			if (!g_lv_geom[k] || !g_lv_geom[k]->dcl)
+				continue;
+			const SDeclaration* decl = g_lv_geom[k]->dcl._get();
+			bool dup = false;
+			for (u32 i = 0; i < n_seen; ++i)
+				dup = dup || seen[i] == decl;
+			if (dup)
+				continue;
+			seen[n_seen++] = decl;
+			for (VkShaderModule ps : g_vol_lv.ps_bucket)
+				out.one(g_vol_lv.vs, ps, g_vol_lv.state, &g_vol_lv.table, "r5_vol_lv", decl,
+				        vol);
+		}
+	}
+	//	phase_volumetric_spot's tonemap-and-add: MRT rt_scene + rt_bloom_src (or rt_scene alone
+	//	without the bloom set), no depth, over the shared screen stream. Built by vol_spot_init.
+	if (g_vol_combine_ready && rt.rt_scene && r5_shared_screen_geom() &&
+	    r5_shared_screen_geom()->dcl)
+	{
+		R5AccumWarmScope comb;
+		comb.color[0] = r5_warm_color_format(rt.rt_scene);
+		comb.count = 1;
+		if (rt.BloomActive())
+		{
+			comb.color[1] = r5_warm_color_format(rt.rt_bloom_src);
+			comb.count = 2;
+		}
+		bool formats_ok = true;
+		for (u32 i = 0; i < comb.count; ++i)
+			formats_ok = formats_ok && VK_FORMAT_UNDEFINED != comb.color[i];
+		if (!formats_ok)
+			comb.count = 0;
+		out.one(g_vol_spot_combine.vs, g_vol_spot_combine.ps, g_vol_spot_combine.state,
+		        &g_vol_spot_combine.table, "r5_combine_vol_spot",
+		        r5_shared_screen_geom()->dcl._get(), comb);
+	}
+}
+
+//	Wet surfaces: the three elements in draw_element's order and targets.
+static void r5_warm_rain_passes(const R5AccumWarmEmitter& out, CRenderTarget& rt)
+{
+	if (!g_rain_geom || !g_rain_geom->dcl)
+		return;
+	const SDeclaration* decl = g_rain_geom->dcl._get();
+	out.one(g_rain_patch.vs, g_rain_patch.ps, g_rain_patch.state, &g_rain_patch.table,
+	        "r5_rain_patch", decl, r5_warm_scope_single(rt.rt_rain_patch, rt.rt_Depth));
+	out.one(g_rain_applyn.vs, g_rain_applyn.ps, g_rain_applyn.state, &g_rain_applyn.table,
+	        "r5_rain_apply_n", decl, r5_warm_scope_single(rt.rt_Position, rt.rt_Depth));
+	out.one(g_rain_applyg.vs, g_rain_applyg.ps, g_rain_applyg.state, &g_rain_applyg.table,
+	        "r5_rain_apply_g", decl, r5_warm_scope_single(rt.rt_Color, rt.rt_Depth));
+}
+
+//	Every pass this file's phases draw, under each gate its live draw has. Each init is the phase's own,
+//	so a failed one is latched and reported as the live call would.
 void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 {
 	//	phase_accumulate's own entry condition.
@@ -7333,10 +7367,9 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 	const R5AccumWarmEmitter out{emit, ctx};
 
 	//	The sun, first: its two cascade bodies are the most expensive pipelines of the lighting phase and
-	//	it draws every frame the sun is up. Same scope as the local lights below (the accumulator under
-	//	the scene depth); the stencil mask and the hull share that scope's formats. The init is
-	//	phase_accumulate's own sun_accum(), which latches the same way; it needs the sun cascades and the
-	//	G-buffer, so a render-target set without them leaves it failed exactly as the live call would.
+	//	it draws every frame the sun is up. The init is phase_accumulate's own sun_accum(), which latches
+	//	the same way; it needs the sun cascades and the G-buffer, so a render-target set without them
+	//	leaves it failed exactly as the live call would.
 	if (rt.rt_Depth)
 	{
 		r5_stage_ensure(rt.m_sun_accum_ready, rt.m_sun_accum_failed, [&] { return rt.sun_accum_init(); },
@@ -7345,22 +7378,11 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 				    "VK sun accum: setup failed, direct sun lighting disabled");
 			});
-		if (rt.m_sun_accum_ready && g_sun_mask_geom && g_sun_mask_geom->dcl && g_sun_hull_geom && g_sun_hull_geom->dcl)
-		{
-			const R5AccumWarmScope acc = r5_warm_scope_single(rt.rt_Accumulator, rt.rt_Depth);
-			out.one(g_sun_mask.vs, g_sun_mask.ps, g_sun_mask.state, &g_sun_mask.table, g_sun_mask.dbg,
-			        g_sun_mask_geom->dcl._get(), acc);
-			//	The near-cascade min/max body is drawn only on a frame whose reduction was built, which needs the
-			//	reduction target.
-			for (R5SunPass* pass : {&g_sun_near, &g_sun_far, &g_sun_near_minmax})
-				if (pass != &g_sun_near_minmax || rt.rt_smap_minmax)
-					out.one(pass->vs, pass->ps, pass->state, &pass->table, pass->dbg, g_sun_hull_geom->dcl._get(),
-					        acc);
-		}
+		if (rt.m_sun_accum_ready)
+			r5_warm_sun_passes(out, rt);
 	}
 
-	//	Volumetric sun shafts (R2SS_VOLUMETRIC, or the combined mode): one quad into rt_vol_spot, or into
-	//	rt_ssfx_accum on the frames the mounted SSFX combine consumes the sun term. No depth attached.
+	//	Volumetric sun shafts (R2SS_VOLUMETRIC, or the combined mode).
 	if ((u32(R2SS_VOLUMETRIC) == ps_sunshafts_mode || u32(R2SS_COMBINE_SUNSHAFTS) == ps_sunshafts_mode) &&
 	    0 != ps_r_sun_shafts && rt.rt_vol_spot && rt.rt_Position && rt.rt_smap[2])
 	{
@@ -7369,28 +7391,11 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 			{
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK volumetric shafts: setup failed, volumetric mode disabled");
 			});
-		if (rt.m_volsun_ready && g_vol_sun_geom && g_vol_sun_geom->dcl)
-		{
-			const SDeclaration* const decl = g_vol_sun_geom->dcl._get();
-			for (ref_rt* dst : {&rt.rt_vol_spot, &rt.rt_ssfx_accum})
-			{
-				if (dst == &rt.rt_ssfx_accum && !RImplementation.o.ssfx_volumetric)
-					continue;
-				R5AccumWarmScope sc;
-				sc.count = 1;
-				sc.color[0] = r5_warm_color_format(*dst);
-				if (VK_FORMAT_UNDEFINED == sc.color[0])
-					continue;
-				for (R5VolSunPass* pass : {&g_vol_sun, &g_vol_sun_minmax})
-					if (pass == &g_vol_sun || rt.rt_smap_minmax)
-						out.one(pass->vs, pass->ps, pass->state, &pass->table, "r5_volumetric_sun", decl, sc);
-			}
-		}
+		if (rt.m_volsun_ready)
+			r5_warm_vol_sun_passes(out, rt);
 	}
 
-	//	Screen-space sun shafts: the sky mask into rt_sunshafts_0, three radial blurs ping-ponging the
-	//	pair, and the blend into the scratch the copy-back reads. The stream is the one without vertex
-	//	colour.
+	//	Screen-space sun shafts.
 	if (rt.m_sunshafts_ok && (u32(R2SS_SCREEN_SPACE) == ps_sunshafts_mode || u32(R2SS_COMBINE_SUNSHAFTS) == ps_sunshafts_mode))
 	{
 		r5_stage_ensure(rt.m_sunshafts_ready, rt.m_sunshafts_failed, [&] { return rt.sunshafts_init(); },
@@ -7398,27 +7403,8 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 			{
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK sunshafts: setup failed, sun shafts disabled");
 			});
-		ref_geom& kd = r5_shared_screen_geom_kd();
-		if (rt.m_sunshafts_ready && kd && kd->dcl)
-		{
-			const SDeclaration* const decl = kd->dcl._get();
-			auto single = [&](ref_rt& dst)
-			{
-				R5AccumWarmScope sc;
-				sc.count = 1;
-				sc.color[0] = r5_warm_color_format(dst);
-				if (VK_FORMAT_UNDEFINED == sc.color[0])
-					sc.count = 0;
-				return sc;
-			};
-			out.one(g_ss_mask_vs, g_ss_mask_ps, g_ss_mask_state, &g_ss_mask_table, "r5_sunshafts_mask", decl,
-			        single(rt.rt_sunshafts_0));
-			for (ref_rt* dst : {&rt.rt_sunshafts_0, &rt.rt_sunshafts_1})
-				out.one(g_ss_blur_vs, g_ss_blur_ps, g_ss_blur_state, &g_ss_blur_table, "r5_sunshafts_blur", decl,
-				        single(*dst));
-			out.one(g_ss_final_vs, g_ss_final_ps, g_ss_final_state, &g_ss_final_table, "r5_sunshafts_final", decl,
-			        single(rt.rt_ssfx_generic_temp));
-		}
+		if (rt.m_sunshafts_ready)
+			r5_warm_sunshafts_passes(out, rt);
 	}
 
 	//	Local lights. Same latch as phase_accumulate: a failed init is never retried and reports the
@@ -7432,58 +7418,7 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 
 	if (rt.m_accum_ready)
 	{
-		//	phase_accumulate draws every pass below with the accumulator as the sole colour target and
-		//	the scene depth attached.
-		const R5AccumWarmScope acc = r5_warm_scope_single(rt.rt_Accumulator, rt.rt_Depth);
-
-		//	Stencil mask: colour-less, drawn over the spot cone, the point sphere and each point
-		//	face's sphere part.
-		out.hulls(g_accum_mask, g_accum_mask.ps, R5_WARM_ALL_HULLS, acc);
-		//	phase_occq issues the same mask draw inside the G-buffer scope (four colour targets) over a
-		//	spot cone or a point face's sphere part.
-		if (RImplementation.o.light_occq && rt.rt_Position && rt.rt_Color && rt.rt_Heat && rt.rt_MotionVectors &&
-		    rt.rt_Depth && rt.rt_Depth->pZRT)
-		{
-			R5AccumWarmScope gb;
-			gb.count = 4;
-			gb.color[0] = r5_warm_color_format(rt.rt_Position);
-			gb.color[1] = r5_warm_color_format(rt.rt_Color);
-			gb.color[2] = r5_warm_color_format(rt.rt_Heat);
-			gb.color[3] = r5_warm_color_format(rt.rt_MotionVectors);
-			gb.depth = RenderTargetsVK.FormatOf((VkImageView)rt.rt_Depth->pZRT);
-			bool formats_ok = VK_FORMAT_UNDEFINED != gb.depth;
-			for (VkFormat f : gb.color)
-				formats_ok = formats_ok && VK_FORMAT_UNDEFINED != f;
-			if (!formats_ok)
-				gb.count = 0;
-			out.hulls(g_accum_mask, g_accum_mask.ps, (1u << R5_LV_CONE) | (1u << R5_LV_SPHERE_PART),
-			          gb);
-		}
-
-		//	Marker reset: full-screen quad over the shared screen stream.
-		if (g_accum_marker_clear.vs && r5_shared_screen_geom() && r5_shared_screen_geom()->dcl)
-			out.one(g_accum_marker_clear.vs, g_accum_marker_clear.ps, g_accum_marker_clear.state,
-			        &g_accum_marker_clear.table, g_accum_marker_clear.dbg,
-			        r5_shared_screen_geom()->dcl._get(), acc);
-
-		//	Point: the single sphere for an unshadowed light; a shadowed one draws one sphere part per
-		//	face (translucent faces use their own body).
-		out.hulls(g_accum_pt_unshadowed, g_accum_pt_unshadowed.ps, 1u << R5_LV_SPHERE, acc);
-		if (rt.m_point_smap_ok)
-		{
-			out.buckets(g_accum_pt_shadowed, 1u << R5_LV_SPHERE_PART, acc);
-			out.buckets(g_accum_pt_transluent, 1u << R5_LV_SPHERE_PART, acc);
-		}
-		//	Spot: always the cone.
-		out.hulls(g_accum_sp_unshadowed, g_accum_sp_unshadowed.ps, 1u << R5_LV_CONE, acc);
-		if (rt.m_spot_smap_ok)
-		{
-			out.hulls(g_accum_sp_shadowed, g_accum_sp_shadowed.ps, 1u << R5_LV_CONE, acc);
-			out.hulls(g_accum_sp_normal, g_accum_sp_normal.ps, 1u << R5_LV_CONE, acc);
-		}
-		//	GI reflected sample: only drawn while r2_gi is on.
-		if (ps_r2_ls_flags.test(R2FLAG_GI))
-			out.hulls(g_accum_reflected, g_accum_reflected.ps, 1u << R5_LV_SPHERE, acc);
+		r5_warm_local_light_passes(out, rt, !!rt.m_point_smap_ok, !!rt.m_spot_smap_ok);
 
 		//	Volumetric cones. Init is phase_accumulate's, unconditional and best effort; only the
 		//	emission follows the live draw gates.
@@ -7509,68 +7444,7 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 				});
 		}
 		if (rt.m_vol_spot_ready && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS))
-		{
-			//	The formats vol_cones_bind() binds: the reduced target alone, or rt_vol_spot with depth.
-			R5AccumWarmScope vol;
-			if (rt.vol_cones_reduced())
-			{
-				vol.color[0] = r5_warm_color_format(rt.rt_ssfx_volumetric);
-				vol.count = VK_FORMAT_UNDEFINED != vol.color[0] ? 1 : 0;
-			}
-			else
-				vol = r5_warm_scope_single(rt.rt_vol_spot, rt.rt_Depth);
-			if (g_vol_slice_geom && g_vol_slice_geom->dcl)
-			{
-				const SDeclaration* decl = g_vol_slice_geom->dcl._get();
-				for (VkShaderModule ps : g_vol_spot_ps_bucket)
-					out.one(g_vol_spot_vs, ps, g_vol_spot_state, &g_vol_spot_table, "r5_vol_spot",
-					        decl, vol);
-			}
-			//	pfx_volumetric_mode 1 draws the light's own hull instead: the spot cone or one sphere part
-			//	per point face.
-			if (rt.m_vol_lv_ready)
-			{
-				const SDeclaration* seen[R5_LV_COUNT] = {};
-				u32 n_seen = 0;
-				for (u32 k : {u32(R5_LV_CONE), u32(R5_LV_SPHERE_PART)})
-				{
-					if (!g_lv_geom[k] || !g_lv_geom[k]->dcl)
-						continue;
-					const SDeclaration* decl = g_lv_geom[k]->dcl._get();
-					bool dup = false;
-					for (u32 i = 0; i < n_seen; ++i)
-						dup = dup || seen[i] == decl;
-					if (dup)
-						continue;
-					seen[n_seen++] = decl;
-					for (VkShaderModule ps : g_vol_lv_ps_bucket)
-						out.one(g_vol_lv_vs, ps, g_vol_lv_state, &g_vol_lv_table, "r5_vol_lv", decl,
-						        vol);
-				}
-			}
-			//	phase_volumetric_spot's tonemap-and-add: MRT rt_scene + rt_bloom_src (or rt_scene alone
-			//	without the bloom set), no depth, over the shared screen stream. Built by vol_spot_init.
-			if (g_vol_combine_ready && rt.rt_scene && r5_shared_screen_geom() &&
-			    r5_shared_screen_geom()->dcl)
-			{
-				R5AccumWarmScope comb;
-				comb.color[0] = r5_warm_color_format(rt.rt_scene);
-				comb.count = 1;
-				if (rt.m_bloom_ok)
-				{
-					comb.color[1] = r5_warm_color_format(rt.rt_bloom_src);
-					comb.count = 2;
-				}
-				bool formats_ok = true;
-				for (u32 i = 0; i < comb.count; ++i)
-					formats_ok = formats_ok && VK_FORMAT_UNDEFINED != comb.color[i];
-				if (!formats_ok)
-					comb.count = 0;
-				out.one(g_vol_spot_combine_vs, g_vol_spot_combine_ps, g_vol_spot_combine_state,
-				        &g_vol_spot_combine_table, "r5_combine_vol_spot",
-				        r5_shared_screen_geom()->dcl._get(), comb);
-			}
-		}
+			r5_warm_vol_cone_passes(out, rt, rt.vol_cones_reduced(), !!rt.m_vol_lv_ready);
 	}
 
 	//	Wet surfaces: phase_rain's own entry gates. Rain density is a runtime value, so the flag and
@@ -7584,17 +7458,8 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 				    ERendererLogVisibility::MainAndDedicated,
 				    "VK rain: setup failed, wet surfaces disabled");
 			});
-		if (rt.m_rain_ready && g_rain_geom && g_rain_geom->dcl)
-		{
-			const SDeclaration* decl = g_rain_geom->dcl._get();
-			//	draw_element's targets, in its order: scratch, position, albedo.
-			out.one(g_rain_patch_vs, g_rain_patch_ps, g_rain_patch_state, &g_rain_patch_table,
-			        "r5_rain_patch", decl, r5_warm_scope_single(rt.rt_rain_patch, rt.rt_Depth));
-			out.one(g_rain_applyn_vs, g_rain_applyn_ps, g_rain_applyn_state, &g_rain_applyn_table,
-			        "r5_rain_apply_n", decl, r5_warm_scope_single(rt.rt_Position, rt.rt_Depth));
-			out.one(g_rain_applyg_vs, g_rain_applyg_ps, g_rain_applyg_state, &g_rain_applyg_table,
-			        "r5_rain_apply_g", decl, r5_warm_scope_single(rt.rt_Color, rt.rt_Depth));
-		}
+		if (rt.m_rain_ready)
+			r5_warm_rain_passes(out, rt);
 	}
 }
 
@@ -7611,42 +7476,9 @@ void r5_accum_release_textures()
 //	Chunk of r5_composite_shutdown, called from it at the same point in the order.
 void r5_accum_release_lights()
 {
-	//	The mounted accumulation elements, the stencil volume mask that confines them, and the
-	//	light-volume hulls they all draw.
-	for (R5AccumPass* pass : {&g_accum_pt_unshadowed, &g_accum_pt_shadowed, &g_accum_pt_transluent,
-	                          &g_accum_sp_unshadowed, &g_accum_sp_shadowed, &g_accum_sp_normal,
-	                          &g_accum_reflected, &g_accum_mask, &g_accum_marker_clear})
-	{
-		r5_destroy_module(pass->ps);
-		for (VkShaderModule& m : pass->ps_bucket)
-			r5_destroy_module(m);
-		pass->vs = nullptr;
-		r5_release_state(pass->state);
-		pass->table.clear();
-		for (STextureList*& list : pass->tex)
-			xr_delete(list);
-		pass->cur = 0;
-		pass->slot_lmap = R5_ACCUM_NO_SLOT;
-		pass->slot_smap = R5_ACCUM_NO_SLOT;
-	}
+	//	The light-volume hulls the accumulation elements draw.
 	r5_light_volume_geom_destroy();
 
-	//	The depth-downsample element retires with the AO family it serves. Its vertex handle points
-	//	into the pool already drained above, so only the dangling pointer is cleared; a surviving
-	//	pixel module would be a validation error at device teardown.
-	r5_destroy_module(g_halfdepth_ps);
-	g_halfdepth_table.clear();
-	for (STextureList*& list : g_halfdepth_tex)
-		xr_delete(list);
-	r5_release_state(g_halfdepth_state);
-	g_halfdepth_vs = nullptr;
-
-	r5_destroy_module(g_ssao_ps);
-	g_ssao_table.clear();
-	for (STextureList*& list : g_ssao_tex)
-		xr_delete(list);
-	r5_release_state(g_ssao_state);
-	g_ssao_vs = nullptr;
 	for (ref_texture& t : g_ssao_jitter)
 		t = 0;
 	g_ssao_jitter_mipped = 0;
@@ -7655,36 +7487,15 @@ void r5_accum_release_lights()
 	g_ssao_cs_table.clear();
 	xr_delete(g_ssao_cs_tex);
 
-	r5_destroy_module(g_minmax_ps);
-	g_minmax_table.clear();
-	xr_delete(g_minmax_tex);
-	xr_delete(g_minmax_tex_far);
-	r5_release_state(g_minmax_state);
-	g_minmax_vs = nullptr;
 	g_minmax_geom.destroy();
-
 }
 
 //	Chunk of r5_composite_shutdown, called from it at the same point in the order.
 void r5_accum_release_rain()
 {
-	for (VkShaderModule* m : {&g_rain_patch_ps, &g_rain_applyn_ps, &g_rain_applyg_ps})
-		r5_destroy_module(*m);
-	g_rain_patch_table.clear();
-	g_rain_applyn_table.clear();
-	g_rain_applyg_table.clear();
-	xr_delete(g_rain_patch_tex);
-	xr_delete(g_rain_applyn_tex);
-	xr_delete(g_rain_applyg_tex);
-	r5_release_state(g_rain_patch_state);
-	r5_release_state(g_rain_applyn_state);
-	r5_release_state(g_rain_applyg_state);
 	g_waterfall = 0;
 	g_watervol = 0;
 	g_waterbump2d = 0;
-	g_rain_patch_vs = nullptr;
-	g_rain_applyn_vs = nullptr;
-	g_rain_applyg_vs = nullptr;
 	g_rain_geom.destroy();
 }
 
@@ -7713,7 +7524,3 @@ ref_texture& r5_shared_ssao_jitter_mipped()
 	return g_ssao_jitter_mipped;
 }
 
-R_constant_table& r5_shared_ssfxvolcombine_table()
-{
-	return g_ssfxvolcombine_table;
-}

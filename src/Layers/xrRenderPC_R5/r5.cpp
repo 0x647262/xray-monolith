@@ -1,7 +1,7 @@
 // R5.cpp - CRender for the Vulkan renderer: creation and teardown, device reset, the model and buffer accessors, shader
 // compilation and element selection, the per-frame calculation, the shader-constant binders and the sun queries for game
-// logic. Declarations and member lists live in r5.h. The shadow-map passes are in r5_smap.cpp, the frame entry
-// (CRender::Render) and the scene walks in r5_scene.cpp; what the three share is in r5_internal.h.
+// logic. Declarations and member lists live in r5.h. The shadow-map passes are in r5_smap*.cpp, the frame entry
+// (CRender::Render) in r5_scene.cpp and the scene walks in r5_scene_*.cpp; what they share is in r5_internal.h.
 
 #include "stdafx.h"
 #include "r5.h"
@@ -86,7 +86,7 @@ CLight_R5::~CLight_R5()
 	//	Shadow slots are not keyed by light pointer, so no freed-address identity is left for a later light to inherit.
 }
 
-//	Lazy per-light shadow-caster seed sector (contract in r5.h on the fields it reads). Out of line because RImplementation
+//	Lazy per-light shadow-caster seed sector (contract in r5_light.h on the fields it reads). Out of line because RImplementation
 //	(declared after CLight_R5 in r5.h) is the only way to reach CRender::detectSector, like the ctor/dtor/destroy above.
 CSector_R5* CLight_R5::resolve_smap_sector() const
 {
@@ -384,8 +384,7 @@ void CRender::reset_begin()
 	m_history_valid = false;
 	//	Pending queries belong to the frame loop this reset is about to rebuild; none may be applied against the new one.
 	occq_clear_pending();
-	//	The swapchain-reset bracket purges the pipeline cache; the per-model warm memo names those pipelines, so it must not
-	//	outlive them.
+	//	The new targets can have other formats, which need other pipelines, so the per-model warm starts over.
 	r5_model_warm_reset_seen();
 	xr_delete(Target);
 }
@@ -998,7 +997,7 @@ LPCWSTR r5_phase_wname(u32 id)
 	return k_names[id];
 }
 
-//	Narrow display names and category colours for the profiler's GPU timeline (R5ProfPhase in r5.h); one entry per eR5Phase
+//	Narrow display names and category colours for the profiler's GPU timeline (R5ProfPhase in r5_phase.h); one entry per eR5Phase
 //	slot, same names as above.
 LPCSTR r5_phase_name(u32 id)
 {
@@ -1215,7 +1214,7 @@ void CRender::Statistics(CGameFont* _F)
 #endif
 }
 
-//	Spot/point smap bucket-allocation census (see the extern declaration in r5.h).
+//	Spot/point smap bucket-allocation census (see the extern declaration in r5_phase.h).
 u32 g_r5_smap_resizes = 0;
 
 //	Does this pass bind the cl_LOD ('triLOD') binder? Exactly the constants CBackend::set_Constants hands to a handler on bind,
@@ -1282,7 +1281,7 @@ void CRender::Calculate()
 	r_ssaLOD_A = _sqr(ps_r2_ssaLOD_A / 3) / g_fSCREEN;
 	r_ssaLOD_B = _sqr(ps_r2_ssaLOD_B / 3) / g_fSCREEN;
 	//	The HQ/LQ element-switch distance and the parallax depth-texel scale: R4's formula verbatim (R_calculate.cpp). The
-	//	progressive-mesh LOD band likewise; it feeds calcLOD (r5.h, mirrors r__dsgraph_render.cpp), which every leaf draw in
+	//	progressive-mesh LOD band likewise; it feeds calcLOD (r5_light.h, mirrors r__dsgraph_render.cpp), which every leaf draw in
 	//	the main static walk, the dynamic walk and the three shadow walks calls before Visual::Render (see CRender::set_LOD).
 	//	r_ssaDONTSORT and r_ssaHZBvsTEX feed a sorted-list path and an HZB path R5 does not link, so they stay uncomputed.
 	r_ssaGLOD_start = _sqr(ps_r__GLOD_ssa_start / 3) / g_fSCREEN;

@@ -15,8 +15,8 @@
 #include "r5_rt_ops.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkBarrier.h"
-#include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK, VMA
+#include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK
+#include "../xrRenderVK/vkTexelBuffer.h"
 #include "../xrRenderVK/vkDraw.h"             // VK_TexelBufferBinding, vk_set_texel_buffer_resolver
 #include "../xrRenderVK/vkConstantTable.h"    // R5_VK_ELEM_*
 #include "../xrRenderVK/vkLog.h"
@@ -26,27 +26,14 @@ void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
 
 namespace
 {
-// STORAGE_TEXEL_BUFFER is added only for a lane a compute pass writes (buffer_gpu): the bit makes every
-// view of the buffer need the storage texel feature of its format (VUID-VkBufferViewCreateInfo-buffer-00934),
-// which r5_bus_buffers_gpu_supported checks and r5_bus_buffers_supported does not.
-constexpr VkBufferUsageFlags k_buffer_usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
-	VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-constexpr u32 k_row_bytes = 16;
-// vkCmdUpdateBuffer takes at most 65536 bytes a call
-constexpr u32 k_update_chunk = 65536;
-
 // A buffer lane's GPU copy, its alias textures and the spec it was built for.
 struct bus_buffer_slot
 {
 	ShaderBus::lane* lane = nullptr;
 	// $user$busbuf_<id> or $user$busbufu_<id>, kept so the blender-bound CTexture and the lookup agree
 	ref_texture alias;
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	// four wide, float or uint by kind
-	VkBufferView view = VK_NULL_HANDLE;
-	// R32_UINT, four elements a row, a uint lane only
-	VkBufferView view_scalar = VK_NULL_HANDLE;
+	// the four wide view is float or uint by kind, the scalar view exists on a uint lane a compute pass writes
+	VK_TexelBuffer data;
 	// the spec the last build attempt used, so a refused spec is not retried every frame
 	bool spec_valid = false;
 	u32 spec_rows = 0;
@@ -67,92 +54,14 @@ struct bus_buffer_slot
 	bool needs_fill = false;
 };
 
-// A buffer and its views waiting for the last submit that could name them.
-struct retired_buffer
-{
-	VkBuffer buffer;
-	VmaAllocation alloc;
-	VkBufferView view;
-	VkBufferView view_scalar;
-	VK_RetireStamp stamp;
-};
-
 xr_vector<bus_buffer_slot> g_slots;
-xr_vector<retired_buffer> g_retired;
 u64 g_next_token = 0;
 bool g_resolver_registered = false;
 
-VkPipelineStageFlags2 consumer_stages()
-{
-	return HWVK.UploadConsumerStages() | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
-}
-
-void buffer_barrier(VkCommandBuffer cmd, VkBuffer buffer, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
-                    VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access)
-{
-	vk_barrier::Record(cmd, vk_barrier::WholeBuffer(buffer, src_stage, src_access, dst_stage, dst_access));
-}
-
-// Every earlier reader and writer of the buffer against a transfer write into it: the draws and
-// dispatches of this and the frames in flight, an indirect args read, an earlier copy.
-void barrier_consumers_to_transfer(VkCommandBuffer cmd, VkBuffer buffer)
-{
-	buffer_barrier(cmd, buffer, consumer_stages(),
-	               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
-	                   VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
-	               VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-}
-
-void barrier_transfer_to_transfer(VkCommandBuffer cmd, VkBuffer buffer)
-{
-	buffer_barrier(cmd, buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-	               VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-}
-
-// The transfer writes against every consumer: shader reads and writes of every stage the device has,
-// a readback copy, and the indirect args read of a dispatch.
-void barrier_transfer_to_consumers(VkCommandBuffer cmd, VkBuffer buffer)
-{
-	buffer_barrier(cmd, buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, consumer_stages(),
-	               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
-	                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
-}
-
-void free_retired(retired_buffer& r)
-{
-	if (VK_NULL_HANDLE != r.view_scalar)
-		vkDestroyBufferView(HWVK.device, r.view_scalar, nullptr);
-	if (VK_NULL_HANDLE != r.view)
-		vkDestroyBufferView(HWVK.device, r.view, nullptr);
-	if (VK_NULL_HANDLE != r.buffer)
-		vmaDestroyBuffer(HWVK.vma_allocator, r.buffer, r.alloc);
-}
-
-// Frees what the frame timeline has passed. force frees everything, only legal with the device idle.
-void collect(bool force)
-{
-	if (!g_retired.empty())
-		vk_reap_retired(g_retired, VK_RetireGate(force), free_retired);
-}
-
-// Moves the slot's buffer and views to the retire list. The free waits for this frame's submit (the
-// recording frame may already name the buffer), the same rule DestroyStaticBuffer uses.
+// Retires the slot's buffer and views: the recording frame may already name them.
 void retire(bus_buffer_slot& s)
 {
-	if (VK_NULL_HANDLE != s.buffer || VK_NULL_HANDLE != s.view || VK_NULL_HANDLE != s.view_scalar)
-	{
-		retired_buffer r;
-		r.buffer = s.buffer;
-		r.alloc = s.alloc;
-		r.view = s.view;
-		r.view_scalar = s.view_scalar;
-		r.stamp = VK_RetireStamp::Frame();
-		g_retired.push_back(r);
-	}
-	s.buffer = VK_NULL_HANDLE;
-	s.alloc = VK_NULL_HANDLE;
-	s.view = VK_NULL_HANDLE;
-	s.view_scalar = VK_NULL_HANDLE;
+	s.data.Retire();
 	s.rows = 0;
 	s.needs_fill = false;
 }
@@ -176,74 +85,24 @@ bool create_buffer(bus_buffer_slot& s, const ShaderBus::lane* l)
 		log_refusal(l, "the device lacks storage texel buffer support for compute passes");
 		return false;
 	}
-	const bool uint_rows = l->buffer_kind == ShaderBus::kind_uint;
 	const u32 rows = l->buffer_bound;
-	const u32 limit = HWVK.physical_device_props.limits.maxTexelBufferElements;
-	if (rows > limit)
+	if (rows > HWVK.physical_device_props.limits.maxTexelBufferElements)
 	{
 		log_refusal(l, "more rows than maxTexelBufferElements");
 		return false;
 	}
 
-	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-	bci.size = VkDeviceSize(rows) * k_row_bytes;
-	bci.usage = k_buffer_usage | (l->buffer_gpu ? VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT : 0) |
-	            (l->buffer_args ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : 0);
-	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-	VmaAllocationCreateInfo aci{};
-	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	if (VK_SUCCESS != vmaCreateBuffer(HWVK.vma_allocator, &bci, &aci, &buffer, &alloc, nullptr))
-	{
-		log_refusal(l, "the allocation failed");
-		return false;
-	}
-
-	VkBufferViewCreateInfo vci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
-	vci.buffer = buffer;
-	vci.format = uint_rows ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32B32A32_SFLOAT;
-	vci.offset = 0;
-	vci.range = VK_WHOLE_SIZE;
-	VkBufferView view = VK_NULL_HANDLE;
-	VkBufferView view_scalar = VK_NULL_HANDLE;
-	const char* view_failure = "a texel buffer view could not be created";
-	bool ok = VK_SUCCESS == vkCreateBufferView(HWVK.device, &vci, nullptr, &view);
-	if (ok && uint_rows && l->buffer_gpu)
-	{
-		// the one-uint-an-element view of RWBuffer<uint>, four elements a row: only a compute pass
-		// writes through it, so only a gpu lane has it
-		if (u64(rows) * 4 > limit)
-		{
-			view_failure = "four elements a row exceed maxTexelBufferElements";
-			ok = false;
-		}
-		else
-		{
-			vci.format = VK_FORMAT_R32_UINT;
-			ok = VK_SUCCESS == vkCreateBufferView(HWVK.device, &vci, nullptr, &view_scalar);
-		}
-	}
-	if (!ok)
-	{
-		if (VK_NULL_HANDLE != view_scalar)
-			vkDestroyBufferView(HWVK.device, view_scalar, nullptr);
-		if (VK_NULL_HANDLE != view)
-			vkDestroyBufferView(HWVK.device, view, nullptr);
-		vmaDestroyBuffer(HWVK.vma_allocator, buffer, alloc);
-		log_refusal(l, view_failure);
-		return false;
-	}
-
+	// storage usage only for a lane a compute pass writes (buffer_gpu): it needs the features
+	// r5_bus_buffers_gpu_supported checks and r5_bus_buffers_supported does not
 	string128 name;
 	xr_sprintf(name, "bus buffer %s", l->id.c_str());
-	HWVK.SetObjectName(VK_OBJECT_TYPE_BUFFER, u64(uintptr_t(buffer)), name);
+	if (const char* why = s.data.Create(rows, l->buffer_kind == ShaderBus::kind_uint, l->buffer_gpu, l->buffer_args,
+	                                    name))
+	{
+		log_refusal(l, why);
+		return false;
+	}
 
-	s.buffer = buffer;
-	s.alloc = alloc;
-	s.view = view;
-	s.view_scalar = view_scalar;
 	s.rows = rows;
 	s.kind = l->buffer_kind;
 	s.gpu = l->buffer_gpu;
@@ -267,7 +126,7 @@ const bus_buffer_slot* find_slot(const shared_str& id)
 // A slot the shaders can bind: built, zeroed on the GPU.
 bool slot_ready(const bus_buffer_slot* s)
 {
-	return s && VK_NULL_HANDLE != s->buffer && s->rows && !s->needs_fill;
+	return s && VK_NULL_HANDLE != s->data.buffer && s->rows && !s->needs_fill;
 }
 
 // The resolver the descriptor binders call, see vkDraw.h.
@@ -308,11 +167,11 @@ bool bus_buffer_resolve(LPCSTR alias_name, LPCSTR hlsl_name, VkDescriptorType ty
 	if (VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == type && !s->gpu)
 		return false;
 
-	VkBufferView view = s->view;
+	VkBufferView view = s->data.view;
 	if (VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == type && 1 == components)
 	{
 		// RWBuffer<uint>: one uint an element, only the uint lane has the view
-		view = uint_lane ? s->view_scalar : VK_NULL_HANDLE;
+		view = uint_lane ? s->data.view_scalar : VK_NULL_HANDLE;
 	}
 	else if (VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER != type && VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER != type)
 		return false;
@@ -320,7 +179,7 @@ bool bus_buffer_resolve(LPCSTR alias_name, LPCSTR hlsl_name, VkDescriptorType ty
 		return false;
 
 	out.view = view;
-	out.buffer = s->buffer;
+	out.buffer = s->data.buffer;
 	out.token = s->token;
 	return true;
 }
@@ -338,7 +197,7 @@ bool r5_bus_buffers_gpu_supported()
 
 void r5_bus_buffers_update()
 {
-	collect(false);
+	vk_texel_buffer_collect_retired(false);
 	if (!g_resolver_registered)
 	{
 		vk_set_texel_buffer_resolver(&bus_buffer_resolve);
@@ -389,7 +248,7 @@ void r5_bus_buffers_update()
 				create_buffer(*slot, l);
 		}
 
-		if (!slot->buffer)
+		if (!slot->data.buffer)
 			continue;
 
 		// rows of the lane a compute pass does not write go up whenever it changed, the rest of the
@@ -410,31 +269,11 @@ void r5_bus_buffers_update()
 		if (VK_NULL_HANDLE == cmd)
 			continue;
 
-		// a buffer that exists already may be read by frames in flight
-		if (!slot->needs_fill)
-			barrier_consumers_to_transfer(cmd, slot->buffer);
-
-		bool filled = false;
-		if (slot->needs_fill && upload_rows < slot->rows)
-		{
-			vkCmdFillBuffer(cmd, slot->buffer, 0, VK_WHOLE_SIZE, 0);
-			filled = true;
-		}
-		if (filled && upload_rows)
-			barrier_transfer_to_transfer(cmd, slot->buffer);
+		slot->data.Write(cmd, slot->needs_fill, slot->needs_fill && upload_rows < slot->rows,
+		                 upload_rows ? &l->rows_bound[0] : nullptr, u64(upload_rows) * VK_TexelBuffer::k_row_bytes);
 		if (upload_rows)
-		{
-			const u8* src = reinterpret_cast<const u8*>(&l->rows_bound[0]);
-			const u64 total = u64(upload_rows) * k_row_bytes;
-			for (u64 at = 0; at < total; at += k_update_chunk)
-			{
-				const u64 size = std::min<u64>(total - at, k_update_chunk);
-				vkCmdUpdateBuffer(cmd, slot->buffer, at, size, src + at);
-			}
 			slot->uploaded = l->changes;
-		}
 		slot->needs_fill = false;
-		barrier_transfer_to_consumers(cmd, slot->buffer);
 	}
 }
 
@@ -445,14 +284,13 @@ void r5_bus_buffers_release()
 		retire(s);
 		s.spec_valid = false;
 	}
-	collect(false);
+	vk_texel_buffer_collect_retired(false);
 }
 
 void r5_bus_buffers_destroy()
 {
 	r5_bus_buffers_release();
-	collect(true);
-	g_retired.clear();
+	vk_texel_buffer_collect_retired(true);
 	g_slots.clear();
 	if (g_resolver_registered)
 	{
@@ -464,7 +302,7 @@ void r5_bus_buffers_destroy()
 bool r5_bus_buffer_uav(const shared_str& id, bool scalar, u32& rows)
 {
 	const bus_buffer_slot* s = find_slot(id);
-	if (!slot_ready(s) || !s->gpu || (scalar ? VK_NULL_HANDLE == s->view_scalar : VK_NULL_HANDLE == s->view))
+	if (!slot_ready(s) || !s->gpu || (scalar ? VK_NULL_HANDLE == s->data.view_scalar : VK_NULL_HANDLE == s->data.view))
 		return false;
 	rows = s->rows;
 	return true;
@@ -475,7 +313,7 @@ VkBuffer r5_bus_buffer_args(const shared_str& id, const shared_str& owner, u32 r
 	const bus_buffer_slot* s = find_slot(id);
 	if (!slot_ready(s))
 		return VK_NULL_HANDLE;
-	return s->args && row < s->rows && s->kind == ShaderBus::kind_uint && s->lane->owner.equal(owner) ? s->buffer
+	return s->args && row < s->rows && s->kind == ShaderBus::kind_uint && s->lane->owner.equal(owner) ? s->data.buffer
 	                                                                                                  : VK_NULL_HANDLE;
 }
 
@@ -502,22 +340,7 @@ bool r5_bus_buffer_copy_rows(VkCommandBuffer cmd, const shared_str& id, u32 firs
 	    count > s->rows - first)
 		return false;
 
-	// every earlier write of the buffer (compute passes of this and the frames in flight, a fill or an
-	// upload) against the transfer read
-	buffer_barrier(cmd, s->buffer, consumer_stages() | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-	               VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-	               VK_ACCESS_2_TRANSFER_READ_BIT);
-
-	VkBufferCopy region{};
-	region.srcOffset = VkDeviceSize(first) * k_row_bytes;
-	region.dstOffset = 0;
-	region.size = VkDeviceSize(count) * k_row_bytes;
-	vkCmdCopyBuffer(cmd, s->buffer, dst, 1, &region);
-
-	// the read finishes before any later write or read of the buffer starts; no data moves, so the
-	// source access is the transfer read alone
-	buffer_barrier(cmd, s->buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, consumer_stages(),
-	               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
-	                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+	s->data.CopyTo(cmd, VkDeviceSize(first) * VK_TexelBuffer::k_row_bytes,
+	               VkDeviceSize(count) * VK_TexelBuffer::k_row_bytes, dst);
 	return true;
 }

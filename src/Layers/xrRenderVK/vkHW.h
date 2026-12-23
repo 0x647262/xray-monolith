@@ -714,7 +714,7 @@ public:
 	// (outputs left 0) before vma_allocator exists.
 	BOOL LargestDeviceLocalHeapBudget(u64& out_budget, u64& out_usage, u64* out_internal_slack = nullptr);
 	// EFFECTIVE STREAMING TARGET: the soft ceiling the demand-aware residency
-	// controller (vkResidency.cpp) steers usage toward.
+	// controller (vkResidencyAuto.cpp) steers usage toward.
 	//
 	//   default    = raw VmaBudget::budget - reserve (VK_StreamingReserve), >= 0
 	//   ceiling    = VkMemoryHeap::size * r__vk_streaming_budget (fixed physical size)
@@ -732,7 +732,7 @@ public:
 	// SOFT target, not a cap. Fixed allocations (render targets, static buffers,
 	// swapchain, constant rings) are not demotable; if they alone exceed it the
 	// controller must stay bounded rather than demote every texture chasing an
-	// unreachable number (see the soft-target invariant in vkResidency.cpp).
+	// unreachable number (see the soft-target invariant in vkResidencyAuto.cpp).
 	// Nothing here enforces the target.
 	//
 	// HeapPressureSkip does NOT decide from it (a load-time mip decision cannot be
@@ -1845,7 +1845,7 @@ public:
 
 extern VK_FrameLoop FrameLoopVK;
 
-// Compute chain (defined in vkDraw.cpp): between begin and end, consecutive dispatches of a
+// Compute chain (defined in vkDispatch.cpp): between begin and end, consecutive dispatches of a
 // multi-run pass keep their storage images in GENERAL and are ordered by a compute-to-compute
 // barrier; end restores each image to shader-read once. Nothing but those dispatches may be
 // recorded between the two calls.

@@ -44,7 +44,7 @@ extern ENGINE_API BOOL r2_sun_static;
 //////////////////////////////////////////////////////////////////////////
 // Shader options and the #define engine: a port of R4's `o` struct setup plus its shader_compile define block.
 
-//	Definition of the extern declared in r5.h. Command-line derived; the default (false) is R4's own, and nothing reads it
+//	Definition of the extern declared in r5_light.h. Command-line derived; the default (false) is R4's own, and nothing reads it
 //	before r5_setup_shader_options() runs once at boot.
 bool g_r5_noshadows = false;
 
@@ -72,10 +72,11 @@ void r5_refresh_hdr10_option()
 		    "HDR enabled) - o.dx11_hdr10 = 0, rendering stays SDR");
 }
 
-void r5_setup_shader_options()
+//	r5_setup_shader_options' option groups, one function each, in the order it runs them.
+
+//	Texture loading, occlusion queries, shadow-map size and the launch switches.
+static void r5_probe_launch_options(R5_ShaderOptions& o)
 {
-	R5_ShaderOptions& o = r5_o;
-	o = R5_ShaderOptions();
 	o.no_ram_textures = ps_r__common_flags.test(RFLAG_NO_RAM_TEXTURES) ||
 		Core.ParamsData.test(ECoreParams::noramtex);
 	vk_texture_set_ram_first(!o.no_ram_textures);
@@ -114,7 +115,10 @@ void r5_setup_shader_options()
 	// R4's o.noshadows: -noshadows OR -r4_dev suppresses local/static shadow-casting. CLight_R5::is_shadowing() is the consumer.
 	g_r5_noshadows = Core.ParamsData.test(ECoreParams::noshadows) ||
 	                 Core.ParamsData.test(ECoreParams::r4_dev);
+}
 
+static void r5_pin_sun_and_advanced_pp(R5_ShaderOptions& o)
+{
 	// Both are derived from the renderer_r* token name at console time: CreateRendererList registers R5 as renderer_r4, so CCC_r2
 	// treats it as R4 and the engine globals resolve the R4 way (sun_static FALSE, advanced_pp TRUE) whenever a renderer_* line
 	// executes. The pins below equal that resolution and stay pinned rather than reading the globals, so the values hold even on a
@@ -144,11 +148,11 @@ void r5_setup_shader_options()
 	}
 	o.sunstatic = FALSE;
 	o.advancedpp = TRUE;
+}
 
-	// R4's o.volumetricfog gate: same flag test, and R3FLAG_VOLUMETRIC_SMOKE defaults ON. Consumed by r5_fluid_load(), not by the
-	// define engine below.
-	o.volumetricfog = ps_r2_ls_flags.test(R3FLAG_VOLUMETRIC_SMOKE);
-
+//	The device-derived caps and the vendor flags. Returns the PCI vendor id.
+static u32 r5_probe_device_caps(R5_ShaderOptions& o)
+{
 	// caps, as R4 derives them. The DX10+ path pins both to TRUE; every Vulkan 1.3 device satisfies them too.
 	o.use_branching = TRUE;
 	o.use_vtf = TRUE;
@@ -167,7 +171,11 @@ void r5_setup_shader_options()
 	const u32 vendor = HWVK.physical_device_props.vendorID;
 	o.vendor_amd = (vendor == 0x1002);
 	o.vendor_nvidia = (vendor == 0x10DE);
+	return vendor;
+}
 
+static void r5_probe_ssao(R5_ShaderOptions& o)
+{
 	// SSAO, as R4 derives it
 	o.ssao_blur_on = ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_BLUR) && (ps_r_ssao != 0);
 	o.ssao_opt_data = ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_OPT_DATA) && (ps_r_ssao != 0);
@@ -190,7 +198,11 @@ void r5_setup_shader_options()
 			o.hbao_vectorized = TRUE;
 		o.ssao_opt_data = TRUE;
 	}
+}
 
+//	MSAA is pinned off; HDR10 follows the swapchain.
+static void r5_probe_msaa_and_hdr10(R5_ShaderOptions& o)
+{
 	// R5 has no MSAA: R4 derives o.dx10_msaa live from the ps_r3_msaa console var (dx10_msaa = ps_r3_msaa && !hdr10,
 	// samples = 1<<ps_r3_msaa, plus the ps_r3_msaa_atest ATOC/native alpha-test modes), and R5 pins every one of those
 	// derivations OFF/1/NONE: the render-target layer and vkDraw pipeline creation have no multisample attachment and no
@@ -210,8 +222,8 @@ void r5_setup_shader_options()
 	//	r3_msaa is a live, settable console var (xrRender_console.cpp registers it unconditionally) and persists by name in
 	//	user.ltx, so a user can run with it set and get silence. Unlike the HBAO case above this must not be normalized away: it is
 	//	the same shared var R4 reads, so clearing it here would rewrite the config the DX renderer boots from. Report instead.
-	//	Once per launch, not once per call: this function is re-runnable and is re-run from CRender::create, and the guard keeps the
-	//	count at one. Boot-path only, single-threaded, so a function-local static is the right guard.
+	//	Once per launch, not once per call: r5_setup_shader_options is re-runnable and is re-run from CRender::create, and the
+	//	guard keeps the count at one. Boot-path only, single-threaded, so a function-local static is the right guard.
 	static bool s_unsupported_reported = false;
 	if (!s_unsupported_reported)
 	{
@@ -223,7 +235,10 @@ void r5_setup_shader_options()
 			    "Use r2_smaa for antialiasing instead",
 			    ps_r3_msaa, 1u << ps_r3_msaa, ps_r3_msaa_atest);
 	}
+}
 
+static void r5_probe_minmax_sm(R5_ShaderOptions& o)
+{
 	// min/max shadow map: derived from the cvar as R4 does. The render targets and the sun passes resolve the same cvar through
 	// r5_minmax_sm_mode() (r5_rendertarget.cpp), which this assignment must stay in lockstep with (same cvar, same vendor split).
 	// This field's effect here is the USE_MINMAX_SM shader define: with it derived, deployed corpus shaders compile the same
@@ -250,15 +265,10 @@ void r5_setup_shader_options()
 		//	R4 also sets o.dx10_minmax_sm_screenarea_threshold here; R5's frame gate (r5_use_minmax_sm_this_frame,
 		//	r5_rendertarget_accum.cpp) resolves the same per-vendor threshold locally.
 	}
+}
 
-	//	R4's o.dx11_enable_tessellation pattern (feature level >= 11_0 && ps_r2_ls_flags_ext.test(R2FLAGEXT_ENABLE_TESSELLATION)).
-	//	VK has no feature-level ladder, so the capability check is HWVK.has_tessellation, probed via vkGetPhysicalDeviceFeatures at
-	//	device create and enabled in VkPhysicalDeviceFeatures2 only when the device reports tessellationShader.
-	//	R2FLAGEXT_ENABLE_TESSELLATION defaults ON, as in R4, so this is live out of the box on capable hardware, and is what keeps
-	//	uber_deffer's USE_VK tessellation arm reachable.
-	o.dx11_enable_tessellation = HWVK.has_tessellation
-	    && ps_r2_ls_flags_ext.test(R2FLAGEXT_ENABLE_TESSELLATION);
-
+static void r5_probe_ssfx(R5_ShaderOptions& o)
+{
 	// SSFX feature probes: file existence, as R4 probes. These gate engine-side passes; none is emitted as a preprocessor define.
 	string_path fn;
 	o.ssfx_core = FS.exist(fn, "$game_shaders$", "r3\\screenspace_common", ".h") ? 1 : 0;
@@ -286,7 +296,11 @@ void r5_setup_shader_options()
 		o.ssfx_motionvectors = FS.exist(fn, "$game_shaders$", "r3\\screenspace_mvectors", ".h") ? 1 : 0;
 		o.ssfx_glass = FS.exist(fn, "$game_shaders$", "r3\\ssfx_glass", ".ps") ? 1 : 0;
 	}
+}
 
+//	One-time dump of what the probes resolved.
+static void r5_log_shader_options(const R5_ShaderOptions& o, u32 vendor)
+{
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    "VK: shader options: smap %u, msaa %u, ssao %u (hbao %u hdao %u), minmax_sm %u, tess %u, vendor %04X, "
 	    "dx11_hdr10 = %u",
@@ -348,6 +362,34 @@ void r5_setup_shader_options()
 		        ? "one format for every vendor - d24s8 is not an attachment on amd/intel"
 		        : "d32_sfloat_s8_uint refused by this device");
 	}
+}
+
+void r5_setup_shader_options()
+{
+	R5_ShaderOptions& o = r5_o;
+	o = R5_ShaderOptions();
+	r5_probe_launch_options(o);
+	r5_pin_sun_and_advanced_pp(o);
+
+	// R4's o.volumetricfog gate: same flag test, and R3FLAG_VOLUMETRIC_SMOKE defaults ON. Consumed by r5_fluid_load(), not by the
+	// define engine below.
+	o.volumetricfog = ps_r2_ls_flags.test(R3FLAG_VOLUMETRIC_SMOKE);
+
+	const u32 vendor = r5_probe_device_caps(o);
+	r5_probe_ssao(o);
+	r5_probe_msaa_and_hdr10(o);
+	r5_probe_minmax_sm(o);
+
+	//	R4's o.dx11_enable_tessellation pattern (feature level >= 11_0 && ps_r2_ls_flags_ext.test(R2FLAGEXT_ENABLE_TESSELLATION)).
+	//	VK has no feature-level ladder, so the capability check is HWVK.has_tessellation, probed via vkGetPhysicalDeviceFeatures at
+	//	device create and enabled in VkPhysicalDeviceFeatures2 only when the device reports tessellationShader.
+	//	R2FLAGEXT_ENABLE_TESSELLATION defaults ON, as in R4, so this is live out of the box on capable hardware, and is what keeps
+	//	uber_deffer's USE_VK tessellation arm reachable.
+	o.dx11_enable_tessellation = HWVK.has_tessellation
+	    && ps_r2_ls_flags_ext.test(R2FLAGEXT_ENABLE_TESSELLATION);
+
+	r5_probe_ssfx(o);
+	r5_log_shader_options(o, vendor);
 }
 
 u32 g_r5_smap_size_override = 0;

@@ -1,6 +1,6 @@
 // r5_internal.h : declarations the CRender translation units share (r5.cpp,
-// r5_smap.cpp, r5_scene.cpp). Private to xrRenderPC_R5. Include after stdafx.h
-// and r5.h.
+// r5_smap*.cpp, r5_scene*.cpp, r5_loader.cpp). Private to xrRenderPC_R5. Include
+// after stdafx.h and r5.h.
 
 #pragma once
 
@@ -86,6 +86,33 @@ static inline bool r5_ssa_discard_static(dxRender_Visual* V, float ssa)
 		return val > _powf(survival, ps_r__ssaDISCARD_exp);
 	}
 	return false;
+}
+
+//	Where a leaf goes by its selected element, past the 3DSS lens switch and (static walk) the water override, which the
+//	callers test themselves. No R5_ROUTE_FORWARD and no R5_ROUTE_WMARK means the G-buffer.
+enum : u32
+{
+	R5_ROUTE_AFTER_UPSCALING = 1u << 0, // alone: drawn once after the upscale and nowhere else
+	R5_ROUTE_EMISSIVE = 1u << 1,        // E[4] into the accumulator, beside the element's own draw
+	R5_ROUTE_FORWARD = 1u << 2,         // the blended pass after the composite
+	R5_ROUTE_WMARK = 1u << 3,           // the wallmark pass
+};
+
+//	The one place for that decision: the static walk, add_Dynamic and the pipeline warm-up all call it, and the particle
+//	router asks it for the emissive bit. The static walk is the hud == false, particle == false, after_upscaling == false
+//	case. `after_upscaling` is whether the caller has an afterupscaling queue to file into.
+ICF u32 r5_element_route(const ShaderElement& E, bool hud, bool particle, bool after_upscaling)
+{
+	if (after_upscaling && E.flags.afterUpscaling)
+		return R5_ROUTE_AFTER_UPSCALING;
+	//	A strict back-to-front element is emissive only under the HUD or on a particle
+	const u32 emissive = E.flags.bEmissive && (hud || particle || !E.flags.bStrictB2F) ? R5_ROUTE_EMISSIVE : 0u;
+	//	A strict element goes forward, a world particle excepted. Otherwise the priority half decides, for world meshes
+	//	only: a HUD element stays in the G-buffer whatever its priority.
+	if (E.flags.bStrictB2F ? (hud || !particle) : (!hud && !particle && E.flags.iPriority / 2 != 0))
+		return emissive | R5_ROUTE_FORWARD;
+	//	HUD geometry is never a wallmark
+	return !hud && E.flags.bWmark ? emissive | R5_ROUTE_WMARK : emissive;
 }
 
 inline constexpr u32 R5_FULLY_MASK = u32(-1);
@@ -284,5 +311,27 @@ struct R5StaticWalk
 };
 
 //	True when the pass's constant table declares the cl_LOD binder (set_LOD would write a per-draw
-//	constant), which keeps the pass out of grouped shadow replay (r5_mdi_pass_why, r5_smap.cpp). Defined in r5.cpp.
+//	constant), which keeps the pass out of grouped shadow replay (r5_mdi_pass_why, r5_smap_internal.h). Defined in r5.cpp.
 bool r5_mdi_table_has_lod(R_constant_table* t);
+
+//	R4's full-detail range cull (R4FullDetailRejectStatic / R4FullDetailRejectSpatial, r__dsgraph_build.cpp
+//	and r__dsgraph_render.cpp), same math, normal phase only (the callers here are the camera walks). The
+//	shared helpers are file-local to R4's translation units and compiled out of R5 (`RENDER == R_R4`), so
+//	this is the R5 copy. Latched once per walk: r4_full_detail_distance_scale >= 1 or no current
+//	environment disables the cull outright.
+struct R5FullDetail
+{
+	bool on = false;
+	float range = 0.f;     // fullDetailDistance
+	float far_plane = 0.f;
+};
+
+R5FullDetail r5_full_detail_latch(); // r5_scene_static.cpp
+
+//	The scope/shader output-layout guard and its staged-RT argument builder (r5_scene_static.cpp).
+void r5_report_scope_mismatch(const SPS* ps, u32 scope_attachments, bool forward_class = false);
+u32 r5_staged_color_count();
+
+//	Cam-attached visuals deferred to the HUD block, and their drain (r5_scene_forward.cpp).
+extern xr_vector<CRender::ForwardEntry> g_r5_cam_deferred;
+void r5_render_cam_deferred();

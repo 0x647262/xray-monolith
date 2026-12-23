@@ -6,7 +6,7 @@
 #include "stdafx.h"
 #include "r5_engine_interface.h"
 #include "r5_engine_interface_internal.h"
-#include "../xrRenderVK/vkBarrier.h"
+#include "../xrRenderVK/vkImageTransfer.h"
 #include "../xrRenderVK/vkReadback.h"
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/CameraManager.h"
@@ -117,12 +117,8 @@ namespace
 //	r5_output_grade_apply() in the same End(), so every reader gets content captured ahead of the grade
 //	pass; nothing captures the swapchain after the grade. The readers of r5_screenshot_read_mirror take
 //	s_mirror_pregrade or the async latch frozen out of it.
-struct R5_ScreenshotMirror
+struct R5_ScreenshotMirror : VK_MirrorImage
 {
-	VkImage image = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	VkExtent2D extent{};
-	VkFormat format = VK_FORMAT_UNDEFINED;
 	bool valid = false; // false until a mirror-writing submit succeeds
 	u64 sync_value = 0;         // FrameLoopVK.timeline value the mirror-writing submit signals
 	u64 sync_epoch = 0;
@@ -172,19 +168,9 @@ struct R5_PendingShot
 };
 xr_vector<R5_PendingShot> s_pending_shots;
 
-//	A mirror image replaced mid-frame (resize) may still be read by an already-submitted copy, so it
-//	waits on the frame timeline instead of being destroyed under it (as VK_RenderTargets::Destroy).
-struct R5_RetiredMirror
-{
-	VkImage image = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	VK_RetireStamp stamp;
-};
-xr_vector<R5_RetiredMirror> s_retired_mirrors;
-
 #pragma pack(push, 1)
 //	Only the fields a writer sets; the loader's copy of this lives in
-//	vkTexture.cpp and is file-local there.
+//	vkTextureDDS.cpp and is file-local there.
 struct R5_DDS_Header
 {
 	u32 magic, size, flags, height, width, pitch, depth, mips;
@@ -248,7 +234,7 @@ void r5_halve_bgra8(u32* px, u32 w, u32 h)
 	}
 }
 
-//	Legacy-fourCC block-compressed DDS header (BC1/BC5). vkTexture.cpp's DDS loader maps 'DXT1' ->
+//	Legacy-fourCC block-compressed DDS header (BC1/BC5). vkTextureDDS.cpp's DDS loader maps 'DXT1' ->
 //	BC1_RGBA_UNORM_BLOCK and 'ATI2' -> BC5_UNORM_BLOCK, so a file this writes round-trips through the
 //	engine's own reader.
 void r5_dds_header_compressed(R5_DDS_Header& hdr, u32 w, u32 h, u32 fourCC, u32 block_bytes)
@@ -446,29 +432,11 @@ void r5_bc_encode_image(xr_vector<u8>& out, const u32* bgra, u32 w, u32 h, bool 
 //	passes FALSE: the caller owns the device-idle guarantee there.
 void r5_screenshot_mirror_free_one(R5_ScreenshotMirror& m, bool retire = false)
 {
-	if (m.image)
-	{
-		if (retire)
-		{
-			R5_RetiredMirror r;
-			r.image = m.image;
-			r.alloc = m.alloc;
-			r.stamp = VK_RetireStamp::Frame();
-			s_retired_mirrors.push_back(r);
-		}
-		else
-			vmaDestroyImage(HWVK.vma_allocator, m.image, m.alloc);
-	}
-	m.image = VK_NULL_HANDLE;
-	m.alloc = VK_NULL_HANDLE;
-	m.extent = {};
-	m.format = VK_FORMAT_UNDEFINED;
-	m.valid = false;
-	m.source_frame = 0;
-	m.sync_value = 0;
-	m.sync_epoch = 0;
-	m.copy_recorded = false;
-	m.pending_source_frame = 0;
+	if (retire)
+		m.Retire();
+	else
+		m.Destroy();
+	m = R5_ScreenshotMirror();
 }
 
 } // namespace
@@ -477,9 +445,7 @@ void r5_screenshot_mirror_free_one(R5_ScreenshotMirror& m, bool retire = false)
 //	`force`: the caller has already idled the device (teardown, reset drain).
 void r5_screenshot_mirror_collect_retired(bool force)
 {
-	if (!s_retired_mirrors.empty())
-		vk_reap_retired(s_retired_mirrors, VK_RetireGate(force),
-		    [](R5_RetiredMirror& r) { vmaDestroyImage(HWVK.vma_allocator, r.image, r.alloc); });
+	vk_mirror_collect_retired(force);
 }
 
 //	Destroys both mirror images now. Callers have idled the device: the clean
@@ -519,40 +485,19 @@ bool r5_screenshot_mirror_ensure_one(R5_ScreenshotMirror& m, VkExtent2D ext, VkF
 
 	r5_screenshot_mirror_free_one(m, true);
 
-	VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-	ici.imageType = VK_IMAGE_TYPE_2D;
-	ici.format = fmt;
-	ici.extent = {ext.width, ext.height, 1};
-	ici.mipLevels = 1;
-	ici.arrayLayers = 1;
-	ici.samples = VK_SAMPLE_COUNT_1_BIT;
-	ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-	ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-	ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-	VmaAllocationCreateInfo aci{};
-	aci.usage = VMA_MEMORY_USAGE_AUTO;
-	//	Screen-sized and long-lived: dedicated memory, as for every render target.
-	aci.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-	//	Same VK_EXT_memory_priority tier as the main render targets; the default 0.0 would make
-	//	this the first allocation the driver demotes.
-	aci.priority = 1.0f;
-
-	if (VK_SUCCESS != vmaCreateImage(HWVK.vma_allocator, &ici, &aci, &m.image, &m.alloc, nullptr))
+	if (!m.Create(ext, fmt))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK screenshot: %ux%u mirror image refused", ext.width, ext.height);
 		return false;
 	}
-	m.extent = ext;
-	m.format = fmt;
 	return true;
 }
 
 //	Copies `src` (the swapchain image) into mirror `m` at the caller's point in the command stream.
-//	Same scope/barrier shape as CRender::RenderToTarget: close the scope (RenderScopeVK.End() is
-//	idempotent), make the image a copy source, copy, then hand it back to its resting state
-//	(vkBarrier.h), which the later stages of End() (grade, present barrier) expect.
+//	Same shape as CRender::RenderToTarget: close the scope (RenderScopeVK.End() is idempotent), then
+//	capture, which hands `src` back in the resting state (vkBarrier.h) the later stages of End()
+//	(grade, present barrier) expect.
 void r5_screenshot_mirror_update_one(R5_ScreenshotMirror& m, VkImage src)
 {
 	if (!r5_screenshot_mirror_ensure_one(m, HWVK.swapchain_extent, HWVK.swapchain_format))
@@ -568,30 +513,7 @@ void r5_screenshot_mirror_update_one(R5_ScreenshotMirror& m, VkImage src)
 	FrameLoopVK.OpenPendingFrameScope();
 	RenderScopeVK.End(cmd);
 
-	constexpr VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-	const VkImageSubresourceRange color = vk_barrier::ColorRange(0, 1);
-	VkImageMemoryBarrier2 b[2];
-	b[0] = vk_barrier::FrameColorToCopySrc(src);
-	//	The first write lands on a freshly created UNDEFINED image; later frames find it in
-	//	TRANSFER_SRC_OPTIMAL, left there by the barrier below the copy.
-	b[1] = vk_barrier::Image(m.image, color,
-	                         m.valid ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-	                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, transfer, 0, transfer,
-	                         VK_ACCESS_2_TRANSFER_WRITE_BIT);
-	vk_barrier::Record(cmd, b, 2);
-
-	VkImageCopy region{};
-	region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-	region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-	region.extent = {HWVK.swapchain_extent.width, HWVK.swapchain_extent.height, 1};
-	vkCmdCopyImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-	               m.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-	b[0] = vk_barrier::FrameColorFromCopySrc(src);
-	b[1] = vk_barrier::Image(m.image, color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-	                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer,
-	                         VK_ACCESS_2_TRANSFER_READ_BIT);
-	vk_barrier::Record(cmd, b, 2);
+	m.CaptureFrameColor(cmd, src, m.valid);
 	m.pending_source_frame = Device.dwFrame;
 	m.copy_recorded = true;
 
@@ -670,27 +592,7 @@ void r5_screenshot_mirror_latch_async()
 	if (VK_NULL_HANDLE == cmd)
 		return;
 
-	constexpr VkPipelineStageFlags2 transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-	const VkImageSubresourceRange color = vk_barrier::ColorRange(0, 1);
-	//	The first write lands on a freshly created UNDEFINED image; later latches find it in
-	//	TRANSFER_SRC_OPTIMAL, left there by the barrier below the copy (as in update_one).
-	vk_barrier::Record(cmd, vk_barrier::Image(s_mirror_async_latch.image, color,
-	                                          s_mirror_async_latch.valid ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-	                                                                     : VK_IMAGE_LAYOUT_UNDEFINED,
-	                                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, transfer, 0, transfer,
-	                                          VK_ACCESS_2_TRANSFER_WRITE_BIT));
-
-	VkImageCopy region{};
-	region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-	region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-	region.extent = {s_mirror_pregrade.extent.width, s_mirror_pregrade.extent.height, 1};
-	vkCmdCopyImage(cmd, s_mirror_pregrade.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-	               s_mirror_async_latch.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-	vk_barrier::Record(cmd, vk_barrier::Image(s_mirror_async_latch.image, color,
-	                                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-	                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, transfer,
-	                                          VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_2_TRANSFER_READ_BIT));
+	s_mirror_async_latch.CaptureMirror(cmd, s_mirror_pregrade, s_mirror_async_latch.valid);
 
 	//	The frame stamp travels with the BYTES: copy it from the source mirror, never from
 	//	Device.dwFrame. The pre-grade update ahead of this one can bail out (extent refusal, no
@@ -845,12 +747,7 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 	if (batch.valid())
 	{
 		const VkCommandBuffer cmd = batch.cmd();
-		VkBufferImageCopy region{};
-		region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-		region.imageExtent = {w, h, 1};
-		//	m.image sits in TRANSFER_SRC_OPTIMAL between frames (r5_screenshot_mirror_update_one),
-		//	so no barrier is needed to read it.
-		vkCmdCopyImageToBuffer(cmd, m.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &region);
+		m.CopyToBuffer(cmd, staging.buffer);
 
 		//	The host waits on the upload timeline below, which does not make the device's transfer write
 		//	visible to the host by itself; this barrier does.

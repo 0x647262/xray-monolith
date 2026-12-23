@@ -93,10 +93,16 @@
   <ItemGroup>
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="r5.h" />
+    <ClInclude Include="r5_light.h" />
+    <ClInclude Include="r5_phase.h" />
+    <ClInclude Include="r5_pp_params.h" />
+    <ClInclude Include="r5_smap_jobs.h" />
+    <ClInclude Include="r5_smap_internal.h" />
     <ClInclude Include="r5_internal.h" />
     <ClInclude Include="r5_custom_fov.h" />
     <ClInclude Include="r5_sectors.h" />
     <ClInclude Include="r5_fluid.h" />
+    <ClInclude Include="r5_fluid_internal.h" />
     <ClInclude Include="r5_rendertarget.h" />
     <ClInclude Include="r5_rendertarget_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h" />
@@ -105,6 +111,7 @@
     <ClInclude Include="r5_bus_lifecycle.h" />
     <ClInclude Include="r5_debug_render.h" />
     <ClInclude Include="r5_output_grade.h" />
+    <ClInclude Include="r5_pass.h" />
     <ClInclude Include="r5_pass_util.h" />
     <ClInclude Include="r5_hdr10.h" />
     <ClInclude Include="r5_hdr10_screenshot.h" />
@@ -150,6 +157,7 @@
     <ClInclude Include="..\xrRenderVK\vkShaderCompiler.h" />
     <ClInclude Include="..\xrRenderVK\vkShaderShim.h" />
     <ClInclude Include="..\xrRenderVK\vkInterfaceFill.h" />
+    <ClInclude Include="..\xrRenderVK\vkInterfaceFill_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkSpirvCachePasses.h" />
     <ClInclude Include="..\xrRenderVK\vkConstantTable.h" />
     <ClInclude Include="..\xrRenderVK\vkBindingLayout.h" />
@@ -161,6 +169,8 @@
     <ClInclude Include="..\xrRenderVK\vkEngineThread.h" />
     <ClInclude Include="..\xrRenderVK\vkRetire.h" />
     <ClInclude Include="..\xrRenderVK\vkReadback.h" />
+    <ClInclude Include="..\xrRenderVK\vkTexelBuffer.h" />
+    <ClInclude Include="..\xrRenderVK\vkImageTransfer.h" />
     <ClInclude Include="..\xrRenderVK\vkDepthLayoutPlan.h" />
     <ClInclude Include="..\xrRenderVK\vkSpvSetRemap.h" />
     <ClInclude Include="..\xrRenderVK\vkCommonTypes.h" />
@@ -173,10 +183,14 @@
     <ClInclude Include="..\xrRenderVK\vkState.h" />
     <ClInclude Include="..\xrRenderVK\vkPipeline.h" />
     <ClInclude Include="..\xrRenderVK\vkTexture.h" />
+    <ClInclude Include="..\xrRenderVK\vkTexture_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h" />
     <ClInclude Include="..\xrRenderVK\vkResidency.h" />
+    <ClInclude Include="..\xrRenderVK\vkResidency_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkRenderTarget.h" />
+    <ClInclude Include="..\xrRenderVK\vkRenderScope.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw.h" />
+    <ClInclude Include="..\xrRenderVK\vkDraw_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
     <ClInclude Include="..\xrRenderVK\vkSkinBones.h" />
   </ItemGroup>
@@ -192,7 +206,14 @@
     <ClCompile Include="xrRender_R5.cpp" />
     <ClCompile Include="r5.cpp" />
     <ClCompile Include="r5_smap.cpp" />
+    <ClCompile Include="r5_smap_light.cpp" />
+    <ClCompile Include="r5_smap_occq.cpp" />
+    <ClCompile Include="r5_smap_rain.cpp" />
+    <ClCompile Include="r5_smap_static.cpp" />
     <ClCompile Include="r5_scene.cpp" />
+    <ClCompile Include="r5_scene_static.cpp" />
+    <ClCompile Include="r5_scene_dynamic.cpp" />
+    <ClCompile Include="r5_scene_forward.cpp" />
     <ClCompile Include="r5_engine_interface.cpp" />
     <ClCompile Include="r5_device_render.cpp" />
     <ClCompile Include="r5_screenshot.cpp" />
@@ -216,23 +237,33 @@
     <ClCompile Include="..\xrRenderVK\vkStreamline.cpp" />
     <ClCompile Include="..\xrRenderVK\vkWsi.cpp" />
     <ClCompile Include="..\xrRenderVK\vkReadback.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkTexelBuffer.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkImageTransfer.cpp" />
     <ClCompile Include="..\xrRenderVK\vkIndirectRing.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderCompiler.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderShim.cpp" />
     <ClCompile Include="..\xrRenderVK\vkInterfaceFill.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkFxcLink.cpp" />
     <ClCompile Include="..\xrRenderVK\vkSpirvCachePasses.cpp" />
     <ClCompile Include="..\xrRenderVK\vkConstantTable.cpp" />
     <ClCompile Include="..\xrRenderVK\vkConstantBuffer.cpp" />
     <ClCompile Include="..\xrRenderVK\vkR_constants_cache.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkDispatch.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp" />
     <ClCompile Include="..\xrRenderVK\vkState.cpp" />
     <ClCompile Include="..\xrRenderVK\vkPipeline.cpp" />
     <ClCompile Include="..\xrRenderVK\vkTexture.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkTextureDDS.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkTextureVideo.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkTextureView.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkTextureStats.cpp" />
     <ClCompile Include="..\xrRenderVK\vkRenderTarget.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkRenderScope.cpp" />
     <ClCompile Include="..\xrRenderVK\vkBufferUtils.cpp" />
     <ClCompile Include="..\xrRenderVK\vkSH_Texture.cpp" />
     <ClCompile Include="..\xrRenderVK\vkResidency.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkResidencyAuto.cpp" />
     <ClCompile Include="..\xrRenderVK\vkSH_RT.cpp" />
     <ClCompile Include="..\xrRenderVK\vkResourceManager_Resources.cpp" />
     <ClCompile Include="..\xrRenderDX10\dx10ResourceManager_Scripting.cpp" />
@@ -398,7 +429,7 @@
       compiler  vkShaderCompiler.cpp/.h, vkDxcCanonArgs.h, vkBindingLayout.h
                                           Prepare/Compile/CompilePrepared
     Code that runs on a module already read back from the cache (the
-    interface fill/pad/strip and FXC register retarget in vkInterfaceFill.cpp,
+    interface fill/pad/strip and FXC register retarget in vkInterfaceFill.cpp and vkFxcLink.cpp,
     vkShaderModules.cpp's module creation and the pipeline creation) must NOT be
     listed: it cannot change a cached byte, and hashing it would flush every
     player's cache on each edit. A SPIR-V pass moves into the passes unit when the compiler

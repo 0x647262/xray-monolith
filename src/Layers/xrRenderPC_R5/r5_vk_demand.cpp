@@ -1,8 +1,8 @@
 // r5_vk_demand.cpp : draw-demand signal for the residency controller.
 //
-// The residency controller (r5_vk_residency_auto_scan in vkResidency.cpp) needs each texture's on-screen
+// The residency controller (r5_vk_residency_auto_scan in vkResidencyAuto.cpp) needs each texture's on-screen
 // size this frame to decide whether a smaller resident mip chain still looks correct. Only the draw call
-// sites in r5_scene.cpp / r5_smap.cpp know it, so they call this estimator once per admitted draw, right
+// sites in r5_scene*.cpp / r5_smap*.cpp know it, so they call this estimator once per admitted draw, right
 // before Visual::Render(). It stamps three plain CTexture fields: vk_demand_frame,
 // vk_projected_pixels_max, vk_demand_flags.
 //

@@ -180,7 +180,7 @@ public:
 	//	result must read this BEFORE the lookup and store that value with the
 	//	result: an insert/erase landing between the two then leaves the cached
 	//	generation behind the live one, and the cached result fails its next check.
-	//	The generation moves only after a dying texture's Unload(), so it is no
+	//	A dying texture moves the generation only after its Unload(), so it is no
 	//	lifetime guarantee: a cached texture needs a reference held on it.
 	u64 TextureRegistryGen() const { return m_texture_registry_gen.load(std::memory_order_acquire); }
 

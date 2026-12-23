@@ -92,6 +92,7 @@
     <ClInclude Include="..\..\Layers\xrRenderVK\vkSpvSetRemap.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkShaderShim.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkInterfaceFill.h" />
+    <ClInclude Include="..\..\Layers\xrRenderVK\vkInterfaceFill_internal.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkSpirvCachePasses.h" />
     <ClInclude Include="..\..\Layers\xrRenderPC_R5\r5_hdr10_screenshot.h" />
   </ItemGroup>
@@ -105,6 +106,7 @@
     <ClCompile Include="r5_fxc_link.cpp" />
     <ClCompile Include="..\..\Layers\xrRenderVK\vkShaderShim.cpp" />
     <ClCompile Include="..\..\Layers\xrRenderVK\vkInterfaceFill.cpp" />
+    <ClCompile Include="..\..\Layers\xrRenderVK\vkFxcLink.cpp" />
     <ClCompile Include="..\..\Layers\xrRenderVK\vkSpirvCachePasses.cpp" />
     <ClCompile Include="..\..\Layers\xrRenderPC_R5\r5_hdr10_screenshot.cpp" />
     <ClCompile Include="..\..\3rd party\SPIRV-Reflect\spirv_reflect.c">

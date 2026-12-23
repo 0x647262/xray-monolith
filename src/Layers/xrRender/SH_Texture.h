@@ -190,7 +190,7 @@ public:
 	// Unload() to manufacture headroom under free=0 pressure - 0 = never
 	// emergency-evicted (or the stamp was already consumed, see below).
 	// Read and written EXCLUSIVELY under the residency module's own
-	// s_vk_residency_guard, same requirement as SVkResidency above and for
+	// r5_vk_residency_guard, same requirement as SVkResidency above and for
 	// the same reason: the stamp (r5_vk_residency_auto_scan, render
 	// thread) and its clear (r5_vk_residency_note_normal_load, a
 	// textures_load_tasks WORKER thread) are genuinely cross-thread, and

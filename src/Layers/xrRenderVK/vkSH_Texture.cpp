@@ -971,7 +971,7 @@ static long s_skip_census_loads = 0;
 static long s_skip_census_next_report = 0;
 
 // Cumulative, session-lifetime, never-reset counterparts to the windowed histograms above.
-// r5_skip_census_totals (declared in vkSH_Texture.h) lets vkResidency.cpp's per-sweep record
+// r5_skip_census_totals (declared in vkSH_Texture.h) lets vkResidencyAuto.cpp's per-sweep record
 // ("VK vram sweep:") report a loader-skip DELTA across a sweep window without depending on this file's 1 s
 // flush cadence lining up with a sweep boundary. Incremented in the same spot as the windowed histograms
 // (r5_skip_census_note), shared by immediate and prepared uploads, and never touched by its 1 s reset.
@@ -1027,7 +1027,7 @@ static void r5_skip_census_note(u32 content_skip, u32 pressure_skip, u32 effecti
 // Non-resetting session-lifetime read of the cumulative skip counters above (contract: vkSH_Texture.h).
 // Each counter is read via CompareExchange(&x, 0, 0), the same atomic-load idiom the census flush uses on
 // s_skip_census_next_report, so a concurrent loader-thread increment cannot tear the read. Never resets
-// anything; the caller (vkResidency.cpp's per-sweep record) subtracts its previous-sweep snapshot to
+// anything; the caller (vkResidencyAuto.cpp's per-sweep record) subtracts its previous-sweep snapshot to
 // report a per-sweep delta.
 void r5_skip_census_totals(u32& out_loads, u32 out_content[3], u32 out_pressure[5], u32 out_total[7])
 {

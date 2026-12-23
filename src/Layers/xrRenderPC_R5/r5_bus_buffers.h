@@ -15,16 +15,17 @@
 // at reset and device teardown; the free retires to the frame timeline, so frames in flight never see a
 // destroyed buffer.
 //
-// Lookup: the draw and dispatch binders (vkDraw.cpp) call the resolver this module registers with
+// Lookup: the draw and dispatch binders (vkDraw.cpp, vkDispatch.cpp) call the resolver this module registers with
 // vk_set_texel_buffer_resolver for every declared Buffer<T> / RWBuffer<T> binding. The lane is found by
 // the CTexture alias the blender bound at the binding's slot (`$user$busbuf_<id>` for a float lane,
 // `$user$busbufu_<id>` for a uint lane; bus_alias builds the names and the DX11 renderers use them) or,
 // with no alias bound, by the declared HLSL name `bus_<id>`. The alias CTextures are created with the
 // buffer and carry no surface.
 //
-// Barriers recorded here: transfer-write to consumer after every fill and upload, consumer to transfer
-// before an upload into an existing buffer. The barriers around compute writes and indirect reads belong
-// to vk_submit_dispatch / vk_submit_dispatch_indirect (vkDraw.cpp).
+// Barriers around the transfers are VK_TexelBuffer's (vkTexelBuffer.h): transfer-write to consumer after
+// every fill and upload, consumer to transfer before an upload into an existing buffer. The barriers
+// around compute writes and indirect reads belong to vk_submit_dispatch / vk_submit_dispatch_indirect
+// (vkDispatch.cpp).
 #pragma once
 
 // True when the device has the texel buffer features the lanes need (UNIFORM_TEXEL_BUFFER on

@@ -21,6 +21,10 @@ struct VK_ReadbackBuffer
 	// For a buffer the frame being recorded may name: freed once the frame timeline passes that
 	// frame's submit, by vk_readback_collect_retired.
 	void Retire();
+	// Records the copy of the w x h block at left, top of the frame's colour image (vkBarrier.h) into the
+	// start of the buffer, moving the image out of its resting state and back. No rendering scope may be
+	// open.
+	void CopyFrameColor(VkCommandBuffer cmd, VkImage image, u32 left, u32 top, u32 w, u32 h) const;
 	// Record after the copy, on the same command buffer: makes the transfer write visible to the host.
 	void HostBarrier(VkCommandBuffer cmd) const;
 	// Call before the host reads what a completed copy wrote.

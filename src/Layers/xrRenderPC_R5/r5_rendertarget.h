@@ -768,7 +768,7 @@ public:
 	void phase_pp();
 
 	//	R4 runs seven separate phase functions between bloom and SMAA; R5 collapses them to one call
-	//	site (R5_PHASE(R5P_ppchain); Target->phase_pp_chain(), census slot eR5Phase in r5.h), so
+	//	site (R5_PHASE(R5P_ppchain); Target->phase_pp_chain(), census slot eR5Phase in r5_phase.h), so
 	//	further corpus stages are appended inside this function and CRender::Render needs no edit.
 	//	R4's slot: after phase_bloom(), before phase_smaa().
 	void phase_pp_chain();
@@ -876,7 +876,7 @@ public:
 	//	slots on its shared `light` class and dedups a shadowed POINT light's six
 	//	omnipart[f] children to one slot occupant (omnipart_num==0 admission,
 	//	rendertarget_phase_blur.cpp). R5 does not compile xrRender/light.cpp, and CLight_R5 represents
-	//	a point light's six faces as one instance (r5.h), so there is no omnipart dedup to port. The
+	//	a point light's six faces as one instance (r5_light.h), so there is no omnipart dedup to port. The
 	//	per-light slot table is therefore a static side table in this phase's section (CLight_R5*
 	//	slots[8], keyed by raw pointer), re-validated every frame against RImplementation.v_all_lights'
 	//	membership BEFORE any occupant pointer is dereferenced (a destroyed light is dropped by pointer
@@ -1035,10 +1035,32 @@ public:
 	void menu_distort_composite();
 
 private:
+	//	Destroy()'s steps, in call order.
+	void destroy_frame_targets();
+	void retire_passes();
+
+	//	Create()'s steps, in call order.
+	void create_gbuffer_targets();
+	void create_shadow_maps();
+	void create_accum_and_exposure_targets();
+	void create_ao_targets();
+	void create_ssfx_scratch_targets(D3DFORMAT fmt_hdr_f16);
+	void create_ssfx_bloom_targets();
+	void create_volumetric_and_rain_targets();
+	void create_scene_chain_targets(D3DFORMAT fmt_hdr_f16, bool hdr10);
+	void create_effect_targets(D3DFORMAT fmt_hdr_f16, bool hdr10);
+	void create_screen_targets(D3DFORMAT fmt_hdr_f16, D3DFORMAT fmt_hdr_ui);
+	void create_present_targets(D3DFORMAT fmt_hdr_ui);
+	void create_feature_modules();
+	//	Names the vertex and compute consumers of the targets that have one.
+	void register_read_stages();
+
 	BOOL composite_init();
 	// The engine diagnostic pass: owns the G-buffer visualiser modes, compiled
 	// lazily on the first frame one is selected and never on a normal frame.
 	BOOL scene_debug_init();
+	//	The constants only the diagnostic arm of phase_composite() needs.
+	void composite_set_debug_constants();
 	BOOL luminance_init();
 	BOOL accum_init();
 	// phase_accumulate's steps, in call order: scope open, then a collect pass (per light the

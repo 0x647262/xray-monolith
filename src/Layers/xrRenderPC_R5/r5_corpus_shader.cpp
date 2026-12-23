@@ -125,8 +125,8 @@ HRESULT r5_acquire_spv(const R5_SpvRequest& request, const R5_SpvConsumer& consu
 	                           out.key);
 
 	//	Called for a cached .spv once the consumer took it, and for a fresh one right after Store, before the consumer
-	//	has seen it. Store does not report a failed write; the record then names a file that is not there, which the
-	//	next Load treats as a miss.
+	//	has seen it. Store does not report a failed write; the record then names a missing file, which the next Load
+	//	treats as a miss, or an older one the consumer refused, which it refuses again.
 	const auto record = [&]()
 	{
 		if (!fastKey)

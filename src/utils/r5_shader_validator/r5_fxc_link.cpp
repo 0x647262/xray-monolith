@@ -4,8 +4,8 @@
 // D3D11 links a vertex/geometry/domain output to a pixel input by register and
 // component; DXC numbers Vulkan Locations by declaration order. The engine
 // asks FXC (d3dcompiler_47) at pipeline build and moves the pixel Locations
-// where the two disagree (vkInterfaceFill.cpp, VK_HW::CreatePatchedFragment).
-// This mode runs the very same functions (vkInterfaceFill.cpp is compiled into
+// where the two disagree (vkFxcLink.cpp, VK_HW::CreatePatchedFragment).
+// This mode runs the very same functions (vkFxcLink.cpp is compiled into
 // the validator) over a corpus of stage pairs:
 //
 //   for every pair x preset x variant

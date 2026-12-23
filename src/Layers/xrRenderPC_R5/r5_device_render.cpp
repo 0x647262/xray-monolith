@@ -1301,9 +1301,9 @@ public:
 		}
 
 		//	Publish/discard whatever vk_residency (manual mip demotion/promotion) candidates finished building since the
-		//	last tick. Must run before any texture descriptor assembly this frame (PrepareDrawVK/vk_submit_dispatch in
-		//	vkDraw.cpp), the same ordering CollectGarbage above has for retired images. An empty queue is one guarded
-		//	size check.
+		//	last tick. Must run before any texture descriptor assembly this frame (PrepareDrawVK in vkDraw.cpp,
+		//	vk_submit_dispatch in vkDispatch.cpp), the same ordering CollectGarbage above has for retired images. An empty
+		//	queue is one guarded size check.
 		{
 			PROF_EVENT("R5::ResidencyTick", PROF_CAT(Streaming));
 			r5_vk_residency_tick();

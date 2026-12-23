@@ -8,8 +8,9 @@
 // SHADER OWNERSHIP. Every formula lives in a mounted $game_shaders$ file, the same logical
 // VS/GS/PS names R4's fluid blenders request. This file owns only resource creation, grid
 // submission, render-target/scope selection, pipeline state, constants and pass order, the
-// split R4 has. No fluid arithmetic is written in C++ here. Direct corpus loading fails
-// closed on a missing or unopenable source: the ResourceManager path's stub_default
+// split R4 has. The only fluid arithmetic in C++ is the emitters' constants (draught, density
+// and impulse) and the velocity scale of moving obstacles, as on R4. Direct corpus loading
+// fails closed on a missing or unopenable source: the ResourceManager path's stub_default
 // fallback is never used because a generic replacement can mismatch these caller-owned
 // layouts.
 //
@@ -35,7 +36,7 @@
 
 #include "stdafx.h"
 #include "r5.h" // RImplementation.o.volumetricfog, RenderDebug::Enabled()
-#include "r5_fluid.h"
+#include "r5_fluid_internal.h"
 #include "r5_corpus_shader.h" // r5_attach_standard_binders - the merged fluid-pass table's binder attach
 
 #include "../xrRenderDX10/dx10BufferUtils.h" // CreateVertexBuffer - the slices VB
@@ -43,13 +44,10 @@
 #include "../xrRenderVK/vkRenderTarget.h" // RenderTargetsVK.Create3D/Supports3D, RenderScopeVK
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkConstantTable.h"
-#include "r5_create_shader.h" // r5_release_placed_vs (after vkHW.h: the traits header uses HWVK)
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRender/tss_def.h"
-#include "../xrRender/SH_Atomic.h" // SVS - the three mounted vertex-shader families
 
 // Dynamic-obstacle gather (the dx103DFluidObstacles::ProcessDynamicObstacles
-// port in r5_fluid_update) needs the spatial-query and physics-collision
+// port in fluid_draw_dynamic_obstacles) needs the spatial-query and physics-collision
 // headers: ISpatial.h for g_SpatialSpace/q_box/STYPE_RENDERABLE/
 // ISpatialShared, xr_object.h for CObject::physics_collision(), plus the
 // physics interfaces xr_object.h does not itself pull in
@@ -64,11 +62,6 @@
 
 namespace
 {
-	// DEFAULT-tier grid resolution, matching FluidManager.Initialize(70,70,70).
-	// DIM is not derived from level data.
-	const u32 R5_FLUID_DIM = 70;
-	const float R5_FLUID_DIMF = 70.f;
-
 	// R4's DrawSlices: VERTICES_PER_SLICE(6) * (DIM - 2) vertices, one
 	// triangle list, so two primitives per interior slice.
 	const u32 R5_FLUID_SLICE_VERTS = 6 * (R5_FLUID_DIM - 2);
@@ -80,41 +73,16 @@ namespace
 	// ---------------------------------------------------------------------
 	// Mounted units. A vertex family is shared by every pass that names the
 	// same corpus .vs, so it compiles once and its reflected table merges
-	// into each pass's own; the SVS wrapper exists because set_VS needs the
-	// reflected input signature to build a vertex layout. SVS objects are
-	// placement-newed into static storage and marked unmanaged (no resource
-	// manager entry); shutdown destructs them in place, and whichever pass
-	// initialises first creates the shared one.
+	// into each pass's own.
 	// ---------------------------------------------------------------------
-	struct FluidVSUnit
-	{
-		alignas(SVS) char storage[sizeof(SVS)];
-		SVS* svs = nullptr;
-		R_constant_table table;
-	};
-
 	struct FluidGSUnit
 	{
 		VkShaderModule gs = VK_NULL_HANDLE;
 		R_constant_table table;
 	};
 
-	FluidVSUnit s_vs_grid, s_vs_grid_oobb, s_vs_grid_dyn;
+	R5FluidVS s_vs_grid, s_vs_grid_oobb, s_vs_grid_dyn;
 	FluidGSUnit s_gs_array, s_gs_array_oobb, s_gs_array_dyn;
-
-	BOOL fluid_load_vs(FluidVSUnit& u, LPCSTR name)
-	{
-		VK_StageReflection stage;
-		VkShaderModule m = r5_fluid_corpus_compile(name, ".vs", "vs_5_0", RC_dest_vertex, stage, u.table, name);
-		if (VK_NULL_HANDLE == m)
-			return FALSE;
-		u.svs = new(u.storage) SVS();
-		u.svs->unmanaged = true;
-		u.svs->vs = (ID3DVertexShader*)m;
-		u.svs->signature = std::move(stage.inputs);
-		u.svs->set_name(name);
-		return TRUE;
-	}
 
 	BOOL fluid_load_gs(FluidGSUnit& u, LPCSTR name)
 	{
@@ -146,7 +114,7 @@ namespace
 	struct FluidPass
 	{
 		LPCSTR name = nullptr;
-		FluidVSUnit* vs = nullptr;
+		R5FluidVS* vs = nullptr;
 		FluidGSUnit* gs = nullptr;
 		VkShaderModule ps = VK_NULL_HANDLE;
 		R_constant_table ps_table;
@@ -162,19 +130,7 @@ namespace
 	FluidPass p_gaussian;
 	FluidPass p_obst_static, p_obst_dynamic;
 
-	// Every fluid sampler clamps on W as well: these are Texture3D samplers,
-	// and the shared 2D helpers only ever set U/V.
-	void fluid_set_sampler(SimulatorStates& code, u32 slot, u32 filter, u32 addr)
-	{
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, filter);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, filter);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, addr);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, addr);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, addr);
-	}
-
-	BOOL fluid_load_pass(FluidPass& p, LPCSTR ps_name, FluidVSUnit& vs, FluidGSUnit& gs, FluidBlend blend)
+	BOOL fluid_load_pass(FluidPass& p, LPCSTR ps_name, R5FluidVS& vs, FluidGSUnit& gs, FluidBlend blend)
 	{
 		p.name = ps_name;
 		p.vs = &vs;
@@ -224,18 +180,7 @@ namespace
 			code.set_RS(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
 		}
 
-		//	R4's fluid blenders declare these four; a name the compiled pass
-		//	does not reflect is simply absent from the merged table.
-		auto samp = [&](LPCSTR name, u32 filter, u32 addr)
-		{
-			const R_constant* c = p.combined.get(name);
-			if (c)
-				fluid_set_sampler(code, u32(c->samp.index), filter, addr);
-		};
-		samp("samPointClamp", D3DTEXF_POINT, D3DTADDRESS_CLAMP);
-		samp("samLinear", D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);
-		samp("samLinearClamp", D3DTEXF_LINEAR, D3DTADDRESS_CLAMP);
-		samp("samRepeat", D3DTEXF_LINEAR, D3DTADDRESS_WRAP);
+		r5_fluid_set_samplers(code, p.combined);
 
 		p.state = vkState::Create(code);
 		if (!p.state)
@@ -338,7 +283,7 @@ namespace
 
 	xr_vector<FluidSim> s_sim;
 
-	// Dynamic-obstacle gather scratch, file-scope so r5_fluid_update reuses
+	// Dynamic-obstacle gather scratch, file-scope so fluid_draw_dynamic_obstacles reuses
 	// its capacity across sim steps instead of reallocating. The renderer
 	// runs single-threaded, so no lock is needed.
 	xr_vector<ISpatialShared> s_fluid_renderables;
@@ -502,7 +447,7 @@ namespace
 			return;
 		}
 
-		if (!fluid_load_vs(s_vs_grid, "fluid_grid") || !fluid_load_gs(s_gs_array, "fluid_array"))
+		if (!s_vs_grid.load("fluid_grid") || !fluid_load_gs(s_gs_array, "fluid_array"))
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK fluid: base grid vertex/geometry shaders unavailable, simulation disabled");
 			return;
@@ -527,7 +472,7 @@ namespace
 			return;
 		}
 
-		if (fluid_load_vs(s_vs_grid_oobb, "fluid_grid_oobb") && fluid_load_gs(s_gs_array_oobb, "fluid_array_oobb"))
+		if (s_vs_grid_oobb.load("fluid_grid_oobb") && fluid_load_gs(s_gs_array_oobb, "fluid_array_oobb"))
 			s_static_obstacles_ready =
 				fluid_load_pass(p_obst_static, "fluid_obst_static_oobb", s_vs_grid_oobb, s_gs_array_oobb, FB_Off);
 		if (!s_static_obstacles_ready)
@@ -536,7 +481,7 @@ namespace
 		//	R4's names, requested as-is. An install that spells them
 		//	differently loses this tier rather than getting a guessed
 		//	substitute or an engine-side re-derivation of the velocity field.
-		if (fluid_load_vs(s_vs_grid_dyn, "fluid_grid_dyn_oobb") && fluid_load_gs(s_gs_array_dyn, "fluid_array_dyn_oobb"))
+		if (s_vs_grid_dyn.load("fluid_grid_dyn_oobb") && fluid_load_gs(s_gs_array_dyn, "fluid_array_dyn_oobb"))
 			s_dynamic_obstacles_ready =
 				fluid_load_pass(p_obst_dynamic, "fluid_obst_dynamic_oobb", s_vs_grid_dyn, s_gs_array_dyn, FB_Off);
 		if (!s_dynamic_obstacles_ready)
@@ -699,22 +644,12 @@ namespace
 	}
 
 	// ---------------------------------------------------------------------
-	// Scope and submission helpers. No fluid pass ever wants depth, and no
-	// pass uses more than two colour attachments.
+	// Scope and submission helpers.
 	// ---------------------------------------------------------------------
 	void fluid_set_rt(const FluidVolumeTex* rt0, const FluidVolumeTex* rt1 = nullptr)
 	{
-		VkImageView v0 = VK_NULL_HANDLE;
-		VkImageView v1 = VK_NULL_HANDLE;
-		if (rt0)
-			v0 = rt0->rt;
-		if (rt1)
-			v1 = rt1->rt;
-		RCache.set_RT((ID3DRenderTargetView*)v0, 0);
-		RCache.set_RT((ID3DRenderTargetView*)v1, 1);
-		RCache.set_RT(nullptr, 2);
-		RCache.set_RT(nullptr, 3);
-		RCache.set_ZB(nullptr);
+		r5_fluid_set_rt(rt0 ? (ID3DRenderTargetView*)rt0->rt : nullptr,
+		                rt1 ? (ID3DRenderTargetView*)rt1->rt : nullptr);
 	}
 
 	// R4 clears with an immediate ClearRenderTargetView; the equivalent here
@@ -750,6 +685,359 @@ namespace
 		RCache.set_Geometry(s_slices_geom);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, R5_FLUID_SLICE_PRIMS);
 	}
+
+	// The dynamic tier of UpdateObstacles: every collide-fluids box of the physics objects in
+	// this volume's world AABB, rasterized into the obstacle pair. Returns how many were drawn.
+	u32 fluid_draw_dynamic_obstacles(const R5FluidVolume& volume, const FluidSim& sim, const FluidBindSet& base,
+	                                 float timestep)
+	{
+		u32 n_dynamic_obstacles = 0;
+		if (s_dynamic_obstacles_ready && g_SpatialSpace)
+		{
+			Fbox local_box;
+			local_box.min.set(-0.5f, -0.5f, -0.5f);
+			local_box.max.set(0.5f, 0.5f, 0.5f);
+			Fbox world_box;
+			world_box.invalidate();
+			world_box.modify(local_box, volume.transform);
+			Fvector center, half_extent;
+			world_box.getcenter(center);
+			world_box.getradius(half_extent);
+
+			s_fluid_renderables.clear();
+			g_SpatialSpace->q_box(s_fluid_renderables, 0, STYPE_RENDERABLE, center, half_extent);
+
+			bool pass_open = false;
+			auto open_pass = [&]()
+			{
+				if (pass_open)
+					return;
+				pass_open = true;
+				fluid_pass_begin(p_obst_dynamic);
+				// Set once for the whole dynamic sweep, as R4 does.
+				RCache.set_c("WorldToLocal", sim.world_to_fluid_obstacle);
+				RCache.set_c("LocalToWorld", sim.fluid_obstacle_to_world);
+				RCache.set_Textures(fluid_bind(p_obst_dynamic, base, &s_g.obstacles, &s_g.obstvelocity));
+			};
+
+			auto process_element = [&](const IPhysicsElement& element)
+			{
+				// Mass centre and both velocities are read ONCE per element, not
+				// per geometry. They are world-space and pre-scaled by R4's own
+				// fVelocityScale = (1/timestep) / (30*2) * 6.
+				const Fvector& mass_center3 = element.mass_Center();
+				Fvector angular3, translation3;
+				element.get_AngularVel(angular3);
+				element.get_LinearVel(translation3);
+				const float velocity_scale = (1.f / timestep) / (30.f * 2.f) * 6.f;
+				angular3.mul(velocity_scale);
+				translation3.mul(velocity_scale);
+
+				const u16 n_geoms = element.numberOfGeoms();
+				for (u16 gi = 0; gi < n_geoms; ++gi)
+				{
+					const IPhysicsGeometry* geom = element.geometry(gi);
+					if (!geom || !geom->collide_fluids())
+						continue;
+
+					// Transform = WorldToFluid * OOBBTransform. OOBBTransform
+					// carries no box scale: the unit clip planes' w is scaled by
+					// BoxSize[axis] instead, which has the same net effect
+					// without baking scale into the matrix.
+					Fmatrix oobb_transform;
+					Fvector box_size;
+					geom->get_Box(oobb_transform, box_size);
+
+					Fmatrix obst_transform, inv_transform, clip_transform;
+					obst_transform.mul(sim.world_to_fluid_obstacle, oobb_transform);
+					inv_transform.invert(obst_transform);
+					clip_transform.transpose(inv_transform);
+
+					open_pass();
+					RCache.set_c("MassCenter", mass_center3.x, mass_center3.y, mass_center3.z, 0.f);
+					RCache.set_c("OOBBWorldAngularVelocity", angular3.x, angular3.y, angular3.z, 0.f);
+					RCache.set_c("OOBBWorldTranslationVelocity", translation3.x, translation3.y, translation3.z, 0.f);
+					for (u32 i = 0; i < 6; ++i)
+					{
+						Fvector4 plane = s_unit_clip_planes[i];
+						plane.w *= box_size[i / 2];
+						Fvector4 transformed;
+						clip_transform.transform(transformed, plane);
+						transformed.normalize_as_plane();
+						RCache.set_ca("OOBBClipPlane", i, transformed);
+					}
+					fluid_draw_slices();
+					++n_dynamic_obstacles;
+				}
+			};
+
+			for (ISpatialShared& s : s_fluid_renderables)
+			{
+				if (!s)
+					continue;
+				CObject* obj = s->dcast_CObject();
+				if (!obj)
+					continue;
+				const IObjectPhysicsCollision* collision = obj->physics_collision();
+				if (!collision)
+					continue;
+
+				if (const IPhysicsShell* shell = collision->physics_shell())
+				{
+					const u16 n_elements = shell->get_ElementsNumber();
+					for (u16 ei = 0; ei < n_elements; ++ei)
+						process_element(shell->Element(ei));
+				}
+				else if (const IPhysicsElement* character = collision->physics_character())
+				{
+					process_element(*character);
+				}
+			}
+		}
+		return n_dynamic_obstacles;
+	}
+
+	// UpdateObstacles: clear the MRT pair, then dynamic obstacles, then
+	// static ones LAST so static velocity overrides dynamic where shells
+	// overlap. The whole sequence runs every sim step.
+	u32 fluid_update_obstacles(const R5FluidVolume& volume, const FluidSim& sim, const FluidBindSet& base,
+	                           float timestep)
+	{
+		fluid_clear_rt("fluid obstacles", &s_g.obstacles, &s_g.obstvelocity);
+
+		const u32 n_dynamic_obstacles = fluid_draw_dynamic_obstacles(volume, sim, base, timestep);
+
+		if (s_static_obstacles_ready && !sim.obstacle_planes.empty())
+		{
+			fluid_pass_begin(p_obst_static);
+			RCache.set_Textures(fluid_bind(p_obst_static, base, &s_g.obstacles, &s_g.obstvelocity));
+			for (const FluidObstaclePlanes& planes : sim.obstacle_planes)
+			{
+				for (u32 i = 0; i < 6; ++i)
+					RCache.set_ca("OOBBClipPlane", i, planes.p[i]);
+				fluid_draw_slices();
+			}
+		}
+		return n_dynamic_obstacles;
+	}
+
+	// AdvectColorBFECC (the DEFAULT tier: m_bUseBFECC, 6 iterations).
+	// Both scratch volumes are cleared up front, as R4 does, before either
+	// is written.
+	void fluid_advect_color_bfecc(const R5FluidSettings& settings, const FluidBindSet& base, float timestep)
+	{
+		const bool fire = (R5FluidSettings::Fire == settings.sim_type);
+
+		fluid_clear_rt("fluid advect scratch", &s_g.tempvector);
+		fluid_clear_rt("fluid advect scratch", &s_g.tempscalar);
+
+		// Step 1: advect forward to get phi^(n+1), into tempvector.
+		{
+			FluidPass& p = fire ? p_advect_temp : p_advect;
+			fluid_set_rt(&s_g.tempvector);
+			fluid_pass_begin(p);
+			RCache.set_Textures(fluid_bind(p, base, &s_g.tempvector));
+			RCache.set_c("timestep", timestep);
+			RCache.set_c("modulate", 1.f);
+			RCache.set_c("forward", 1.f);
+			fluid_draw_slices();
+		}
+
+		// Step 2: advect back to get phi-bar, into tempscalar. R4 patches the
+		// Texture_color stage to tempvector for this draw alone; here that is
+		// just binding the reflected name to a different image.
+		{
+			FluidPass& p = fire ? p_advect_temp : p_advect;
+			FluidBindSet b = base;
+			b.color = &s_g.tempvector;
+			fluid_set_rt(&s_g.tempscalar);
+			fluid_pass_begin(p);
+			RCache.set_Textures(fluid_bind(p, b, &s_g.tempscalar));
+			RCache.set_c("timestep", timestep);
+			RCache.set_c("modulate", 1.f);
+			RCache.set_c("forward", -1.f);
+			fluid_draw_slices();
+		}
+
+		// Step 3: the BFECC combine, using both phi and phi-bar, into the global
+		// colour_out - which becomes this volume's colour at the swap below.
+		{
+			FluidPass& p = fire ? p_advect_bfecc_temp : p_advect_bfecc;
+			fluid_set_rt(&s_g.color_out);
+			fluid_pass_begin(p);
+			RCache.set_Textures(fluid_bind(p, base, &s_g.color_out));
+			RCache.set_c("halfVolumeDim", R5_FLUID_DIMF / 2.f, R5_FLUID_DIMF / 2.f, R5_FLUID_DIMF / 2.f, 0.f);
+			//	Each pass owns its constant shadow, so nothing carries over from steps 1 and 2.
+			RCache.set_c("timestep", timestep);
+			RCache.set_c("modulate", settings.decay);
+			RCache.set_c("forward", 1.f);
+			fluid_draw_slices();
+		}
+	}
+
+	// AdvectVelocity: gravity/buoyancy selects a DIFFERENT mounted PS,
+	// never a runtime branch.
+	void fluid_advect_velocity(const R5FluidSettings& settings, const FluidBindSet& base, float timestep)
+	{
+		const float gravity = settings.gravity_buoyancy;
+		const bool with_gravity = _abs(gravity) >= 0.000001f;
+		FluidPass& p = with_gravity ? p_advect_vel_g : p_advect_vel;
+		fluid_set_rt(&s_g.velocity1);
+		fluid_pass_begin(p);
+		RCache.set_Textures(fluid_bind(p, base, &s_g.velocity1));
+		if (with_gravity)
+			RCache.set_c("GravityBuoyancy", gravity);
+		RCache.set_c("timestep", timestep);
+		RCache.set_c("modulate", 1.f);
+		RCache.set_c("forward", 1.f);
+		fluid_draw_slices();
+	}
+
+	// ApplyVorticityConfinement: vorticity into tempvector, then the
+	// confinement force added onto velocity1 by additive blend.
+	void fluid_confine_vorticity(const R5FluidSettings& settings, const FluidBindSet& base, float timestep)
+	{
+		fluid_clear_rt("fluid vorticity", &s_g.tempvector);
+		{
+			fluid_pass_begin(p_vorticity);
+			RCache.set_Textures(fluid_bind(p_vorticity, base, &s_g.tempvector));
+			fluid_draw_slices();
+		}
+		{
+			fluid_set_rt(&s_g.velocity1);
+			fluid_pass_begin(p_confinement);
+			RCache.set_Textures(fluid_bind(p_confinement, base, &s_g.velocity1));
+			RCache.set_c("epsilon", settings.confinement_scale);
+			RCache.set_c("timestep", timestep);
+			fluid_draw_slices();
+		}
+	}
+
+	// ApplyExternalForces: density into colour_out, then velocity into
+	// velocity1, both with the gaussian splat element.
+	void fluid_apply_external_forces(const R5FluidVolume& volume, const FluidSim& sim, const FluidBindSet& base,
+	                                 float t)
+	{
+		{
+			fluid_set_rt(&s_g.color_out);
+			bool begun = false;
+			for (const R5FluidEmitter& e : volume.emitters)
+			{
+				if (!e.apply_density)
+					continue;
+				if (!begun)
+				{
+					begun = true;
+					fluid_pass_begin(p_gaussian);
+					RCache.set_Textures(fluid_bind(p_gaussian, base, &s_g.color_out));
+				}
+				Fvector pos = e.position;
+				if (e.world_space)
+					sim.world_to_fluid.transform(pos);
+				// R4's m_fSaturation is a dead field, never assigned, so its
+				// sinusoid vanishes and the density term collapses to this
+				// time-independent constant.
+				const float density = 1.5f * e.density;
+				RCache.set_c("size", e.radius);
+				RCache.set_c("splatColor", density, density, density, 1.f);
+				RCache.set_c("center", pos.x, pos.y, pos.z, 0.f);
+				fluid_draw_slices();
+			}
+		}
+		{
+			fluid_set_rt(&s_g.velocity1);
+			bool begun = false;
+			for (const R5FluidEmitter& e : volume.emitters)
+			{
+				if (!e.apply_impulse)
+					continue;
+				if (!begun)
+				{
+					begun = true;
+					fluid_pass_begin(p_gaussian);
+					RCache.set_Textures(fluid_bind(p_gaussian, base, &s_g.velocity1));
+				}
+				Fvector pos = e.position;
+				if (e.world_space)
+					sim.world_to_fluid.transform(pos);
+				Fvector flow = e.flow_velocity;
+				flow.mul(fluid_draught_factor(e, t));
+				// R4 jitters the impulse centre per axis, marked a hack in its
+				// own source and shipped as-is.
+				const auto lilrand = []() { return (float(rand()) / float(RAND_MAX) - 0.5f) * 5.f; };
+				RCache.set_c("size", e.radius);
+				RCache.set_c("splatColor", flow.x, flow.y, flow.z, 0.f);
+				RCache.set_c("center", pos.x + lilrand(), pos.y + lilrand(), pos.z + lilrand(), 0.f);
+				fluid_draw_slices();
+			}
+		}
+	}
+
+	// ComputeVelocityDivergence.
+	void fluid_compute_divergence(const FluidBindSet& base)
+	{
+		fluid_clear_rt("fluid divergence", &s_g.tempvector);
+		{
+			fluid_pass_begin(p_divergence);
+			RCache.set_Textures(fluid_bind(p_divergence, base, &s_g.tempvector));
+			fluid_draw_slices();
+		}
+	}
+
+	// ComputePressure: m_nIterations / 2.0 == 3 iterations, 6 draws,
+	// each iteration doing pressure->tempscalar then tempscalar->pressure.
+	// The count MUST stay even: the converged field has to end in pressure,
+	// which ProjectVelocity samples. R4 patches the Texture_pressure stage
+	// to whichever image is the source.
+	void fluid_compute_pressure(const FluidSim& sim, const FluidBindSet& base)
+	{
+		fluid_clear_rt("fluid pressure", &s_g.tempscalar);
+		{
+			fluid_pass_begin(p_jacobi);
+			for (u32 iteration = 0; iteration < 3; ++iteration)
+			{
+				{
+					FluidBindSet b = base;
+					b.pressure = &sim.pressure;
+					fluid_set_rt(&s_g.tempscalar);
+					RCache.set_Textures(fluid_bind(p_jacobi, b, &s_g.tempscalar));
+					fluid_draw_slices();
+				}
+				{
+					FluidBindSet b = base;
+					b.pressure = &s_g.tempscalar;
+					fluid_set_rt(&sim.pressure);
+					RCache.set_Textures(fluid_bind(p_jacobi, b, &sim.pressure));
+					fluid_draw_slices();
+				}
+			}
+		}
+	}
+
+	// ProjectVelocity.
+	void fluid_project_velocity(const FluidSim& sim, const FluidBindSet& base)
+	{
+		fluid_set_rt(&sim.velocity0);
+		fluid_pass_begin(p_project);
+		RCache.set_Textures(fluid_bind(p_project, base, &sim.velocity0));
+		RCache.set_c("modulate", 1.f);
+		fluid_draw_slices();
+	}
+
+	// DetachAndSwapFluidData: the volume's colour and the global
+	// colour_out trade places, so the freshly advected colour becomes this
+	// volume's persistent one and its previous colour becomes next step's
+	// scratch. R4 swaps only the surface behind two fixed CTextures, never
+	// the CTexture identity itself, so only rt/image trade places here;
+	// each record's own name-pinned tex stays put and is rebound to
+	// whatever image it now owns.
+	void fluid_swap_color(FluidSim& sim)
+	{
+		std::swap(s_g.color_out.rt, sim.color.rt);
+		std::swap(s_g.color_out.image, sim.color.image);
+		s_g.color_out.tex->surface_set((ID3DBaseTexture*)s_g.color_out.image);
+		sim.color.tex->surface_set((ID3DBaseTexture*)sim.color.image);
+	}
 } // namespace
 
 void r5_fluid_sim_shutdown()
@@ -782,14 +1070,8 @@ void r5_fluid_sim_shutdown()
 		p->flip = 0;
 	}
 
-	// Placement-built, unregistered SVS objects (`unmanaged`): each is
-	// destructed in place, returning its module through HWVK.
-	FluidVSUnit* const vs_units[] = {&s_vs_grid, &s_vs_grid_oobb, &s_vs_grid_dyn};
-	for (FluidVSUnit* u : vs_units)
-	{
-		r5_release_placed_vs(u->svs);
-		u->table.clear();
-	}
+	for (R5FluidVS* vs : {&s_vs_grid, &s_vs_grid_oobb, &s_vs_grid_dyn})
+		vs->release();
 
 	FluidGSUnit* const gs_units[] = {&s_gs_array, &s_gs_array_oobb, &s_gs_array_dyn};
 	for (FluidGSUnit* u : gs_units)
@@ -876,7 +1158,6 @@ void r5_fluid_update(const R5FluidVolume& volume, u32 index)
 
 	const float timestep = R5_FLUID_TIMESTEP;
 	const float t = Device.fTimeGlobal;
-	const bool fire = (R5FluidSettings::Fire == volume.settings.sim_type);
 
 	// The caller runs inside the scene's own G-buffer scope, and the phases
 	// after it (render_scene_dynamic and friends) bind no targets of their own
@@ -898,321 +1179,16 @@ void r5_fluid_update(const R5FluidVolume& volume, u32 index)
 
 	const FluidBindSet base = fluid_bind_set(sim);
 
-	// --- UpdateObstacles: clear the MRT pair, then dynamic obstacles, then
-	// static ones LAST so static velocity overrides dynamic where shells
-	// overlap. The whole sequence runs every sim step. -------------------
-	fluid_clear_rt("fluid obstacles", &s_g.obstacles, &s_g.obstvelocity);
-
-	u32 n_dynamic_obstacles = 0;
-	if (s_dynamic_obstacles_ready && g_SpatialSpace)
-	{
-		Fbox local_box;
-		local_box.min.set(-0.5f, -0.5f, -0.5f);
-		local_box.max.set(0.5f, 0.5f, 0.5f);
-		Fbox world_box;
-		world_box.invalidate();
-		world_box.modify(local_box, volume.transform);
-		Fvector center, half_extent;
-		world_box.getcenter(center);
-		world_box.getradius(half_extent);
-
-		s_fluid_renderables.clear();
-		g_SpatialSpace->q_box(s_fluid_renderables, 0, STYPE_RENDERABLE, center, half_extent);
-
-		bool pass_open = false;
-		auto open_pass = [&]()
-		{
-			if (pass_open)
-				return;
-			pass_open = true;
-			fluid_pass_begin(p_obst_dynamic);
-			// Set once for the whole dynamic sweep, as R4 does.
-			RCache.set_c("WorldToLocal", sim.world_to_fluid_obstacle);
-			RCache.set_c("LocalToWorld", sim.fluid_obstacle_to_world);
-			RCache.set_Textures(fluid_bind(p_obst_dynamic, base, &s_g.obstacles, &s_g.obstvelocity));
-		};
-
-		auto process_element = [&](const IPhysicsElement& element)
-		{
-			// Mass centre and both velocities are read ONCE per element, not
-			// per geometry. They are world-space and pre-scaled by R4's own
-			// fVelocityScale = (1/timestep) / (30*2) * 6.
-			const Fvector& mass_center3 = element.mass_Center();
-			Fvector angular3, translation3;
-			element.get_AngularVel(angular3);
-			element.get_LinearVel(translation3);
-			const float velocity_scale = (1.f / timestep) / (30.f * 2.f) * 6.f;
-			angular3.mul(velocity_scale);
-			translation3.mul(velocity_scale);
-
-			const u16 n_geoms = element.numberOfGeoms();
-			for (u16 gi = 0; gi < n_geoms; ++gi)
-			{
-				const IPhysicsGeometry* geom = element.geometry(gi);
-				if (!geom || !geom->collide_fluids())
-					continue;
-
-				// Transform = WorldToFluid * OOBBTransform. OOBBTransform
-				// carries no box scale: the unit clip planes' w is scaled by
-				// BoxSize[axis] instead, which has the same net effect
-				// without baking scale into the matrix.
-				Fmatrix oobb_transform;
-				Fvector box_size;
-				geom->get_Box(oobb_transform, box_size);
-
-				Fmatrix obst_transform, inv_transform, clip_transform;
-				obst_transform.mul(sim.world_to_fluid_obstacle, oobb_transform);
-				inv_transform.invert(obst_transform);
-				clip_transform.transpose(inv_transform);
-
-				open_pass();
-				RCache.set_c("MassCenter", mass_center3.x, mass_center3.y, mass_center3.z, 0.f);
-				RCache.set_c("OOBBWorldAngularVelocity", angular3.x, angular3.y, angular3.z, 0.f);
-				RCache.set_c("OOBBWorldTranslationVelocity", translation3.x, translation3.y, translation3.z, 0.f);
-				for (u32 i = 0; i < 6; ++i)
-				{
-					Fvector4 plane = s_unit_clip_planes[i];
-					plane.w *= box_size[i / 2];
-					Fvector4 transformed;
-					clip_transform.transform(transformed, plane);
-					transformed.normalize_as_plane();
-					RCache.set_ca("OOBBClipPlane", i, transformed);
-				}
-				fluid_draw_slices();
-				++n_dynamic_obstacles;
-			}
-		};
-
-		for (ISpatialShared& s : s_fluid_renderables)
-		{
-			if (!s)
-				continue;
-			CObject* obj = s->dcast_CObject();
-			if (!obj)
-				continue;
-			const IObjectPhysicsCollision* collision = obj->physics_collision();
-			if (!collision)
-				continue;
-
-			if (const IPhysicsShell* shell = collision->physics_shell())
-			{
-				const u16 n_elements = shell->get_ElementsNumber();
-				for (u16 ei = 0; ei < n_elements; ++ei)
-					process_element(shell->Element(ei));
-			}
-			else if (const IPhysicsElement* character = collision->physics_character())
-			{
-				process_element(*character);
-			}
-		}
-	}
-
-	if (s_static_obstacles_ready && !sim.obstacle_planes.empty())
-	{
-		fluid_pass_begin(p_obst_static);
-		RCache.set_Textures(fluid_bind(p_obst_static, base, &s_g.obstacles, &s_g.obstvelocity));
-		for (const FluidObstaclePlanes& planes : sim.obstacle_planes)
-		{
-			for (u32 i = 0; i < 6; ++i)
-				RCache.set_ca("OOBBClipPlane", i, planes.p[i]);
-			fluid_draw_slices();
-		}
-	}
-
-	// --- AdvectColorBFECC (the DEFAULT tier: m_bUseBFECC, 6 iterations) --
-	// Both scratch volumes are cleared up front, as R4 does, before either
-	// is written.
-	fluid_clear_rt("fluid advect scratch", &s_g.tempvector);
-	fluid_clear_rt("fluid advect scratch", &s_g.tempscalar);
-
-	// Step 1: advect forward to get phi^(n+1), into tempvector.
-	{
-		FluidPass& p = fire ? p_advect_temp : p_advect;
-		fluid_set_rt(&s_g.tempvector);
-		fluid_pass_begin(p);
-		RCache.set_Textures(fluid_bind(p, base, &s_g.tempvector));
-		RCache.set_c("timestep", timestep);
-		RCache.set_c("modulate", 1.f);
-		RCache.set_c("forward", 1.f);
-		fluid_draw_slices();
-	}
-
-	// Step 2: advect back to get phi-bar, into tempscalar. R4 patches the
-	// Texture_color stage to tempvector for this draw alone; here that is
-	// just binding the reflected name to a different image.
-	{
-		FluidPass& p = fire ? p_advect_temp : p_advect;
-		FluidBindSet b = base;
-		b.color = &s_g.tempvector;
-		fluid_set_rt(&s_g.tempscalar);
-		fluid_pass_begin(p);
-		RCache.set_Textures(fluid_bind(p, b, &s_g.tempscalar));
-		RCache.set_c("timestep", timestep);
-		RCache.set_c("modulate", 1.f);
-		RCache.set_c("forward", -1.f);
-		fluid_draw_slices();
-	}
-
-	// Step 3: the BFECC combine, using both phi and phi-bar, into the global
-	// colour_out - which becomes this volume's colour at the swap below.
-	{
-		FluidPass& p = fire ? p_advect_bfecc_temp : p_advect_bfecc;
-		fluid_set_rt(&s_g.color_out);
-		fluid_pass_begin(p);
-		RCache.set_Textures(fluid_bind(p, base, &s_g.color_out));
-		RCache.set_c("halfVolumeDim", R5_FLUID_DIMF / 2.f, R5_FLUID_DIMF / 2.f, R5_FLUID_DIMF / 2.f, 0.f);
-		//	Each pass owns its constant shadow, so nothing carries over from steps 1 and 2.
-		RCache.set_c("timestep", timestep);
-		RCache.set_c("modulate", volume.settings.decay);
-		RCache.set_c("forward", 1.f);
-		fluid_draw_slices();
-	}
-
-	// --- AdvectVelocity: gravity/buoyancy selects a DIFFERENT mounted PS,
-	// never a runtime branch. ------------------------------------------
-	{
-		const float gravity = volume.settings.gravity_buoyancy;
-		const bool with_gravity = _abs(gravity) >= 0.000001f;
-		FluidPass& p = with_gravity ? p_advect_vel_g : p_advect_vel;
-		fluid_set_rt(&s_g.velocity1);
-		fluid_pass_begin(p);
-		RCache.set_Textures(fluid_bind(p, base, &s_g.velocity1));
-		if (with_gravity)
-			RCache.set_c("GravityBuoyancy", gravity);
-		RCache.set_c("timestep", timestep);
-		RCache.set_c("modulate", 1.f);
-		RCache.set_c("forward", 1.f);
-		fluid_draw_slices();
-	}
-
-	// --- ApplyVorticityConfinement: vorticity into tempvector, then the
-	// confinement force added onto velocity1 by additive blend. ---------
-	fluid_clear_rt("fluid vorticity", &s_g.tempvector);
-	{
-		fluid_pass_begin(p_vorticity);
-		RCache.set_Textures(fluid_bind(p_vorticity, base, &s_g.tempvector));
-		fluid_draw_slices();
-	}
-	{
-		fluid_set_rt(&s_g.velocity1);
-		fluid_pass_begin(p_confinement);
-		RCache.set_Textures(fluid_bind(p_confinement, base, &s_g.velocity1));
-		RCache.set_c("epsilon", volume.settings.confinement_scale);
-		RCache.set_c("timestep", timestep);
-		fluid_draw_slices();
-	}
-
-	// --- ApplyExternalForces: density into colour_out, then velocity into
-	// velocity1, both with the gaussian splat element. ------------------
-	{
-		fluid_set_rt(&s_g.color_out);
-		bool begun = false;
-		for (const R5FluidEmitter& e : volume.emitters)
-		{
-			if (!e.apply_density)
-				continue;
-			if (!begun)
-			{
-				begun = true;
-				fluid_pass_begin(p_gaussian);
-				RCache.set_Textures(fluid_bind(p_gaussian, base, &s_g.color_out));
-			}
-			Fvector pos = e.position;
-			if (e.world_space)
-				sim.world_to_fluid.transform(pos);
-			// R4's m_fSaturation is a dead field, never assigned, so its
-			// sinusoid vanishes and the density term collapses to this
-			// time-independent constant.
-			const float density = 1.5f * e.density;
-			RCache.set_c("size", e.radius);
-			RCache.set_c("splatColor", density, density, density, 1.f);
-			RCache.set_c("center", pos.x, pos.y, pos.z, 0.f);
-			fluid_draw_slices();
-		}
-	}
-	{
-		fluid_set_rt(&s_g.velocity1);
-		bool begun = false;
-		for (const R5FluidEmitter& e : volume.emitters)
-		{
-			if (!e.apply_impulse)
-				continue;
-			if (!begun)
-			{
-				begun = true;
-				fluid_pass_begin(p_gaussian);
-				RCache.set_Textures(fluid_bind(p_gaussian, base, &s_g.velocity1));
-			}
-			Fvector pos = e.position;
-			if (e.world_space)
-				sim.world_to_fluid.transform(pos);
-			Fvector flow = e.flow_velocity;
-			flow.mul(fluid_draught_factor(e, t));
-			// R4 jitters the impulse centre per axis, marked a hack in its
-			// own source and shipped as-is.
-			const auto lilrand = []() { return (float(rand()) / float(RAND_MAX) - 0.5f) * 5.f; };
-			RCache.set_c("size", e.radius);
-			RCache.set_c("splatColor", flow.x, flow.y, flow.z, 0.f);
-			RCache.set_c("center", pos.x + lilrand(), pos.y + lilrand(), pos.z + lilrand(), 0.f);
-			fluid_draw_slices();
-		}
-	}
-
-	// --- ComputeVelocityDivergence --------------------------------------
-	fluid_clear_rt("fluid divergence", &s_g.tempvector);
-	{
-		fluid_pass_begin(p_divergence);
-		RCache.set_Textures(fluid_bind(p_divergence, base, &s_g.tempvector));
-		fluid_draw_slices();
-	}
-
-	// --- ComputePressure: m_nIterations / 2.0 == 3 iterations, 6 draws,
-	// each iteration doing pressure->tempscalar then tempscalar->pressure.
-	// The count MUST stay even: the converged field has to end in pressure,
-	// which ProjectVelocity samples. R4 patches the Texture_pressure stage
-	// to whichever image is the source. ---------------------------------
-	fluid_clear_rt("fluid pressure", &s_g.tempscalar);
-	{
-		fluid_pass_begin(p_jacobi);
-		for (u32 iteration = 0; iteration < 3; ++iteration)
-		{
-			{
-				FluidBindSet b = base;
-				b.pressure = &sim.pressure;
-				fluid_set_rt(&s_g.tempscalar);
-				RCache.set_Textures(fluid_bind(p_jacobi, b, &s_g.tempscalar));
-				fluid_draw_slices();
-			}
-			{
-				FluidBindSet b = base;
-				b.pressure = &s_g.tempscalar;
-				fluid_set_rt(&sim.pressure);
-				RCache.set_Textures(fluid_bind(p_jacobi, b, &sim.pressure));
-				fluid_draw_slices();
-			}
-		}
-	}
-
-	// --- ProjectVelocity ------------------------------------------------
-	{
-		fluid_set_rt(&sim.velocity0);
-		fluid_pass_begin(p_project);
-		RCache.set_Textures(fluid_bind(p_project, base, &sim.velocity0));
-		RCache.set_c("modulate", 1.f);
-		fluid_draw_slices();
-	}
-
-	// --- DetachAndSwapFluidData: the volume's colour and the global
-	// colour_out trade places, so the freshly advected colour becomes this
-	// volume's persistent one and its previous colour becomes next step's
-	// scratch. R4 swaps only the surface behind two fixed CTextures, never
-	// the CTexture identity itself, so only rt/image trade places here;
-	// each record's own name-pinned tex stays put and is rebound to
-	// whatever image it now owns. -----------------------------------------
-	std::swap(s_g.color_out.rt, sim.color.rt);
-	std::swap(s_g.color_out.image, sim.color.image);
-	s_g.color_out.tex->surface_set((ID3DBaseTexture*)s_g.color_out.image);
-	sim.color.tex->surface_set((ID3DBaseTexture*)sim.color.image);
+	// One sim step: R4's dx103DFluidManager::Update stages, in its order.
+	const u32 n_dynamic_obstacles = fluid_update_obstacles(volume, sim, base, timestep);
+	fluid_advect_color_bfecc(volume.settings, base, timestep);
+	fluid_advect_velocity(volume.settings, base, timestep);
+	fluid_confine_vorticity(volume.settings, base, timestep);
+	fluid_apply_external_forces(volume, sim, base, t);
+	fluid_compute_divergence(base);
+	fluid_compute_pressure(sim, base);
+	fluid_project_velocity(sim, base);
+	fluid_swap_color(sim);
 
 	RCache.set_GS(nullptr);
 	RCache.set_RT_Layers(1);
