@@ -712,13 +712,6 @@ private:
 		// double-count this frame's begin/end pair.
 		RCache.Invalidate();
 		RenderScopeVK.Invalidate();
-		// PipelineManagerVK keys pipelines on the vkState/SDeclaration uids (vkPipeline.h: monotonic, never reused),
-		// so a stale entry cannot match a recycled address. reset_begin below releases the states CResourceManager
-		// registered in v_states (SState::state) and deletes Target, whose teardown releases every vkState the
-		// render target and the other R5 passes created through vkState::Create (r5_release_state). The cache is
-		// dropped first so the pipelines built for those states are destroyed now instead of lingering unreachable.
-		PipelineManagerVK.Invalidate();
-
 		//	The upscaler state is sized for the render targets reset_begin deletes. The device is idle here, and
 		//	the libraries stay loaded for the targets built next.
 		r5_upscaler_on_reset();
@@ -730,6 +723,9 @@ private:
 		// destruction.
 		if (did_wait_idle && VK_SUCCESS == wait_idle_result)
 		{
+			//	The pipelines stay: their keys hold formats and identities, not the objects reset_begin released. Those of
+			//	shader modules it destroyed are collected here.
+			PipelineManagerVK.OnDeviceReset();
 			HWVK.CollectStaticBuffers(TRUE);
 			TexturesVK.CollectGarbage(TRUE);
 			RenderTargetsVK.CollectGarbage(TRUE);

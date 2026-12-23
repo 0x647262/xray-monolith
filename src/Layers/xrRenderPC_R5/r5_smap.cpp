@@ -51,10 +51,10 @@
 #include "r5_internal.h"
 
 
-//	Grouped (shadow static) replay. The sun-cascade static replay and the frozen local-light replay group an
-//	MT_NORMAL/MT_PROGRESSIVE draw whose pass is depth-only and order-independent: R5MdiReplay::queue sets the
-//	group's element and geometry once (at group start only), resolves the draw's index/vertex ranges without
-//	drawing (vk_resolve_draw) and appends them; flush() submits the whole run with one PrepareDrawVK
+//	Grouped (shadow static) replay. The sun-cascade static replay and the rain and local-light static caster
+//	replay group an MT_NORMAL/MT_PROGRESSIVE draw whose pass is depth-only and order-independent:
+//	R5MdiReplay::queue sets the group's element and geometry once (at group start only), resolves the draw's
+//	index/vertex ranges without drawing (vk_resolve_draw) and appends them; flush() submits the whole run with one PrepareDrawVK
 //	(CBackend::RenderGroupVK). Nothing may touch RCache between the group start and its flush except the
 //	caller's counters and r5_vk_demand_touch_pass; any draw the replay declines flushes first, so the per-draw
 //	path starts from a clean state. Everything per logical draw (counters, demand stamp, forward_seen) stays in
@@ -320,9 +320,10 @@ struct R5SmapRun
 	}
 };
 
-//	Re-sorts one local-light static cache slot in place to (SPass*, SGeometry*, old index), the grouped replay's
-//	order. The keys and the permutation go through persistent scratch (grown to the largest slot ever sorted,
-//	copied back so the slot's own buffer is kept), so nothing allocates after warm-up.
+//	Sorts one static caster list in place to (SPass*, SGeometry*, old index), the grouped replay's order: total,
+//	so a walk gives the same list on a worker and inline. The keys and the permutation go through per-thread
+//	scratch (grown to the largest list that thread has sorted, copied back so the list's own buffer is kept), so
+//	nothing allocates after warm-up.
 struct R5MdiSortKey
 {
 	SPass* p;
@@ -331,8 +332,8 @@ struct R5MdiSortKey
 };
 static void r5_static_cache_resort(xr_vector<CachedStaticCasterDraw>& cache)
 {
-	static xr_vector<R5MdiSortKey> keys;
-	static xr_vector<CachedStaticCasterDraw> permuted;
+	static thread_local xr_vector<R5MdiSortKey> keys;
+	static thread_local xr_vector<CachedStaticCasterDraw> permuted;
 	const u32 n = u32(cache.size());
 	keys.clear();
 	for (u32 i = 0; i < n; ++i)
@@ -355,6 +356,31 @@ static void r5_static_cache_resort(xr_vector<CachedStaticCasterDraw>& cache)
 	for (const R5MdiSortKey& k : keys)
 		permuted.push_back(cache[k.idx]);
 	std::copy(permuted.begin(), permuted.end(), cache.begin());
+}
+
+//	Replays a resolved static caster list (r5_static_cache_resort's order) with grouped submission, see
+//	R5MdiReplay: the rain shelter map and the local lights' static casters, fresh or frozen. One draw is counted
+//	per entry and the demand stamp is taken once per pass run (R5SmapRun), with the ssa the walk computed. The
+//	open group is submitted before returning, so RCache is the caller's again.
+static void r5_replay_static_casters(CRender& R, const xr_vector<CachedStaticCasterDraw>& casters, u32& draws)
+{
+	R5MdiReplay replay;
+	R5SmapRun run;
+	for (const CachedStaticCasterDraw& D : casters)
+	{
+		run.demand(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E));
+		if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
+		{
+			run.bind_direct(D.E, D.iPass);
+			R.set_LOD(D.LOD);
+			D.V->Render(D.LOD);
+		}
+		else
+			run.queued();
+		++draws;
+	}
+	run.flush_demand();
+	replay.finish();
 }
 
 //	One cascade's world->shadow-clip transform, ported from R4's anchor chain (R_sun.cpp, render_sun_cascade's
@@ -556,8 +582,35 @@ bool CRender::walk_tables_ready() const
 		m_walk_sector_root.size() == m_sectors.size();
 }
 
+//	The rain map's static caster walk (gather, cull, replay order), kept off the render thread when it can be:
+//	sun_cull_begin spawns it beside the cascade culls, render_rain_smap claims it when the box it was built for is
+//	still the frame's, and walks inline otherwise. Like the cascade culls it makes no RCache or Vulkan call and
+//	writes only its own job: it reads Visuals[], the walk tables, the sector graph, the discard/LOD thresholds and
+//	cvars and the Device camera position, all fixed from the spawn to the claim.
+namespace
+{
+	struct R5RainWalk
+	{
+		R5LightWalkJob job; // seed/vBase/xform/F in; casters, items, counts and traverse stats out
+		xr_task_group task;
+		bool pending = false;
+		bool gathered = false; // false: no seed or walk tables, so the flat Visuals[] list was culled
+
+		void join()
+		{
+			if (pending)
+				task.wait();
+			pending = false;
+		}
+	};
+}
+static R5RainWalk s_rain_walk;
+static void r5_rain_walk_begin(const CRender& R); // defined with render_rain_smap
+
 void CRender::sun_cull_join()
 {
+	//	A rain walk nothing claimed ends here too: level unload calls this before it frees Visuals[].
+	s_rain_walk.join();
 	if (!m_sun_cull_pending)
 		return;
 	m_smap_tasks.wait();
@@ -567,6 +620,9 @@ void CRender::sun_cull_join()
 
 void CRender::sun_cull_begin()
 {
+	//	The rain map's walk starts at the same point, sun or no sun: it reads what the cascade culls read, over a
+	//	shorter window.
+	r5_rain_walk_begin(*this);
 	m_sun_cull_pending = false;
 	m_sun_cull_collected = false;
 	m_sun_xforms_ready = false;
@@ -651,7 +707,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		}
 
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
-		//	R4's shadow graphs admit priority 0 alone (see render_smap_static's pass contract)
+		//	R4's shadow graphs admit priority 0 alone (see r5_smap_static_cull's pass contract)
 		if (!E || E->flags.iPriority / 2 != 0)
 		{
 			if (is_flora)
@@ -1042,10 +1098,10 @@ void CRender::render_scene_smap()
 		    smap_frustum_culled, smap_ssa_rejected, smap_draws, smap_dyn_considered, m_smap_dyn_draws,
 		    smap_detail_cascades, smap_tsh_draws, Target->SmapCascadeSize(0), Target->SmapCascadeSize(1),
 		    Target->SmapCascadeSize(2));
-		//	Sun-cascade flora census, distinct from render_scene_static's 'VK flora:' line and render_smap_static's
-		//	spot/point/rain one: this is one of three admission paths that feed the same RCache.stat.r.s_flora
-		//	accumulator the rs_stats FLORA line reads (V->Render(LOD), shared FTreeVisual.cpp), so none is the flora
-		//	total alone. All cascades this frame are summed into one line.
+		//	Sun-cascade flora census, distinct from render_scene_static's 'VK flora:' line: this is one of three
+		//	admission paths (the camera walk, the sun cascades, the spot/point/rain walk) that feed the same
+		//	RCache.stat.r.s_flora accumulator the rs_stats FLORA line reads (V->Render(LOD), shared FTreeVisual.cpp),
+		//	so none is the flora total alone. All cascades this frame are summed into one line.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK flora sun-smap: %u considered, %u admitted | rejected - %u "
 		    "ssa-discard, %u no-element (summed over %u cascades)",
 		    flora_smap_considered, flora_smap_admitted, flora_smap_rej_ssa,
@@ -1146,15 +1202,40 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 	m_smap_dyn_casters.clear();
 }
 
-//	The pure-CPU cull shared by the local lights' static walk (smap_static_collect) and the rain shelter map:
-//	appends to `items` exactly the (visual, pass) draws a static shadow walk would issue, with no RCache/Vulkan
-//	call, no globals written, `phase` never read (the shadow element is taken directly) and frustum tests on a
-//	stack copy of the sphere centre, so it runs on a worker or inline unchanged. Counts accumulate into the
-//	caller's counters; the caller clears `items` and orders them.
-//	KEEP IN STEP with render_smap_static's per-visual admission (type filter, testSphere_dirty, SSA gate, element,
-//	priority, pass bound). SMAP_SPLIT_RAIN additionally drops a strict-B2F element: R4's rain graph (GMRainWet)
-//	drains only the per-pass bucket (see render_smap_static's pass-contract comment). forward_seen is reported
-//	before that drop, as for every other kind.
+//	The static caster admission of the local lights and the rain shelter map: appends to `items` exactly the
+//	(visual, pass) draws a static shadow walk issues, with no RCache/Vulkan call, no globals written, `phase`
+//	never read (the shadow element is taken directly) and frustum tests on a stack copy of the sphere centre, so
+//	it runs on a worker or inline unchanged. Counts accumulate into the caller's counters; the caller clears
+//	`items` and orders them. apply_ssa_discard is R4's static-insert leaf gate (r5_ssa_discard_static).
+//	forward_seen is set (never cleared) when an admitted-priority element is bStrictB2F, which
+//	r_dsgraph_insert_static (r__dsgraph_build.cpp) routes into mapStaticSorted.Sorted: half of R4's
+//	bForward_Shadows (lights_render.cpp). The caller picks its accumulation element with it, and it is reported
+//	before the rain drop below, as for every other kind.
+//	Pass contract for a static leaf, which differs between the local-light walks and the rain walk
+//	(SMAP_SPLIT_RAIN). r_dsgraph_insert_static resolves the leaf's element and routes on two properties:
+//	shader_priority (iPriority / 2) both gates admission, through i_mask[shader_priority], and selects the
+//	mapStaticPasses[shader_priority][iPass] bucket, while bStrictB2F diverts to mapStaticSorted.Sorted before any
+//	per-pass enqueue. Spot and point draw a strict leaf once: their phases call r_dsgraph_render_graph_sorted
+//	(r__dsgraph_render.cpp), which reaches it through set_Element's default pass argument, and the sun's inline
+//	cascade walk applies the same one-pass bound. A secondary-priority leaf is drawn by none of them: R4's sun,
+//	local-light and rain graphs are all constructed with i_mask {deffered, shmap} only (r_sun_cascades.h,
+//	light.h, r4.h), so i_mask[fl_forward] is FALSE and the insert rejects it. Rain also draws no strict leaf: its
+//	draw is the single r_dsgraph_render_graph(0) call (r4_R_rain.cpp), so mapStaticSorted.Sorted is never
+//	drained. (That list is still read by the phase: it feeds the bForward_Shadows test that decides whether to
+//	open it.) Nothing else is excluded on any path: a non-strict, priority-0 leaf is enqueued per pass and keeps
+//	every pass, rain included.
+//	The empty-pass guard keeps the bound from indexing passes[0] on a non-null element that declares no passes.
+//	CResourceManager::_CreateElement (ResourceManager.cpp) returns null for an empty pass list, so no such
+//	element exists and the guard is defensive; the reachable case is a null entry inside a non-empty list,
+//	handled per pass below.
+//	The one-pass bound is inert for the current corpus for two reasons, both needed. (1) A C++ strict-sorting
+//	model never reaches it: CBlender_deffer_model routes an oStrictSorting material to its forward arm, whose
+//	element switch has no SE_R2_SHADOW case, so the shadow element declares zero passes, _CreateElement returns
+//	null, and the !E check below drops the leaf. (2) bStrictB2F is per-material data, not a compile-time
+//	constant: Shader.cpp initialises it FALSE and CBlender_Compile::SetParams (Blender_Recorder.cpp) overwrites it
+//	from the blender's serialised oStrictSorting, which CBlender::Compile passes for every blender. The bound is
+//	inert only because the strict materials that exist resolve to a null shadow element. A mounted (Lua) strict
+//	shadow element declaring several passes would reach it; whether the mounted corpus contains one is unaudited.
 static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F, bool apply_ssa_discard,
                                 ESmapSplitKind kind, xr_vector<CachedStaticCasterDraw>& items, u32& considered,
                                 u32& ssa_rejected, bool& forward_seen)
@@ -1186,8 +1267,7 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 			continue;
 		if (SMAP_SPLIT_RAIN == kind && E->flags.bStrictB2F)
 			continue;
-		//	Spot/point draw a strict-B2F leaf once (r_dsgraph_render_graph_sorted reaches it through set_Element's
-		//	default pass); see render_smap_static's pass-contract comment.
+		//	Spot/point draw a strict-B2F leaf once; see the pass contract above.
 		const u32 static_passes = E->flags.bStrictB2F ? 1u : u32(E->passes.size());
 		const float LOD = calcLOD(ssa, V->vis.sphere.R);
 		for (u32 iPass = 0; iPass < static_passes; ++iPass)
@@ -1199,23 +1279,29 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 	}
 }
 
+static bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
+                              const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
+                              SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached,
+                              R5_SectorFrustums& frustums, R5_WalkScratch& scratch);
+
+//	The rain shelter map's box for this frame (apex `eye`, world->clip `xform`); false when no map is drawn.
 //	R4's render_rain smap half (r4_R_rain.cpp) in R5's box idiom: R4 fits an ortho to the view frustum hull and
 //	rents a sub-rect of the sun's map, because it shares that map and re-renders the sun afterwards. A dedicated
 //	target needs neither economy, so this is the sun walk's shape pointed straight down over the wet range ahead
 //	of the camera. The texel snap is kept from R4: without it the shelter mask crawls when the camera strafes.
-void CRender::render_rain_smap()
+static bool r5_rain_fit(const CRenderTarget& T, Fvector& eye, Fmatrix& xform)
 {
-	if (!r5_rt_has_image(Target->rt_rain_smap))
-		return;
+	if (!r5_rt_has_image(T.rt_rain_smap))
+		return false;
 	if (!ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
-		return;
+		return false;
 	//	R4's selector (r4_R_rain.cpp): method 0 drives the shelter off rain density, any other method off the
 	//	accumulated wetness_factor.
 	const float rain_factor = (ps_ssfx_gloss_method == 0)
 	                               ? g_pGamePersistent->Environment().CurrentEnv->rain_density
 	                               : g_pGamePersistent->Environment().wetness_factor;
 	if (rain_factor < EPS_L)
-		return;
+		return false;
 
 	//	R4's far (r4_R_rain.cpp): this caster pass's far plane is ps_r3_dyn_wet_surf_far, unconditional; the
 	//	gloss-method-gated fallback to a fixed 250 belongs only to the receiver pass (r4_rendertarget_draw_rain.cpp),
@@ -1225,11 +1311,10 @@ void CRender::render_rain_smap()
 	Fvector center = Device.vCameraPosition;
 	center.x += Device.vCameraDirection.x * range * 0.5f;
 	center.z += Device.vCameraDirection.z * range * 0.5f;
-	const float texel = (2.f * range) / float(Target->m_rain_smap_size ? Target->m_rain_smap_size : 1);
+	const float texel = (2.f * range) / float(T.m_rain_smap_size ? T.m_rain_smap_size : 1);
 	center.x = floorf(center.x / texel) * texel;
 	center.z = floorf(center.z / texel) * texel;
 
-	Fvector eye;
 	//	+200/600 rather than R4's kilometre offsets: the depth bias is a clip fraction, so the world bias is that
 	//	fraction times the depth span, and a span near R4's 3000 m would reopen the deck gap the shelter exists to
 	//	close. 200 up / 600 total keeps every plausible structure; phase_rain derives its receiver bias from this
@@ -1242,9 +1327,56 @@ void CRender::render_rain_smap()
 	Fmatrix V, P;
 	V.build_camera_dir(eye, dir, up);
 	P.build_projection_ortho(range * 2.f, range * 2.f, 0.1f, 600.f);
-	m_rain_xform.mul(P, V);
-	CFrustum F;
-	F.CreateFromMatrix(m_rain_xform, FRUSTUM_P_ALL);
+	xform.mul(P, V);
+	return true;
+}
+
+static void r5_rain_walk_setup(CSector_R5* seed, const Fvector& eye, const Fmatrix& xform)
+{
+	R5LightWalkJob& J = s_rain_walk.job;
+	J.kind = SMAP_SPLIT_RAIN;
+	J.frame = Device.dwFrame;
+	J.seed = seed;
+	J.vBase = eye;
+	J.xform = xform;
+	J.F.CreateFromMatrix(J.xform, FRUSTUM_P_ALL);
+}
+
+//	Worker or render thread. apply_ssa_discard=true as for spot/point. The sector-scoped candidate set (~28k on an
+//	open-exterior map) is essentially the full Visuals[] walk (pOutdoorSector's root subtree covers virtually the
+//	whole level outdoors), so without the SSA discard this pass's only admission filter would be the ortho-frustum
+//	sphere test, unlike R4, whose shelter capture goes through the same
+//	r_dsgraph_capture_static->add_Static->r_dsgraph_insert_static path as every other R4 static-shadow walk and
+//	rejects sub-pixel casters via r_ssaDISCARD + its gradient fade. Rain's ortho box (forward-biased square of
+//	side 2*range) is wide enough for that gap to matter far more than for a spot/point light's narrow cone.
+static void r5_rain_walk_collect(const CRender& R)
+{
+	R5LightWalkJob& J = s_rain_walk.job;
+	s_rain_walk.gathered = r5_gather_casters(R, J.seed, J.F, J.vBase, J.xform, J.casters, &J.trav, nullptr, nullptr,
+	                                         J.frustums, J.scratch);
+	R.smap_static_collect(s_rain_walk.gathered ? J.casters : R.Visuals, J.F, true, J);
+}
+
+static void r5_rain_walk_begin(const CRender& R)
+{
+	s_rain_walk.join();
+	Fvector eye;
+	Fmatrix xform;
+	if (!R.walk_tables_ready() || !r5_rain_fit(*R.Target, eye, xform))
+		return;
+	r5_rain_walk_setup(R.pOutdoorSector, eye, xform);
+	s_rain_walk.task.run([&R]() { r5_rain_walk_collect(R); });
+	s_rain_walk.pending = true;
+}
+
+//	The rain shelter map: the casters of r5_rain_fit's box, drawn with their shadow element.
+void CRender::render_rain_smap()
+{
+	//	Always joined first, ahead of the early return, so the worker never outlives the frame that spawned it.
+	s_rain_walk.join();
+	Fvector eye;
+	if (!r5_rain_fit(*Target, eye, m_rain_xform))
+		return;
 
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
@@ -1261,64 +1393,34 @@ void CRender::render_rain_smap()
 	RCache.set_RT_apply();
 
 	//	Sector-scoped admission, R4 parity (r4_R_rain.cpp's `GMRainWet.traverse(pOutdoorSector, rainwet_cull_frustum,
-	//	rainwet_cull_COP, rainwet_cull_xform)`) and the same treatment spot/point shadows get (gather_sector_casters
-	//	below): without it this walk would sphere-test and draw every static visual of the level each rainy frame
-	//	regardless of sector reachability. Seeded at pOutdoorSector (R4 seeds the same way, never the visible camera
-	//	sector: rain shelter is outdoor-only); `eye` is vBase, this pass's shadow-view anchor, as render_spot_smap/
-	//	render_point_smap pass L->get_position(); F/m_rain_xform are the ortho box/combine built above. Falls back to
-	//	the Visuals[] walk when pOutdoorSector is null (no level loaded), gather_sector_casters' documented contract.
-	static xr_vector<dxRender_Visual*> rain_casters;
-	//	See gather_sector_casters' declaration (r5.h) for the sector-scoped candidate set this builds.
-	SectorTraverseStats rain_gather_stats{};
-	const bool gathered =
-	    gather_sector_casters(pOutdoorSector, F, eye, m_rain_xform, rain_casters, &rain_gather_stats);
-
-	//	The same cull the local lights' static walk uses (r5_smap_static_cull), with the rain filter, then the grouped
-	//	replay the sun cascades and frozen local lights use. The element is SE_R2_SHADOW, which render_smap_static
-	//	resolves under PHASE_SMAP, with the same frustum/SSA-discard/fade/LOD rules; shadow passes are depth-only and
-	//	order-independent (see R5MdiReplay). apply_ssa_discard=true as for spot/point (see render_smap_static's
-	//	declaration, r5.h). The sector-scoped candidate set (~28k on an open-exterior map) is essentially the full
-	//	Visuals[] walk (pOutdoorSector's root subtree covers virtually the whole level outdoors), so without the SSA
-	//	discard this pass's only admission filter would be the ortho-frustum sphere test, unlike R4, whose shelter
-	//	capture goes through the same r_dsgraph_capture_static->add_Static->r_dsgraph_insert_static path as every other
-	//	R4 static-shadow walk and rejects sub-pixel casters via r_ssaDISCARD + its gradient fade. Rain's ortho box
-	//	(forward-biased square of side 2*range) is wide enough for that gap to matter far more than for a spot/point
-	//	light's narrow cone.
-	u32 considered = 0, draws = 0, ssa_rejected = 0;
-	bool forward_seen = false;
-	static xr_vector<CachedStaticCasterDraw> rain_draw_scratch;
-	rain_draw_scratch.clear();
-	r5_smap_static_cull(gathered ? rain_casters : Visuals, F, true, SMAP_SPLIT_RAIN, rain_draw_scratch, considered, ssa_rejected,
-	                    forward_seen);
-	r5_static_cache_resort(rain_draw_scratch);
-
+	//	rainwet_cull_COP, rainwet_cull_xform)`) and the same treatment spot/point shadows get (r5_gather_casters):
+	//	without it this walk would sphere-test and draw every static visual of the level each rainy frame regardless
+	//	of sector reachability. Seeded at pOutdoorSector (R4 seeds the same way, never the visible camera sector:
+	//	rain shelter is outdoor-only); `eye` is vBase, this pass's shadow-view anchor, as render_spot_smap/
+	//	render_point_smap pass L->get_position(). The worker's job is used when it was built for exactly this box;
+	//	otherwise the same function runs here, so both give the same list.
+	R5LightWalkJob& J = s_rain_walk.job;
+	if (J.frame != Device.dwFrame || J.seed != pOutdoorSector || 0 != memcmp(&J.vBase, &eye, sizeof(Fvector)) ||
+	    0 != memcmp(&J.xform, &m_rain_xform, sizeof(Fmatrix)))
 	{
-		R5MdiReplay replay;
-		R5SmapRun run;
-		for (const CachedStaticCasterDraw& D : rain_draw_scratch)
-		{
-			run.demand(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E));
-			if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
-			{
-				run.bind_direct(D.E, D.iPass);
-				set_LOD(D.LOD);
-				D.V->Render(D.LOD);
-			}
-			else
-				run.queued();
-			++draws;
-		}
-		run.flush_demand();
-		replay.finish();
+		r5_rain_walk_setup(pOutdoorSector, eye, m_rain_xform);
+		r5_rain_walk_collect(*this);
 	}
+	if (s_rain_walk.gathered)
+		R5_TraverseReport(J.seed, J.vBase, 0, J.trav);
+
+	//	The grouped replay the frozen and fresh local lights use; shadow passes are depth-only and order-independent
+	//	(see R5MdiReplay).
+	u32 draws = 0;
+	r5_replay_static_casters(*this, J.items, draws);
 
 	if (RenderDebug::Enabled())
 	{
 		static u32 s_rain_census_last = 0;
 		if (RenderDebug::Throttled(s_rain_census_last, 2000))
 			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK rain smap: seed %s | candidates %u | considered %u, ssa-rejected %u, draws %u",
-			    gathered ? "sector" : "flat-fallback",
-			    gathered ? u32(rain_casters.size()) : u32(Visuals.size()), considered, ssa_rejected, draws);
+			    s_rain_walk.gathered ? "sector" : "flat-fallback",
+			    s_rain_walk.gathered ? u32(J.casters.size()) : u32(Visuals.size()), J.considered, J.ssa_rejected, draws);
 	}
 	phase = saved;
 
@@ -1563,7 +1665,7 @@ u32 g_spot_smap_dynamic_draws = 0;
 bool g_spot_smap_detail_ran = false;
 //	SSA-discard reject count for render_smap_static_cached's slot-0 (spot) call, reset and captured where
 //	g_spot_smap_static_draws is (render_spot_smap zeroes it, then copies it right after the
-//	render_smap_static_cached call). Counts casters render_smap_static rejected via the apply_ssa_discard gate
+//	render_smap_static_cached call). Counts casters r5_smap_static_cull rejected via the apply_ssa_discard gate
 //	(SSA<r_ssaDISCARD or the gradient/hash fade band), which render_spot_smap passes as true, as R4's static-insert
 //	leaf gate does for spot shadows.
 u32 g_spot_smap_static_ssa_rejected = 0;
@@ -1851,7 +1953,7 @@ bool CRender::light_occq_visible(const CLight_R5* L, u32 face) const
 //	the same question, asked once through polymorphism. Deliberately does not filter or cull (no shader check, no
 //	F.testSphere_dirty, no MT_HIERRARHY/MT_LOD reject); it only flattens: every node reachable from `V`, containers
 //	included, lands in `out`, the shape Visuals[] itself has (a flat mix of container and leaf entries; LoadVisuals
-//	loads both alike, r5_loader.cpp). render_smap_static's per-entry loop already does every check for a flat array;
+//	loads both alike, r5_loader.cpp). r5_smap_static_cull's per-entry loop already does every check for a flat array;
 //	duplicating any here would be a second copy to keep in sync and would change what `considered` counts
 //	("gathered-set size", not "gathered-and-already-culled-set size"). MT_LOD is walked like MT_HIERRARHY, never
 //	stopped at or gated on distance/SSA, because get_children() answers non-null for it too (FLOD: FHierrarhyVisual,
@@ -1865,13 +1967,13 @@ namespace
 	//	vis.sphere.R, vis.box.data(), planes) and returns on fcvNone, recursing only into partially-visible containers
 	//	and switching to the untested add_leafs_Static once a node is fcvFully inside. Without the test the
 	//	enumeration flattens the whole reachable tree, one xr_set insert per visual, and leaves every check to
-	//	render_smap_static's per-entry loop. That matters: an 8 m muzzle-flash point light moves every frame, so
+	//	r5_smap_static_cull's per-entry loop. That matters: an 8 m muzzle-flash point light moves every frame, so
 	//	set_position zeroes m_static_caster_frames (r5.h) and the fresh branch re-gathers all six faces every frame; on
 	//	an open map the seed is pOutdoorSector, whose subtree is effectively the level's whole static set, so each face
 	//	would enumerate ~28k visuals (~341k red-black inserts per frame across six faces and two lights) while the
 	//	caster draw loop measures under a millisecond. Output-identical, hence safe: vis.box encloses every descendant,
 	//	so a node the frustum rejects cannot contain a leaf the frustum would accept (the enclosure property R4's
-	//	recursion depends on). render_smap_static still applies its per-leaf testSphere_dirty, SSA gate and element
+	//	recursion depends on). r5_smap_static_cull still applies its per-leaf testSphere_dirty, SSA gate and element
 	//	resolve to everything that survives, so only the number of candidates walked changes. For census readers: the
 	//	'considered' column counts the pruned candidate set (R4's own semantic), not the flat reachable-tree size.
 	//	Runs over the dense walk tables (CRender::m_walk_*) with a per-walk stamp for dedup instead of a per-call
@@ -1888,7 +1990,7 @@ namespace
 	};
 
 	//	Subtree already known fully inside the frustum: no further tests (R4's add_leafs_Static). Candidates only:
-	//	render_smap_static's per-leaf testSphere_dirty still decides admission, so a skipped test cannot add a caster
+	//	r5_smap_static_cull's per-leaf testSphere_dirty still decides admission, so a skipped test cannot add a caster
 	//	the exact test would reject.
 	void enumerate_visual_subtree(const R5GatherCtx& G, u32 vi)
 	{
@@ -1932,7 +2034,7 @@ namespace
 		//	The caller's own shadow frustum, used to prune each sector subtree as R4's add_Static does (see
 		//	enumerate_visual_tree).
 		const CFrustum* frustum = nullptr;
-		//	Piggybacked is_sector_visible(reach_target) answer; see gather_sector_casters' declaration (r5.h).
+		//	Piggybacked is_sector_visible(reach_target) answer; see r5_gather_casters.
 		CSector_R5* reach_target = nullptr;
 		bool* out_reached = nullptr;
 
@@ -1950,10 +2052,15 @@ namespace
 	};
 }
 
-//	The gather itself, over caller-supplied traversal/dedup scratch so a worker job and the serial entry point
-//	share one body. False when `seed` is null or the per-level walk tables are not built yet (first frame, before
-//	render_scene_static's rebuild): either way the caller falls back to the flat Visuals[] walk rather than drawing
-//	zero casters.
+//	Sector-scoped candidate set of a static shadow walk: the sectors TraverseSectors reaches from `seed` through
+//	`F`/`vBase`/`mFullXFORM`, flattened into `out` (every node, container and leaf, reachable from each such
+//	sector's root visual and not rejected by `F`; no per-entry admission), a smaller stand-in for Visuals[]. It is
+//	what makes the uncapped walks affordable. Runs over caller-supplied traversal/dedup scratch, so a worker job
+//	and the inline path share one body. `reach_target`/`out_reached` carry R4's is_sector_visible(pOutdoorSector)
+//	answer on the same traverse. False (leaving `out` empty and `stats` untouched) when `seed` is null or the
+//	per-level walk tables are not built yet (first frame, before render_scene_static's rebuild): the caller then
+//	culls the flat Visuals[] list rather than drawing zero casters, since a light outside the loaded sector graph
+//	still shadows on R4. Logs nothing: the caller reports `stats` through R5_TraverseReport on the render thread.
 static bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
                               const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
                               SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached,
@@ -1974,116 +2081,8 @@ static bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum
 	return true;
 }
 
-bool CRender::gather_sector_casters(CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
-                                     const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
-                                     SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached)
-{
-	const bool ok = r5_gather_casters(*this, seed, F, vBase, mFullXFORM, out, stats, reach_target, out_reached,
-	                                  m_gather_frustums, m_gather_scratch);
-	//	Render thread: the debug report for this traverse, fed the stats it just produced (TraverseSectors itself
-	//	logs nothing).
-	if (ok && stats)
-		R5_TraverseReport(seed, vBase, 0, *stats);
-	return ok;
-}
-
-//	out_cache records exactly what this loop resolves and draws. The walk is never cut short: the constant ring
-//	spills past its primary slice instead of failing an allocation, so every admitted caster is drawn and the
-//	result is always true.
-bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F,
-                                  u32& considered, u32& draws,
-                                  xr_vector<CachedStaticCasterDraw>* out_cache, bool apply_ssa_discard,
-                                  u32* out_ssa_rejected, bool* out_forward_seen)
-{
-	out_cache->clear();
-	if (!psDeviceFlags.test(rsDrawStatic))
-		return true;
-	for (dxRender_Visual* V : casters)
-	{
-		++considered;
-		//	This function's own admission surface is the two `continue`s below (type/shader/shadow-flag, then frustum)
-		//	plus the ssa-discard/budget/element gates further down; it does not repeat a sector-level rejection, which
-		//	gather_sector_casters (the caller) already applied before building `casters`.
-		if (!V || MT_HIERRARHY == V->Type || MT_LOD == V->Type || !V->shader ||
-		    V->flags.test(IRenderVisualFlags::eNoShadow))
-			continue;
-		if (!F.testSphere_dirty(V->vis.sphere.P, V->vis.sphere.R))
-			continue;
-
-		const float distSQ = Device.vCameraPosition.distance_to_sqr(V->vis.sphere.P) + EPS;
-		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
-
-		//	Opt-in per caller (see the declaration in r5.h for which callers pass true). A caster this rejects is one R4's
-		//	r_dsgraph_capture_static never drew into its own shadow/shelter map either.
-		if (apply_ssa_discard && r5_ssa_discard_static(V, ssa))
-		{
-			if (out_ssa_rejected)
-				++*out_ssa_rejected;
-			continue;
-		}
-
-		ShaderElement* E = rimp_select_sh_static(V, distSQ);
-		if (!E || E->flags.iPriority / 2 != 0)
-			continue;
-		//	R4 bForward_Shadows half 1/2 (lights_render.cpp): a static leaf whose resolved element is strict-sorted is
-		//	what r_dsgraph_insert_static routes into R4's mapStaticSorted.Sorted. Reported to the caller for its
-		//	accumulation-time element pick (SE_L_TRANSLUENT vs NORMAL/FULLSIZE). The same flag also changes what this
-		//	walk submits; see the per-caller pass contract below.
-		if (out_forward_seen && E->flags.bStrictB2F)
-			*out_forward_seen = true;
-		//	Pass contract for a static leaf, which differs between the local-light walks (this function, through
-		//	render_smap_static_cached) and the rain walk (r5_smap_static_cull). r_dsgraph_insert_static
-		//	(r__dsgraph_build.cpp) resolves the leaf's element and routes on two properties: shader_priority (iPriority /
-		//	2) both gates admission, through i_mask[shader_priority], and selects the mapStaticPasses[shader_priority]
-		//	[iPass] bucket, while bStrictB2F diverts to mapStaticSorted.Sorted before any per-pass enqueue.
-		//	Spot and point draw a strict leaf once: their phases call r_dsgraph_render_graph_sorted
-		//	(r__dsgraph_render.cpp), which reaches it through set_Element's default pass argument, and the sun's inline
-		//	cascade walk applies the same one-pass bound. A secondary-priority leaf is drawn by none of them: R4's sun,
-		//	local-light and rain graphs are all constructed with i_mask {deffered, shmap} only (r_sun_cascades.h,
-		//	light.h, r4.h), so i_mask[fl_forward] is FALSE and the insert rejects it. Rain also draws no strict leaf: its
-		//	draw is the single r_dsgraph_render_graph(0) call (r4_R_rain.cpp), so mapStaticSorted.Sorted is never
-		//	drained, hence the skip in r5_smap_static_cull. (That list is still read by the phase: it feeds the
-		//	bForward_Shadows test that decides whether to open it.) Nothing else is excluded on any path: a non-strict,
-		//	priority-0 leaf is enqueued per pass and keeps every pass, rain included.
-		//	The empty-pass guard keeps the bound from indexing passes[0] on a non-null element that declares no passes.
-		//	CResourceManager::_CreateElement (ResourceManager.cpp) returns null for an empty pass list, so no such
-		//	element exists and the guard is defensive; the reachable case is a null entry inside a non-empty list, handled
-		//	per pass below.
-		//	The one-pass bound is inert for the current corpus for two reasons, both needed. (1) A C++ strict-sorting
-		//	model never reaches it: CBlender_deffer_model routes an oStrictSorting material to its forward arm, whose
-		//	element switch has no SE_R2_SHADOW case, so the shadow element declares zero passes, _CreateElement returns
-		//	null, and the !E check above drops the leaf. (2) bStrictB2F is per-material data, not a compile-time
-		//	constant: Shader.cpp initialises it FALSE and CBlender_Compile::SetParams (Blender_Recorder.cpp) overwrites it
-		//	from the blender's serialised oStrictSorting, which CBlender::Compile passes for every blender. The bound is
-		//	inert only because the strict materials that exist resolve to a null shadow element. A mounted (Lua) strict
-		//	shadow element declaring several passes would reach it; whether the mounted corpus contains one is unaudited.
-		if (E->passes.empty())
-			continue;
-		const u32 static_passes = E->flags.bStrictB2F ? 1u : E->passes.size();
-		for (u32 iPass = 0; iPass < static_passes; ++iPass)
-		{
-			if (E->passes[iPass] == nullptr)
-				continue;
-			RCache.set_Element(E, iPass);
-			{
-				const float LOD = calcLOD(ssa, V->vis.sphere.R);
-				set_LOD(LOD);
-				//	Spot/point smap static gather draw: same reasoning as the sun-cascade static caster loop. Stamped right
-				//	before Render() below.
-				r5_vk_demand_touch_pass(E->passes[iPass]._get(), ssa, r5_vk_demand_flags_for(V, E), EVkDemandPath::SmapStatic);
-				V->Render(LOD);
-				out_cache->push_back({V, E, iPass, LOD, ssa});
-			}
-			++draws;
-		}
-	}
-	return true;
-}
-
-//	The pure-CPU cull half of render_smap_static for the local lights' unbounded-budget fresh walk (no
-//	ConstantRingVK budget check: the cached wrapper passes VkDeviceSize(-1), which never trips), producing in `J`
-//	what that loop would have drawn plus its counts, through r5_smap_static_cull (which carries the pure-CPU
-//	contract and the KEEP IN STEP note). The null-seed Visuals[] fallback still uses render_smap_static.
+//	The pure-CPU half of a static caster walk: fills `J` with what the walk draws and its counts, through
+//	r5_smap_static_cull (which carries the pure-CPU and pass contracts), in replay order.
 void CRender::smap_static_collect(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F,
                                   bool apply_ssa_discard, R5LightWalkJob& J) const
 {
@@ -2091,17 +2090,7 @@ void CRender::smap_static_collect(const xr_vector<dxRender_Visual*>& casters, co
 	J.considered = J.ssa_rejected = 0;
 	J.forward_seen = false;
 	r5_smap_static_cull(casters, F, apply_ssa_discard, J.kind, J.items, J.considered, J.ssa_rejected, J.forward_seen);
-	//	State-grouped draw order, total (no two entries share a visual and pass), so the cached list, which the
-	//	frozen replay reuses for 32+ frames, is identical between the worker and inline schedulers.
-	std::sort(J.items.begin(), J.items.end(),
-	          [](const CachedStaticCasterDraw& a, const CachedStaticCasterDraw& b)
-	          {
-		          if (a.E != b.E)
-			          return a.E < b.E;
-		          if (a.iPass != b.iPass)
-			          return a.iPass < b.iPass;
-		          return a.V < b.V;
-	          });
+	r5_static_cache_resort(J.items);
 }
 
 void CRender::smap_static_join()
@@ -2264,12 +2253,10 @@ void CRender::smap_static_prefetch()
 }
 
 //	R4's light::m_moving_frames static-caster cache; see CLight_R5::m_static_caster_cache's comment (r5.h) for the
-//	full mechanism. Two branches: fresh (m_static_caster_frames[slot] < 32u, R4's threshold): gather_sector_casters'
-//	sector-scoped candidate set (or the Visuals[] fallback when the light has no resolved seed sector) fed into
-//	render_smap_static, which also records what it resolved into this light's cache slot; the counter increments
-//	once per completed fresh walk, as R4's m_moving_frames does. Frozen (>= 32) skips sector traversal and replays
-//	the resolved (ShaderElement*, pass, LOD) list directly, with no budget branch. This wrapper supplies its
-//	local-light fresh walk an unbounded value and preserves the completion result for cache progress.
+//	full mechanism. A fresh slot (m_static_caster_frames[slot] < 32u, R4's threshold) gathers the sector-scoped
+//	candidate set (the flat Visuals[] list when the light has no resolved seed sector), culls it into this light's
+//	cache slot and advances the counter, as R4's m_moving_frames does. A frozen slot (>= 32) skips traversal and
+//	cull. Both then replay the slot's resolved (ShaderElement*, pass, LOD) list, with no budget branch.
 void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed, const CFrustum& F,
                                          const Fvector& vBase, const Fmatrix& mFullXFORM,
                                          u32& considered, u32& draws,
@@ -2286,109 +2273,46 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		for (u8& f : L->m_static_caster_frames) f = 0;
 	}
 
-	//	Admission callers use the resulting draw counters; the fresh walk advances the settle counter only after the
-	//	shared walk completes, and the frozen replay reuses the settled cache.
+	xr_vector<CachedStaticCasterDraw>& cache = L->m_static_caster_cache[slot];
 	if (L->m_static_caster_frames[slot] < 32u)
 	{
-		//	The single clear site of m_static_caster_mdi_order: every rewrite of this slot's cache (the gathered replay
-		//	and render_smap_static below) happens in this branch, in the unsorted order.
-		L->m_static_caster_mdi_order[slot] = 0;
-		//	A gathered fresh walk goes through smap_static_collect (the pure-CPU cull half of render_smap_static) and a
-		//	serial replay, whether a prefetch job already ran it on a worker or it runs inline here (nothing claimable):
-		//	one cull, two schedulers, identical caster lists. A null seed (flat Visuals[] fallback) and the
-		//	pre-first-frame no-tables case keep the interleaved walk below.
-		if (seed && apply_ssa_discard && walk_tables_ready())
+		//	The walk ran on a worker (smap_static_prefetch) or, with nothing claimable, runs here: the same two
+		//	functions, so identical caster lists. A null seed or unbuilt walk tables gather nothing, and the flat
+		//	Visuals[] list is culled instead. A prefetched job is always a gathered one and applies the SSA discard.
+		R5LightWalkJob* job = apply_ssa_discard ? smap_static_claim(L, slot, seed, vBase, mFullXFORM, kind) : nullptr;
+		bool gathered = nullptr != job;
+		if (!job)
 		{
-			R5LightWalkJob* job = smap_static_claim(L, slot, seed, vBase, mFullXFORM, kind);
-			if (!job)
-			{
-				job = &m_inline_job;
-				r5_gather_casters(*this, seed, F, vBase, mFullXFORM, job->casters, &job->trav, pOutdoorSector,
-				                  &job->outdoor_reached, job->frustums, job->scratch);
-				smap_static_collect(job->casters, F, apply_ssa_discard, *job);
-			}
-			//	Serial reduction of everything the cull counted: what render_smap_static would have accumulated itself.
-			if (RenderDebug::Enabled())
-				R5_TraverseReport(seed, vBase, 0, job->trav);
-			L->m_static_caster_sector_visible[slot] = !pOutdoorSector || job->outdoor_reached;
-			considered += job->considered;
-			if (out_ssa_rejected)
-				*out_ssa_rejected += job->ssa_rejected;
-			if (out_forward_seen && job->forward_seen)
-				*out_forward_seen = true;
-
-			//	Serial replay (the demand stamp and every RCache call stay on the render thread); records the cache slot as
-			//	it draws.
-			L->m_static_caster_cache[slot].clear();
-			R5SmapRun run;
-			for (const CachedStaticCasterDraw& D : job->items)
-			{
-				run.bind_direct(D.E, D.iPass);
-				set_LOD(D.LOD);
-				run.demand(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E));
-				D.V->Render(D.LOD);
-				L->m_static_caster_cache[slot].push_back(D);
-				++draws;
-			}
-			run.flush_demand();
-			++L->m_static_caster_frames[slot];
-			return;
+			job = &m_inline_job;
+			gathered = r5_gather_casters(*this, seed, F, vBase, mFullXFORM, job->casters, &job->trav, pOutdoorSector,
+			                             &job->outdoor_reached, job->frustums, job->scratch);
+			smap_static_collect(gathered ? job->casters : Visuals, F, apply_ssa_discard, *job);
 		}
-
-		static xr_vector<dxRender_Visual*> scratch;
-		//	Real portal reachability of pOutdoorSector from this walk's own seed+frustum, piggybacked onto the same
-		//	TraverseSectors call the caster gather already pays for; see gather_sector_casters' declaration and
-		//	m_static_caster_sector_visible's comment (r5.h) for why it updates only on a fresh walk (R4-faithful
-		//	staleness).
-		bool outdoor_reached = false;
-		SectorTraverseStats gather_stats{};
-		const bool gathered = gather_sector_casters(seed, F, vBase, mFullXFORM, scratch, &gather_stats,
-		                                             pOutdoorSector, &outdoor_reached);
-		L->m_static_caster_sector_visible[slot] = !pOutdoorSector || (gathered && outdoor_reached);
-		const bool complete = render_smap_static(gathered ? scratch : Visuals, F,
-		                                          considered, draws,
-		                                          &L->m_static_caster_cache[slot], apply_ssa_discard,
-		                                          out_ssa_rejected, out_forward_seen);
-		if (complete)
-			++L->m_static_caster_frames[slot];
-		return;
-	}
-
-	//	Frozen replay. Bring this slot's cache to the grouped (pass, geometry) order once per freeze (a fresh walk
-	//	records (element, pass, visual) order and clears the flag); steady state is one byte compare.
-	if (!L->m_static_caster_mdi_order[slot])
-	{
-		r5_static_cache_resort(L->m_static_caster_cache[slot]);
-		L->m_static_caster_mdi_order[slot] = 1;
-	}
-	//	Grouped submission (see R5MdiReplay).
-	R5MdiReplay replay;
-	R5SmapRun run;
-	for (const CachedStaticCasterDraw& D : L->m_static_caster_cache[slot])
-	{
-		//	Re-derived, not cached: D.E is the same resolved element the walk that froze this entry checked in
-		//	render_smap_static's fresh branch, so replaying the identical test here needs no new field on
-		//	CachedStaticCasterDraw (r5.h).
-		if (out_forward_seen && D.E->flags.bStrictB2F)
+		//	Render thread: the debug report of the traverse, then what the cull counted.
+		if (gathered && RenderDebug::Enabled())
+			R5_TraverseReport(seed, vBase, 0, job->trav);
+		//	Real portal reachability of pOutdoorSector from this walk's own seed+frustum, piggybacked onto the
+		//	gather's traverse; see m_static_caster_sector_visible's comment (r5.h) for why it updates only on a fresh
+		//	walk (R4-faithful staleness).
+		L->m_static_caster_sector_visible[slot] = !pOutdoorSector || (gathered && job->outdoor_reached);
+		considered += job->considered;
+		if (out_ssa_rejected)
+			*out_ssa_rejected += job->ssa_rejected;
+		if (out_forward_seen && job->forward_seen)
 			*out_forward_seen = true;
-		//	Frozen static-caster replay: D.ssa is the real ssa render_smap_static computed and carried into the cache
-		//	entry (CachedStaticCasterDraw, r5.h) when it produced D.LOD, the same conversion the fresh static walk uses.
-		//	Stamped once per pass run (R5SmapRun), flushed after the loop.
-		run.demand(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E));
-		if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
-		{
-			run.bind_direct(D.E, D.iPass);
-			set_LOD(D.LOD);
-			D.V->Render(D.LOD);
-		}
-		else
-			run.queued();
-		++draws;
+		cache.assign(job->items.begin(), job->items.end());
+		++L->m_static_caster_frames[slot];
 	}
-	run.flush_demand();
-	//	Submit the open group before the caller touches RCache again (the face's dynamic casters, the next face's
-	//	xform/scope).
-	replay.finish();
+	else if (out_forward_seen)
+	{
+		//	Re-derived from the frozen entries: each holds the element its walk resolved.
+		for (const CachedStaticCasterDraw& D : cache)
+		{
+			if (D.E->flags.bStrictB2F)
+				*out_forward_seen = true;
+		}
+	}
+	r5_replay_static_casters(*this, cache, draws);
 }
 
 //	R4's translucent-shadow draw for a local light: lights_render.cpp sets X.S.transluent=TRUE, calls
@@ -2398,12 +2322,11 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 //	at its own draw site: r_dsgraph_insert_static (r__dsgraph_build.cpp) files a strict-B2F static leaf into
 //	mapStaticSorted.Sorted and returns, and the only drain of that list, r_dsgraph_render_graph_sorted
 //	(r__dsgraph_render.cpp), calls set_Element with its default pass argument, so one pass is R4's count for such a
-//	leaf under a local light; render_smap_static matches it for its spot and point callers (rain has a different R4
-//	count; see that walk's comment). The frozen replay inherits the bound: render_smap_static is the only writer of
-//	m_static_caster_cache. Why the bound is inert for a C++ blender (a strict-sorting model has no shadow element,
-//	so render_smap_static's !E check drops the leaf first), why the empty-pass guard is defensive, and that a
-//	mounted (Lua) strict element declaring several passes would reach it: see the pass-contract comment in
-//	render_smap_static.
+//	leaf under a local light; r5_smap_static_cull matches it for spot and point (rain has a different R4 count),
+//	and m_static_caster_cache holds nothing but its output. Why the bound is inert for a C++ blender (a
+//	strict-sorting model has no shadow element, so the !E check drops the leaf first), why the empty-pass guard is
+//	defensive, and that a mounted (Lua) strict element declaring several passes would reach it: see the pass
+//	contract at r5_smap_static_cull.
 //
 //	No phase call precedes the drain, deliberately. R4's tsh phase is not a one-state change: it re-enables colour
 //	writes, then for a real spot binds the light's own SE_L_FILL element, fills a four-vertex quad covering the whole
@@ -2574,8 +2497,8 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 	phase = saved;
 }
 
-//	The dynamic half of a shadowed spot's caster walk: actors, NPCs, mutants, physics props. Cloned from
-//	render_smap_static's sibling render_smap_dynamic (the sun cascade's dynamic walk, above): same rsDrawDynamic
+//	The dynamic half of a shadowed spot's caster walk: actors, NPCs, mutants, physics props.
+//	The local lights' sibling of render_smap_dynamic (the sun cascade's dynamic walk, above): same rsDrawDynamic
 //	gate, same STYPE_RENDERABLE|STYPE_RENDERABLESHADOW query mask, same draw path through
 //	set_Object/renderable_Render (that call is where the game decides what a dynamic renderable contributes to a
 //	shadow pass), and the same scope-integrity fence rebinding without the staged clear if a renderable switches
@@ -2940,7 +2863,7 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	//	m_moving_frames. apply_ssa_discard=true: R4's point-light static-shadow capture (light::export_'s six omnipart[f]
 	//	children, light.cpp, each walked through CDSGraphManager::r_dsgraph_capture_static -> add_Static ->
 	//	r_dsgraph_insert_static, lights_render.cpp) applies the SSA<r_ssaDISCARD hard reject + hash-weighted gradient
-	//	fade to every leaf it captures, the same gate render_smap_static ports (see its r5.h declaration). Without it a
+	//	fade to every leaf it captures, the same gate r5_smap_static_cull ports (r5_ssa_discard_static). Without it a
 	//	single settled point light replays hundreds of static draws per frame across six faces with no distance/SSA
 	//	reduction, multiplying what R4 would already have discarded before a face's m_static_caster_cache slot.
 	//	Independent per face, as R4's per-omnipart capture. Census: g_point_smap_static_ssa_rejected, read by

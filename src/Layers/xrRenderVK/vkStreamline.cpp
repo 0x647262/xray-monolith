@@ -397,11 +397,6 @@ bool vk_sl_startup()
 	return true;
 }
 
-bool vk_sl_active()
-{
-	return g.started;
-}
-
 const xr_vector<xr_string>& vk_sl_wanted_instance_extensions()
 {
 	return g.wanted_instance_extensions;
@@ -1176,17 +1171,25 @@ void vk_sl_sleep()
 
 void vk_sl_marker(u32 pcl_marker)
 {
-	if (pcl_marker >= u32(sl::PCLMarker::eMaximum))
+	vk_sl_frame_marker(pcl_marker, vk_sl_frame_token());
+}
+
+const void* vk_sl_frame_token()
+{
+	return g_frame_token.load(std::memory_order_acquire);
+}
+
+void vk_sl_frame_marker(u32 pcl_marker, const void* frame_token)
+{
+	if (!frame_token || pcl_marker >= u32(sl::PCLMarker::eMaximum))
 		return;
 	if (!g_latency_live.load(std::memory_order_acquire))
 		return;
 	std::shared_lock<std::shared_mutex> lock(g_latency_lock);
 	if (!g_latency_live.load(std::memory_order_relaxed) || !g_latency.pcl_ready)
 		return;
-	const sl::FrameToken* frame = g_frame_token.load(std::memory_order_acquire);
-	if (!frame)
-		return;
-	const sl::Result result = g_latency.pcl_set_marker(static_cast<sl::PCLMarker>(pcl_marker), *frame);
+	const sl::Result result = g_latency.pcl_set_marker(static_cast<sl::PCLMarker>(pcl_marker),
+	    *static_cast<const sl::FrameToken*>(frame_token));
 	if (result != sl::Result::eOk)
 		report_call_failure_once(Failure::Marker, "slPCLSetMarker", result);
 }

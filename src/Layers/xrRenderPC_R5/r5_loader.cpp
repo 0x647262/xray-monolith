@@ -10,9 +10,10 @@
 // Not loaded: the rain light. R4 reads no record for it either: it builds one from the environment every
 // frame, and R5's env-driven rain xform does the same.
 //
-// The buffers come from dx10BufferUtils: under USE_VK one device-local allocation per buffer with a
-// staging upload. Each starts at one reference, held by the vector here; every visual cut from it takes
-// its own on load, so a buffer outlives level_Unload while a model still holds it.
+// The buffers come from vk_create_vertex_buffer / vk_create_index_buffer: one device-local allocation
+// per buffer, its bytes read from the file straight into the staging upload. Each starts at one
+// reference, held by the vector here; every visual cut from it takes its own on load, so a buffer
+// outlives level_Unload while a model still holds it.
 
 #include "stdafx.h"
 #include "r5.h"
@@ -2109,12 +2110,7 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 			if (census)
 				census_bytes.push_back(vBytes);
 
-			//	Staged through RAM because the source is a stream reader, which
-			//	has no contiguous pointer to hand the upload.
-			BYTE* pData = xr_alloc<BYTE>(size_t(vBytes));
-			fs->r(pData, u32(vBytes));
-			dx10BufferUtils::CreateVertexBuffer(&_VB[i], pData, u32(vBytes));
-			xr_free(pData);
+			vk_create_vertex_buffer(&_VB[i], *fs, u32(vBytes));
 		}
 		fs->close();
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK level: %u %s VB, %u KB", count, _alternative ? "fast" : "static", total_kb);
@@ -2139,10 +2135,7 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 			if (census)
 				census_bytes.push_back(iBytes);
 
-			BYTE* pData = xr_alloc<BYTE>(size_t(iBytes));
-			fs->r(pData, u32(iBytes));
-			dx10BufferUtils::CreateIndexBuffer(&_IB[i], pData, u32(iBytes));
-			xr_free(pData);
+			vk_create_index_buffer(&_IB[i], *fs, u32(iBytes));
 		}
 		fs->close();
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK level: %u %s IB, %u KB", count, _alternative ? "fast" : "static", total_kb);

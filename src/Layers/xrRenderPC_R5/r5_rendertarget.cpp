@@ -226,7 +226,7 @@ void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
 }
 
 //	The c_combine constants every accumulation pass reads, uploaded per pass because they are
-//	table-relative: RCache.set_c(LPCSTR,...) resolves the name against whichever ctable is
+//	table-relative: RCache.set_c resolves the name against whichever ctable is
 //	currently bound and either silently no-ops or lands in a foreign table when the consuming
 //	pass's set_Constants has not run yet. Call this immediately after the r5_set_pass that binds
 //	the accumulation table the caller is about to Render with, never once ahead of a loop that
@@ -247,12 +247,13 @@ void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
 //	   turns into ~5.5x on flora. The .w is 0: no accumulation shader reads it.
 void r5_set_accum_recon_constants(const Fmatrix& inv_view)
 {
-	RCache.set_c("c_proj", 1.f / Device.mProject._11, 1.f / Device.mProject._22, 0.f, 0.f);
-	RCache.set_c("m_inv_view", inv_view);
+	R5LightConstNames& N = RImplementation.Target->m_const_names;
+	RCache.set_c(N.c_proj, 1.f / Device.mProject._11, 1.f / Device.mProject._22, 0.f, 0.f);
+	RCache.set_c(N.m_inv_view, inv_view);
 	extern Fvector4 ps_ssfx_lightsetup_1;
 	extern Fvector4 ps_ssfx_florafixes_2;
-	RCache.set_c("ssfx_lightsetup_1", ps_ssfx_lightsetup_1);
-	RCache.set_c("ssfx_florafixes_2", ps_ssfx_florafixes_2);
+	RCache.set_c(N.ssfx_lightsetup_1, ps_ssfx_lightsetup_1);
+	RCache.set_c(N.ssfx_florafixes_2, ps_ssfx_florafixes_2);
 	//	Always set: a skipped set_c leaves the previous pass's block live in the constant ring, so a
 	//	frame with no CurrentEnv would tint flora SSS with whatever colour the last pass left there.
 	//	Black by default, filled from the mixer when it exists.
@@ -262,7 +263,7 @@ void r5_set_accum_recon_constants(const Fmatrix& inv_view)
 		const CEnvDescriptorMixer& E = *g_pGamePersistent->Environment().CurrentEnv;
 		sun_c.set(E.sun_color.x, E.sun_color.y, E.sun_color.z);
 	}
-	RCache.set_c("L_sun_color", sun_c.x, sun_c.y, sun_c.z, 0.f);
+	RCache.set_c(N.L_sun_color, sun_c.x, sun_c.y, sun_c.z, 0.f);
 }
 
 //	Destroy-and-null, the shape every retire path in this file repeats. The null matters: a stale
@@ -611,9 +612,7 @@ const ref_texture& r5_black_texture()
 	return s_black;
 }
 
-// The barrier/blit/barrier sequence shared by rtPDA's capture and rtSVP's capture into
-// rt_secondVP: one blit implementation called with different images (r5_blit_side describes each
-// side).
+// r5_pass_transfer in its blit form (r5_blit_side describes each side).
 void r5_transfer_blit(VkCommandBuffer cmd, const r5_blit_side& src, const r5_blit_side& dst)
 {
 	r5_pass_transfer(cmd, src, dst, false);
@@ -4057,13 +4056,13 @@ static void r5_composite_shutdown()
 
 //////////////////////////////////////////////////////////////////////////
 //	CRender's three frame-boundary transfers. They live in this file, not in CRender's frame code,
-//	because all three are r5_transfer_blit calls against targets this file creates and owns; r5.h
+//	because all three are image transfers against targets this file creates and owns; r5.h
 //	declares them and states each one's cadence contract, which stays at the call site
 //	(CRender::Render, CLevel::OnRender) and never moves into these bodies.
 
 //	The resting description of any target this registry created: fresh targets are put in the
 //	shader-read layout at creation, the scope switcher's transition-out lands there, and
-//	r5_transfer_blit's tail restores it. Every one of those barriers ends on
+//	r5_pass_transfer's tail restores it. Every one of those barriers ends on
 //	FRAGMENT_SHADER/SHADER_SAMPLED_READ, so stating that pair as the "before" side forms a
 //	dependency chain with whichever of them touched the image last: an earlier attachment write,
 //	sample or transfer is ordered against this one through that chain, without each caller having
@@ -4096,6 +4095,16 @@ static r5_blit_side r5_active_frame_side()
 		vk_barrier::k_frame_color_layout, vk_barrier::k_frame_color_layout,
 		vk_barrier::k_frame_color_stage, vk_barrier::k_frame_color_stage,
 		vk_barrier::k_frame_color_write, vk_barrier::k_frame_color_resume};
+}
+
+//	A capture between two colour images: a texel copy where format and extent match, else the
+//	converting, scaling blit. The views name the same images as the sides.
+static void r5_capture_transfer(VkCommandBuffer cmd, VkImageView src_view, const r5_blit_side& src,
+                                VkImageView dst_view, const r5_blit_side& dst)
+{
+	const bool use_copy = RenderTargetsVK.FormatOf(src_view) == RenderTargetsVK.FormatOf(dst_view) &&
+	                      src.w == dst.w && src.h == dst.h;
+	r5_pass_transfer(cmd, src, dst, use_copy);
 }
 
 //	A transfer is illegal inside an open rendering scope, and every caller below returns the active
@@ -4133,7 +4142,7 @@ void CRender::RenderToTarget(RRT target)
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	//	Lazy frame open: a frame that has drawn nothing to the frame target yet
 	//	(e.g. no bloom set) still has it UNDEFINED; open and close it so the
-	//	blit's COLOR_ATTACHMENT_OPTIMAL source layout is true.
+	//	transfer's COLOR_ATTACHMENT_OPTIMAL source layout is true.
 	if (FrameLoopVK.OpenPendingFrameScope())
 		RenderScopeVK.End(cmd);
 	const VkImage active = FrameLoopVK.ActiveColorImage();
@@ -4141,7 +4150,7 @@ void CRender::RenderToTarget(RRT target)
 		return;
 
 	//	R4 copies the whole backbuffer into the selected $user$ target; the two targets differ in name
-	//	and consumer only, so one blit serves both. rtSVP needs no reversed restore blit: an SVP
+	//	and consumer only, so one transfer serves both. rtSVP needs no reversed restore blit: an SVP
 	//	frame's presentation is suppressed at Begin() (CRenderDeviceRenderR5::Begin) and recorded into
 	//	the offscreen final-frame target instead of an acquired swapchain image, so the scope camera's
 	//	view never reaches anything a player could see.
@@ -4152,7 +4161,8 @@ void CRender::RenderToTarget(RRT target)
 		return;
 
 	RenderScopeVK.End(cmd);
-	r5_transfer_blit(cmd, r5_active_frame_side(), r5_rest_side(capture_dst, RT->dwWidth, RT->dwHeight));
+	r5_capture_transfer(cmd, FrameLoopVK.ActiveColorView(), r5_active_frame_side(),
+		(VkImageView)RT->pRT, r5_rest_side(capture_dst, RT->dwWidth, RT->dwHeight));
 	r5_reopen_frame_scope(cmd);
 }
 
@@ -4178,7 +4188,7 @@ void CRender::CaptureFrameHistory()
 		return;
 
 	//	phase_ssfx_taa already refreshed rt_prev_color this frame from the
-	//	PRE-sharpen resolve, which is R4's own position for that copy; blitting
+	//	PRE-sharpen resolve, which is R4's own position for that copy; capturing
 	//	the composite source now would replace next frame's resolve input with
 	//	the SHARPENED image. The matrices below belong to this frame either way.
 	if (colour_history && !m_taa_history_fresh)
@@ -4197,7 +4207,8 @@ void CRender::CaptureFrameHistory()
 			return;
 
 		RenderScopeVK.End(cmd);
-		r5_transfer_blit(cmd, r5_rest_side(src_img, src->dwWidth, src->dwHeight),
+		r5_capture_transfer(cmd, (VkImageView)src->pRT, r5_rest_side(src_img, src->dwWidth, src->dwHeight),
+			(VkImageView)Target->rt_prev_color->pRT,
 			r5_rest_side(dst_img, Target->rt_prev_color->dwWidth, Target->rt_prev_color->dwHeight));
 		r5_reopen_frame_scope(cmd);
 	}

@@ -108,7 +108,7 @@ public:
     //       -> Load(key) and create the module; on a miss or a failure to create it, fall through
     //   Prepare(..., &closure); ComputeKey(...); Load/Compile/Store;
     //   RecordPrepared(fast, key, closure)   // after the .spv is on disk
-    //   ... FlushManifest() once after the batch / level shader load.
+    //   ... FlushManifest() once after the batch / level shader load, or FlushManifestBatched() per record.
     //
     // `outFastKey` is always set (0 only when the cache is disabled because the compiler identity is
     // unknown), so the miss path can record under it.
@@ -133,6 +133,12 @@ public:
     // too unless `quiet`, which the background pass uses for its periodic
     // in-pass flushes so a cold rebuild does not repeat it every few seconds.
     static void FlushManifest(bool quiet = false);
+
+    // Call once per new record: FlushManifest() only when 64 calls or 5 s have passed since the last write.
+    // Both files are rewritten whole, so a write per new shader is quadratic in the shader count on a cold
+    // cache. The rest is written by the FlushManifest() at the end of a level load, at level unload
+    // (StopRecipeWarm) and at Shutdown; a crash loses at most that.
+    static void FlushManifestBatched(bool quiet = false);
 
     // The include handler's VFS search: r3\<path> under $game_shaders$ first,
     // then the literal path. FALSE when neither exists. Shared by the handler
@@ -212,9 +218,9 @@ public:
     // tell a background replay from a request the game made.
     static bool OnRecipeThread();
 
-    // Cancels the pass and returns once the thread is idle again (it is not
-    // ended). Call before anything the compile callback reads goes away - level
-    // unload - and Shutdown does it for the compiler teardown.
+    // Cancels the pass, returns once the thread is idle again (it is not
+    // ended) and writes what is left to write. Call before anything the compile
+    // callback reads goes away - level unload.
     static void StopRecipeWarm();
 
     // End of the compiler's life: stop the recipe thread, flush the manifest

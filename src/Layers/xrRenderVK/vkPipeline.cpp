@@ -1368,11 +1368,33 @@ void VK_PipelineManager::PurgeModule(u64 module_uid)
 		m_compute_cache.erase(cit);
 	}
 
+	BumpPurgeEpoch(module_uid);
+}
+
+void VK_PipelineManager::BumpPurgeEpoch(u64 module_uid)
+{
 	//	Every writer of the epoch holds m_guard, so the slot write and the bump are one step as far as BuildStillValid (also under
 	//	m_guard) can tell.
 	const u64 epoch = m_purge_epoch.load(std::memory_order_relaxed);
 	m_recent_purges[epoch % k_recent_purges] = module_uid;
 	m_purge_epoch.store(epoch + 1, std::memory_order_release);
+}
+
+void VK_PipelineManager::DestroyRetired()
+{
+	for (VkPipeline p : m_retired_pipelines)
+		vkDestroyPipeline(HWVK.device, p, nullptr);
+	m_retired_pipelines.clear();
+}
+
+void VK_PipelineManager::OnDeviceReset()
+{
+	//	Written here as well as at level unload and Destroy(), which a crash or kill may never reach.
+	SaveDiskCache();
+
+	xrCriticalSectionGuard guard(m_guard);
+	DestroyRetired();
+	BumpPurgeEpoch(0);
 }
 
 std::unique_lock<std::shared_mutex> VK_PipelineManager::LockBuildGate(bool wait)
@@ -1629,11 +1651,11 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 
 void VK_PipelineManager::Invalidate()
 {
-	//	Level unload and device reset both land here. The pipelines are about to go, but the VkPipelineCache outlives them and holds
+	//	Level unload and shutdown land here. The pipelines are about to go, but the VkPipelineCache outlives them and holds
 	//	what the driver compiled this session: write it now rather than only at Destroy(), which a crash or kill never reaches.
 	SaveDiskCache();
 
-	//	PSO-miss classification summary: level unload, device reset and shutdown all land here. Cumulative since start; a state miss
+	//	PSO-miss classification summary: level unload and shutdown land here. Cumulative since start; a state miss
 	//	is a pipeline whose stage set was already built under other state.
 	{
 		const u32 state_misses = pso_state_misses.load(std::memory_order_relaxed);
@@ -1704,11 +1726,9 @@ void VK_PipelineManager::Invalidate()
 		m_stage_sets.clear();
 	}
 
-	//	Pipelines of modules destroyed since the last Invalidate. Safe here as for the live ones above: level unload and device
-	//	reset both run with the device idle.
-	for (VkPipeline p : m_retired_pipelines)
-		vkDestroyPipeline(HWVK.device, p, nullptr);
-	m_retired_pipelines.clear();
+	//	Pipelines of modules destroyed since they were last collected. Safe here as for the live ones above: level unload and
+	//	shutdown run with the device idle.
+	DestroyRetired();
 
 	for (auto& kv : m_compute_cache)
 		if (kv.second.pipeline)
@@ -1732,11 +1752,7 @@ void VK_PipelineManager::Invalidate()
 	//	for this to finish. m_reset_epoch first: a build that straddled this call must see it the moment it can see the purge epoch
 	//	move.
 	m_reset_epoch.fetch_add(1, std::memory_order_release);
-	{
-		const u64 epoch = m_purge_epoch.load(std::memory_order_relaxed);
-		m_recent_purges[epoch % k_recent_purges] = 0;
-		m_purge_epoch.store(epoch + 1, std::memory_order_release);
-	}
+	BumpPurgeEpoch(0);
 }
 
 // ---------------------------------------------------------------------------

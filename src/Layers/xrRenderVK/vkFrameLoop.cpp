@@ -14,7 +14,7 @@
 #include "vkIndirectRing.h" // IndirectRingVK.Flush
 #include "vkTexture.h" // TexturesVK.FlushVideoUploads
 #include "vkLog.h"
-#include "vkStreamline.h" // vk_sl_active
+#include "vkStreamline.h" // vk_sl_frame_token, vk_sl_frame_marker
 #include "vkWsi.h" // WsiVK
 #include "../xrRenderVK/vkDebugGate.h"
 #include <condition_variable>
@@ -229,6 +229,8 @@ void VK_FrameLoop::DestroyResources()
 //	external synchronisation: acquire (render thread) and present (worker) never overlap. The worker takes
 //	queue_guard like every other queue operation and touches nothing else (no frame-loop state, recovery
 //	flags or side-effecting logging). Its VkResult is handed back and classified on the render thread.
+//	With Streamline running, the job carries the frame's token and the worker sends the two present markers
+//	around the call, so they stay on the presenting thread and name the frame being presented.
 struct VK_FrameLoop::PresentWorker
 {
 	enum class State { Idle, Queued, Done };
@@ -245,6 +247,7 @@ struct VK_FrameLoop::PresentWorker
 	u32 image_index = 0;
 	bool timed = false;
 	bool acquire_suboptimal = false; // the frame's acquire reported SUBOPTIMAL; returned with the result
+	const void* frame_token = nullptr; // Streamline's token of the frame; null without Streamline
 	// Result, written under `m` before state becomes Done.
 	VkResult result = VK_SUCCESS;
 	u64 cpu_ticks = 0; // QPC ticks inside vkQueuePresentKHR including the queue_guard wait; 0 when not timed
@@ -264,6 +267,7 @@ static void r5_present_worker_main(VK_FrameLoop::PresentWorker* w)
 		const VkSemaphore wait = w->wait;
 		u32 image_index = w->image_index;
 		const bool timed = w->timed;
+		const void* const frame_token = w->frame_token;
 		lock.unlock();
 
 		VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -279,7 +283,9 @@ static void r5_present_worker_main(VK_FrameLoop::PresentWorker* w)
 			const u64 t_present = timed ? CPU::QPC() : 0;
 			{
 				xrCriticalSectionGuard queue_guard(HWVK.queue_guard);
+				vk_sl_frame_marker(u32(sl::PCLMarker::ePresentStart), frame_token);
 				res = WsiVK.QueuePresentKHR(HWVK.queue_graphics, &pi);
+				vk_sl_frame_marker(u32(sl::PCLMarker::ePresentEnd), frame_token);
 			}
 			if (timed)
 				ticks = CPU::QPC() - t_present;
@@ -296,21 +302,14 @@ static void r5_present_worker_main(VK_FrameLoop::PresentWorker* w)
 void VK_FrameLoop::StartPresentWorker()
 {
 	static const bool sync_requested = xrParams::HasFlag("vksyncpresent");
-	//	Streamline's Reflex/PCL present markers are bound to the frame id of the thread that presents, so a
-	//	session with Streamline active presents on the render thread, as does -vksyncpresent.
-	const char* why = nullptr;
 	if (sync_requested)
-		why = "-vksyncpresent was given";
-	else if (vk_sl_active())
-		why = "Streamline is active, its present markers hook the present call on the render thread";
-	if (why)
 	{
 		static bool s_reason_logged = false;
 		if (!s_reason_logged)
 		{
 			s_reason_logged = true;
 			RendererLog(ELogCategory::Presentation, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-				"VK: async present not used, %s; presents run on the render thread", why);
+				"VK: async present not used, -vksyncpresent was given; presents run on the render thread");
 			PROF_MSG_C("VK: async present not used, presenting on the render thread", 0xFF8800);
 		}
 		return;
@@ -372,6 +371,7 @@ void VK_FrameLoop::PostAsyncPresent(bool timed)
 		m_present->timed = timed;
 		//	BeginFrame resets the latch before it acquires, so the job carries this frame's value to its sync point.
 		m_present->acquire_suboptimal = s_acquire_suboptimal;
+		m_present->frame_token = vk_sl_frame_token();
 		m_present->state = State::Queued;
 	}
 	m_present->cv_job.notify_one();

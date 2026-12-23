@@ -1399,6 +1399,15 @@ private:
 	bool m_closed = false;
 };
 
+class CStreamReader;
+struct R5_Buffer;
+
+// dx10BufferUtils::CreateVertexBuffer / CreateIndexBuffer for bytes still in a
+// file: the next `size` bytes of `source` are read straight into the staging
+// slice (vkBufferUtils.cpp). The stream moves past them on failure too.
+HRESULT vk_create_vertex_buffer(R5_Buffer** out, CStreamReader& source, u32 size);
+HRESULT vk_create_index_buffer(R5_Buffer** out, CStreamReader& source, u32 size);
+
 // Move-only owner of a VkShaderModule made by VK_HW::CreateShaderModule.
 // Destruction goes through HWVK.DestroyShaderModule (record drop, pipeline
 // purge, and the in-flight-build deferral), never a raw vkDestroyShaderModule.
@@ -1792,7 +1801,7 @@ public:
 	VkDescriptorSet AllocSet0(const VK_Set0Layout& layout);
 
 	// Destroys every slot's Set-0 pools. The caller guarantees the device is idle
-	// (VK_PipelineManager::Invalidate: level unload / device reset, which also
+	// (VK_PipelineManager::Invalidate: level unload, which also
 	// retires the layouts the pools were sized for); DestroyResources does the
 	// same. Idempotent.
 	void DestroySet0Pools();
@@ -1819,8 +1828,8 @@ private:
 	// present and the sync point of the asynchronous one. acquire_suboptimal: the frame's acquire reported
 	// SUBOPTIMAL.
 	void HandlePresentResult(VkResult res, bool acquire_suboptimal);
-	// Starts or stops the worker thread. StartPresentWorker starts it unless -vksyncpresent or an automatic
-	// synchronous case applies, and logs why it stays off.
+	// Starts or stops the worker thread. StartPresentWorker starts it unless -vksyncpresent was given, and logs
+	// that it stays off.
 	void StartPresentWorker();
 	void StopPresentWorker();
 	// Created in Create(), joined in Destroy(). Replaced only while loader threads are stopped (a recreate or

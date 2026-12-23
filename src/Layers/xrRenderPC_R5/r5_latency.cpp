@@ -22,6 +22,8 @@ LPCSTR reflex_mode_name(VK_ReflexMode mode)
 void apply_reflex_mode(u32 token)
 {
 	const VK_ReflexMode mode = VK_ReflexMode(token);
+	//	The present worker sends latency markers, and Streamline does not allow setting the options next to them.
+	FrameLoopVK.WaitAsyncPresentIdle();
 	if (!vk_reflex_set_mode(mode))
 	{
 		Msg("! NV Streamline : Unable to set the Reflex option.");

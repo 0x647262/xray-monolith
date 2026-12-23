@@ -187,9 +187,6 @@ bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
 	R5_SpvOutcome out;
 	const HRESULT hr = r5_acquire_spv({name, (LPCSTR)file->pointer(), u32(file->length()), "main", target, defines},
 	                                  consume, out);
-	//	Flushed here: only CRender::shader_compile's records have a later flush of their own.
-	if (out.recorded)
-		VK_ShaderCache::FlushManifest();
 	if (!out.have_spv)
 	{
 		const xr_string& log = out.compiled ? out.compile_log : out.prepare_log;
@@ -198,6 +195,9 @@ bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
 	}
 	//	Only a request that produced SPIR-V is worth asking for again.
 	VK_ShaderCache::RecordRecipe(name, name, ext, target, "main", defines);
+	//	Flushed here: only CRender::shader_compile's records have a later flush of their own.
+	if (out.recorded)
+		VK_ShaderCache::FlushManifestBatched();
 	return SUCCEEDED(hr);
 }
 
@@ -326,8 +326,12 @@ void r5_shader_recipes_start_background()
 	//	Never initialises the compiler: a level load that got here without one has
 	//	no shaders to speak of, and starting DXC from a background request would
 	//	race the teardown that ends it.
-	if (ShaderCompilerVK.IsLoaded())
-		VK_ShaderCache::StartRecipeWarm(&r5_recipe_compile);
+	if (!ShaderCompilerVK.IsLoaded())
+		return;
+	//	The load is over: write what the batching still holds. The pass writes at its own end, minutes away on
+	//	a cold cache.
+	VK_ShaderCache::FlushManifest();
+	VK_ShaderCache::StartRecipeWarm(&r5_recipe_compile);
 }
 
 //////////////////////////////////////////////////////////////////////////

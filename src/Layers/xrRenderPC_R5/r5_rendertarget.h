@@ -43,6 +43,8 @@ struct R5LightConstNames
 	shared_str m_WVP, m_shadow, m_texgen, m_texgen_J, m_P, m_lmap;
 	shared_str screen_res, pos_decompression_params, ssfx_shadow_bias, sss_id;
 	shared_str vMinBounds, vMaxBounds, FrustumClipPlane;
+	shared_str c_proj, m_inv_view, ssfx_lightsetup_1, ssfx_florafixes_2, L_sun_color;
+	shared_str m_inv_V, eye_position;
 
 	void init()
 	{
@@ -63,6 +65,13 @@ struct R5LightConstNames
 		vMinBounds = "vMinBounds";
 		vMaxBounds = "vMaxBounds";
 		FrustumClipPlane = "FrustumClipPlane";
+		c_proj = "c_proj";
+		m_inv_view = "m_inv_view";
+		ssfx_lightsetup_1 = "ssfx_lightsetup_1";
+		ssfx_florafixes_2 = "ssfx_florafixes_2";
+		L_sun_color = "L_sun_color";
+		m_inv_V = "m_inv_V";
+		eye_position = "eye_position";
 	}
 
 	void clear() { *this = R5LightConstNames(); }
@@ -548,8 +557,8 @@ public:
 	//	VK_FORMAT_B8G8R8A8_UNORM unconditionally, vkSH_RT.cpp) and stops matching the swapchain when
 	//	CreateSwapchain negotiates VK_FORMAT_R8G8B8A8_UNORM. RenderTargetsVK.Destroy()/ImageOf()/
 	//	FormatOf()/ExtentOf() are its whole lifecycle and metadata surface. Never sampled by a shader:
-	//	PDA/SVP capture (RenderToTarget) and the screenshot mirror only copy it via
-	//	r5_transfer_blit/vkCmdCopyImage, so it carries no CTexture/$user$ registry entry.
+	//	PDA/SVP capture (RenderToTarget) and the screenshot mirror only transfer from it
+	//	(vkCmdCopyImage or a blit), so it carries no CTexture/$user$ registry entry.
 	VkImageView rt_frame = VK_NULL_HANDLE;
 
 	//	Edge length of sun cascade c's map. Under o.ssfx_core each cascade has

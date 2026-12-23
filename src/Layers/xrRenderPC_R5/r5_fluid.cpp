@@ -867,7 +867,7 @@ namespace
 		s_visible_count = 0;
 		s_culled_count = 0;
 
-		// Sector reachability, gathered ONCE per frame (gather_sector_casters in r5.h is the per-LIGHT
+		// Sector reachability, gathered ONCE per frame (r5_gather_casters in r5_smap.cpp is the per-LIGHT
 		// analogue of this TraverseSectors call shape; this one is per camera, since fluid volumes have no
 		// light-specific frustum).
 		const bool have_sectors = RImplementation.pLastSector != nullptr;

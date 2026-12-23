@@ -430,11 +430,11 @@ public:
 	// Retires every cached pipeline built from the module with this VK_HW::ModuleUid, so nothing keeps naming a destroyed module.
 	// Called by VK_HW when a module is destroyed or its handle value is handed out again. The VkPipelines are not destroyed here
 	// (the module may be destroyed while frames that bind its pipelines are in flight) but parked and freed by
-	// Invalidate()/Destroy(), which run with the device idle.
+	// Invalidate()/OnDeviceReset()/Destroy(), which run with the device idle.
 	void PurgeModule(u64 module_uid);
 
 	// Bumped by every path that retires pipelines or the objects they name: PurgeModule (a module destroyed, or its handle value
-	// handed out again), Invalidate (level unload / device reset) and Destroy. A caller-side memo that holds a VK_PipelineKey, an
+	// handed out again), Invalidate (level unload), OnDeviceReset and Destroy. A caller-side memo that holds a VK_PipelineKey, an
 	// Entry or a raw VkPipeline compares this against the value it last saw and drops all three on a mismatch: the raw
 	// VkShaderModule handles in the key are recyclable, so a key match alone does not prove the entry still describes live objects.
 	u64 PurgeEpoch() const { return m_purge_epoch.load(std::memory_order_acquire); }
@@ -448,16 +448,22 @@ public:
 
 	void Destroy();
 
-	// Drop every pipeline and layout but keep the VkPipelineCache. For level unload and device reset: attachment formats and the
-	// declarations the keys name can change.
+	// Drop every pipeline and layout but keep the VkPipelineCache. For level unload: the level's shader modules and constant
+	// tables are going.
 	void Invalidate();
+
+	// Device reset: the device, the layouts and the surviving shader modules stay, and a key holds the attachment formats and
+	// the declaration's identity, so the cached pipelines stay right. Saves the VkPipelineCache, destroys the pipelines of the
+	// modules purged so far and moves the purge epoch, so caller-side memos are dropped as after Invalidate(). The device is
+	// idle.
+	void OnDeviceReset();
 
 	// VkPipelineCache disk round-trip: the Vulkan warm start. The file name carries vendor / device / pipelineCacheUUID and the
 	// blob header is checked against them before vkCreatePipelineCache, so a stale or foreign blob is a cold start. The file read
 	// runs outside m_guard.
 	void LoadDiskCache();
 	// Writes the cache file through a temp file and an atomic rename, so a kill mid-write keeps the previous file. A no-op when
-	// nothing was built since the last save. Called from Destroy(), Invalidate() (level unload and device reset) and by
+	// nothing was built since the last save. Called from Destroy(), Invalidate() (level unload), OnDeviceReset() and by
 	// CRender::PrewarmPipelines' caller once the warm-up is done.
 	void SaveDiskCache();
 
@@ -720,8 +726,12 @@ private:
 	xrCriticalSection m_stage_set_guard;
 	//	Inserts a built pipeline's stage-set hash; true = already present (state miss). Bumps the matching pso_* counter.
 	bool NoteStageSet(u64 stage_set_hash);
-	//	Pipelines of purged modules, destroyed by Invalidate() (device idle).
+	//	Pipelines of purged modules, destroyed by Invalidate() or OnDeviceReset() (device idle).
 	xr_vector<VkPipeline> m_retired_pipelines;
+	//	Both with m_guard held. DestroyRetired needs the device idle.
+	void DestroyRetired();
+	//	`module_uid` is the one module the bump retired, 0 when it retired no single one.
+	void BumpPurgeEpoch(u64 module_uid);
 
 	//	See PurgeEpoch(). Written under m_guard, read lock-free on the draw path.
 	std::atomic<u64> m_purge_epoch{0};
@@ -731,7 +741,7 @@ private:
 	//	  m_build_gate -> { VK_HW::m_module_records_guard,
 	//	                    m_guard (-> VK_SamplerCache::m_canon_guard),
 	//	                    VK_HW::m_retired_modules_guard }
-	//	The gate is shared for every build. It is held exclusively by Invalidate() (level unload, device reset, Destroy) and by
+	//	The gate is shared for every build. It is held exclusively by Invalidate() (level unload, Destroy) and by
 	//	the flush of retired shader modules (LockBuildGate: it waits when forced, else try-locks). The braced locks are
 	//	siblings: none is held while another is taken. m_cache_rw, where used, precedes m_guard.
 	std::shared_mutex m_build_gate;

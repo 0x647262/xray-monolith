@@ -16,6 +16,7 @@
 #include "../xrRenderVK/vkDebugGate.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
 #include <atomic>
+#include "../../xrCore/stream_reader.h"
 
 namespace
 {
@@ -35,7 +36,9 @@ namespace
 std::atomic<u32> s_demoted{0};
 std::atomic<u64> s_demoted_bytes{0};
 
-HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkBufferUsageFlags usage)
+//	The contents are `data`, or the next `size` bytes of `stream`; with neither they are undefined.
+HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, CStreamReader* stream, u32 size,
+                                VkBufferUsageFlags usage)
 {
 	if (!out || 0 == size)
 		return E_FAIL;
@@ -162,7 +165,7 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 	wrapper->size = size;
 
 	//	A null source is legal and leaves the contents undefined, as in D3D.
-	if (!data)
+	if (!data && !stream)
 	{
 		*out = wrapper;
 		return S_OK;
@@ -182,7 +185,11 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 		xr_delete(wrapper);
 		return E_FAIL;
 	}
-	memcpy(slice.mapped, data, size);
+	//	The slice is write-combined memory: both of these only write it.
+	if (data)
+		memcpy(slice.mapped, data, size);
+	else
+		stream->r(slice.mapped, size);
 	HWVK.StagingFlush(slice);
 
 	HRESULT hr = S_OK;
@@ -227,7 +234,27 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, u32 size, VkB
 	}
 	return hr;
 }
+
+HRESULT r5_create_static_buffer_from_stream(R5_Buffer** out, CStreamReader& source, u32 size, VkBufferUsageFlags usage)
+{
+	const u32 start = source.tell();
+	const HRESULT hr = r5_create_static_buffer(out, nullptr, &source, size, usage);
+	//	A creation that failed before the copy has not consumed the bytes.
+	if (source.tell() == start)
+		source.advance(int(size));
+	return hr;
+}
 } // namespace
+
+HRESULT vk_create_vertex_buffer(R5_Buffer** out, CStreamReader& source, u32 size)
+{
+	return r5_create_static_buffer_from_stream(out, source, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+}
+
+HRESULT vk_create_index_buffer(R5_Buffer** out, CStreamReader& source, u32 size)
+{
+	return r5_create_static_buffer_from_stream(out, source, size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+}
 
 //	The engine takes and drops these from several threads (a model built on a loader thread while the
 //	render thread drops the last mesh of another), so the count is interlocked.
@@ -275,12 +302,12 @@ HRESULT CreateVertexBuffer(ID3DVertexBuffer** ppBuffer, const void* pData, UINT 
 {
 	//	bImmutable is ignored: every static buffer here is device-local and written once through
 	//	staging. A caller that must rewrite one needs the dynamic streams.
-	return r5_create_static_buffer(ppBuffer, pData, DataSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	return r5_create_static_buffer(ppBuffer, pData, nullptr, DataSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 }
 
 HRESULT CreateIndexBuffer(ID3DIndexBuffer** ppBuffer, const void* pData, UINT DataSize, bool /*bImmutable*/)
 {
-	return r5_create_static_buffer(ppBuffer, pData, DataSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+	return r5_create_static_buffer(ppBuffer, pData, nullptr, DataSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
 }
 } // namespace dx10BufferUtils
 

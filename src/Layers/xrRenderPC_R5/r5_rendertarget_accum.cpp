@@ -605,9 +605,8 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float atlas, const R5SmapRec
 	//	The body's globals. A table built by direct reflection has no handler for names the
 	//	standard mapping does not own, so each is uploaded by name; names the body does not
 	//	declare are skipped.
-	RCache.set_c("m_inv_V", Device.mInvView);
-	RCache.set_c("eye_position", Device.vCameraPosition.x, Device.vCameraPosition.y,
-	             Device.vCameraPosition.z, 1.f);
+	RCache.set_c(N.m_inv_V, Device.mInvView);
+	RCache.set_c(N.eye_position, Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, 1.f);
 	r5_accum_set_corpus_constants();
 
 	RCache.set_VS(g_vol_lv_vs);

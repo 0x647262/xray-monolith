@@ -24,7 +24,6 @@ struct VK_UpscaleFrame;
 
 //	True when Streamline was started for this run. False costs one DLL probe and one GPU enumeration.
 bool vk_sl_startup();
-bool vk_sl_active();
 
 //	Extension names Streamline asks for. The caller adds the ones the loader or device advertises and
 //	skips names it already has. Empty when Streamline is not active. The device list never holds the timeline
@@ -100,4 +99,8 @@ bool vk_reflex_set_mode(VK_ReflexMode mode);
 void vk_sl_frame_begin();                    //	once per engine frame: takes the frame token the calls below use
 void vk_sl_sleep();                          //	Reflex's sleep, before the simulation starts
 void vk_sl_marker(u32 pcl_marker);           //	numeric value of Streamline's PCLMarker, the type the engine already passes
+//	For a present made on another thread: the render thread takes the frame's token when it hands the present
+//	over, and the presenting thread marks against it, since the engine may have taken the next one by then.
+const void* vk_sl_frame_token();             //	null when there is nothing to mark
+void vk_sl_frame_marker(u32 pcl_marker, const void* frame_token);
 bool vk_sl_is_ping_message(u32 window_message); //	the window message that asks for a latency ping

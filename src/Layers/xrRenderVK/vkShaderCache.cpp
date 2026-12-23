@@ -1397,12 +1397,6 @@ static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
     // Unsupported results do not count: a compiler that declines one shader still compiles the rest.
     u32 transientRun = 0;
     static const u32 R5_RECIPE_TRANSIENT_RUN_LIMIT = 8;
-    // The manifest and recipe files are rewritten whole; flush in batches rather
-    // than once per compiled shader.
-    u32 unflushed = 0;
-    CTimer sinceFlush;
-    sinceFlush.Start();
-
     for (const VK_ShaderRecipe& recipe : list)
     {
         if (s_warm.cancel.load(std::memory_order_acquire))
@@ -1421,7 +1415,7 @@ static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
         switch (result)
         {
         case VK_RecipeResult::Cached: ++cached; break;
-        case VK_RecipeResult::Compiled: ++compiled; ++unflushed; break;
+        case VK_RecipeResult::Compiled: ++compiled; VK_ShaderCache::FlushManifestBatched(true); break;
         case VK_RecipeResult::Failed: ++failed; r5_recipes_drop(recipe.id); break;
         case VK_RecipeResult::Transient: ++transient; break;
         case VK_RecipeResult::Unsupported: ++unsupported; break;
@@ -1431,12 +1425,6 @@ static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
         {
             abortedOnTransient = true;
             break;
-        }
-        if (unflushed && (unflushed >= 64 || sinceFlush.GetElapsed_ms() >= 5000))
-        {
-            VK_ShaderCache::FlushManifest(true);
-            unflushed = 0;
-            sinceFlush.Start();
         }
     }
     VK_ShaderCache::FlushManifest(); // also writes the recipe file when drops or the session stamps changed it
@@ -1534,6 +1522,9 @@ void VK_ShaderCache::StopRecipeWarm()
     s_warm.wantRun = false;
     s_warm.cancel.store(true, std::memory_order_release);
     s_warm.cv.wait(lock, [] { return !s_warm.running; });
+    lock.unlock();
+    // Also the end of a load that stopped short: what the batching still holds goes out here.
+    FlushManifest();
 }
 
 // Ends the thread itself. Only Shutdown does: from here the next StartRecipeWarm
@@ -1561,8 +1552,24 @@ static void r5_recipe_thread_end()
 }
 
 // ---------------------------------------------------------------------------
+// FlushManifestBatched's bounds, and what has passed since the last write.
+static constexpr u32 R5_MANIFEST_BATCH_RECORDS = 64;
+static constexpr u64 R5_MANIFEST_BATCH_MS = 5000;
+static std::atomic<u32> s_manifestUnflushed{0};
+static std::atomic<u64> s_manifestFlushTick{0};
+
+void VK_ShaderCache::FlushManifestBatched(bool quiet)
+{
+    const u32 unflushed = s_manifestUnflushed.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (unflushed >= R5_MANIFEST_BATCH_RECORDS ||
+        ::GetTickCount64() - s_manifestFlushTick.load(std::memory_order_relaxed) >= R5_MANIFEST_BATCH_MS)
+        FlushManifest(quiet);
+}
+
 void VK_ShaderCache::FlushManifest(bool quiet)
 {
+    s_manifestUnflushed.store(0, std::memory_order_relaxed);
+    s_manifestFlushTick.store(::GetTickCount64(), std::memory_order_relaxed);
     // The recipe file has nothing to do with the compiler, so it goes first,
     // before the identity check below.
     r5_recipes_flush(OnRecipeThread());

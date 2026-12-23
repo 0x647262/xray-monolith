@@ -1312,8 +1312,8 @@ void CRenderTarget::menu_distort_composite()
 		return;
 	}
 
-	//	Degrade: raw copy of rt_menu_color onto this frame's active target, R4's rtPDA/rtSVP blit shape (r5_transfer_blit,
-	//	factored out for this kind of reuse; see its header). FrameLoopVK.ActiveColorView()/ActiveColorImage() rather than
+	//	Degrade: raw copy of rt_menu_color onto this frame's active target, R4's rtPDA/rtSVP blit shape
+	//	(r5_transfer_blit). FrameLoopVK.ActiveColorView()/ActiveColorImage() rather than
 	//	a raw HWVK.swapchain_views/images[image_index] read, as every other frame-target consumer in this file: the menu
 	//	compositor runs only with no level loaded, never on a presentation-suppressed frame, but the active-target
 	//	accessors resolve correctly in both modes. The active target is always COLOR_ATTACHMENT_OPTIMAL here regardless
