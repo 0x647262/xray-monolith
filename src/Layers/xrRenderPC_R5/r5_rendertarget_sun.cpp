@@ -287,6 +287,7 @@ void CRenderTarget::phase_smap_minmax_build()
 		}))
 		return;
 
+	R5_GPU_SUBZONE("smap/minmax");
 	r5_minmax_reduce(rt_smap_minmax, g_r5_minmax.tex[R5_MINMAX_NEAR]);
 	m_smap_minmax_generated = TRUE;
 }

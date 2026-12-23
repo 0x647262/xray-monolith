@@ -4152,6 +4152,7 @@ void CRender::RenderToTarget(RRT target)
 	if (VK_NULL_HANDLE == capture_dst)
 		return;
 
+	R5_GPU_SUBZONE("frame/capture");
 	RenderScopeVK.End(cmd);
 	r5_capture_transfer(cmd, FrameLoopVK.ActiveColorView(), r5_active_frame_side(),
 		(VkImageView)RT->pRT, r5_rest_side(capture_dst, RT->dwWidth, RT->dwHeight));

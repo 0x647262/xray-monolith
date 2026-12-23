@@ -157,6 +157,7 @@ void CRenderTarget::phase_occq()
 	if (VK_NULL_HANDLE == cmd || !rt_Depth || !rt_Position || !rt_Color || !rt_Heat || !rt_MotionVectors)
 		return;
 
+	R5_GPU_SUBZONE("occq/hulls");
 	const u32 frame = Device.dwFrame;
 	//	One overflow line per call: every remaining face of a full slot would repeat it.
 	bool warned_overflow = false;

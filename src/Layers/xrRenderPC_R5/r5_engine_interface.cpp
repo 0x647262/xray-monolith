@@ -273,6 +273,8 @@ public:
 	// this backend binds no other texture.
 	virtual void Render(ImDrawData* data)
 	{
+		if (!data || !data->Valid || 0 == data->CmdListsCount)
+			return;
 		// The timeline window shows its own draw cost through this scope
 		const u32 scope = ps_r__gpu_timeline ? GpuPhaseTimerVK.BeginScope(L"imgui") : gpu_timeline::no_scope;
 		//	The profiler's GPU timeline is independent of the gpu_timeline window.
@@ -288,9 +290,6 @@ public:
 
 	void DrawData(ImDrawData* data)
 	{
-		if (!data || !data->Valid || 0 == data->CmdListsCount)
-			return;
-
 		EnsureFontResources();
 		if (!m_shader || !m_geom)
 			return;

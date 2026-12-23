@@ -268,6 +268,7 @@ void r5_output_grade_apply()
 	VkImage swap = FrameLoopVK.ActiveColorImage();
 	if (VK_NULL_HANDLE == cmd || VK_NULL_HANDLE == swap)
 		return;
+	R5_GPU_SUBZONE("output/grade");
 
 	const VkExtent2D active_extent = RenderTargetsVK.ExtentOf(active_view);
 	const u32 w = active_extent.width, h = active_extent.height;

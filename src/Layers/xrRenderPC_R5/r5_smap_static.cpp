@@ -284,6 +284,7 @@ void CRender::smap_static_join()
 {
 	if (!m_lightpf_pending)
 		return;
+	PROF_EVENT("R5::LightCasterJoin", PROF_CAT(Wait));
 	m_lightpf_tasks.wait();
 	m_lightpf_pending = false;
 }
@@ -432,6 +433,7 @@ void CRender::smap_static_prefetch()
 		m_lightpf_tasks.run(
 		    [this, i]()
 		    {
+			    PROF_EVENT("R5::LightCasterPrefetch", PROF_CAT(Visibility));
 			    R5LightWalkJob& J = m_lightpf_jobs[i];
 			    r5_gather_casters(*this, J.seed, J.F, J.vBase, J.xform, J.casters, &J.trav, pOutdoorSector,
 			                      &J.outdoor_reached, J.frustums, J.scratch);

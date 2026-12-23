@@ -461,6 +461,7 @@ static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32
 
 	auto drain = [&](Partial& mine)
 	{
+		PROF_EVENT("R5::WarmDrain", PROF_CAT(Streaming));
 		for (;;)
 		{
 			if (stop.load(std::memory_order_relaxed))
@@ -512,7 +513,10 @@ static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32
 		for (u32 w = 1; w < thread_count; ++w)
 			group.run([&drain, &partial, w]() { drain(partial[w]); });
 		drain(partial[0]);
-		joiner.join();
+		{
+			PROF_EVENT("R5::WarmJoin", PROF_CAT(Wait));
+			joiner.join();
+		}
 	}
 	else
 		drain(partial[0]);
@@ -1536,6 +1540,7 @@ struct R5LevelWarm
 
 void CRender::PrewarmPipelines()
 {
+	PROF_EVENT("R5::PrewarmPipelines", PROF_CAT(Streaming));
 	//	Budget and on/off switch, in milliseconds of load time; 0 is off. A pre-warm that doubles level load is
 	//	a worse trade than the hitch it removes, so the walk stops at the budget and logs how far it got. A
 	//	cold VkPipelineCache is the expensive case; the next load of the same level reads the driver's blobs
@@ -1614,6 +1619,7 @@ static void r5_prof_level_msg([[maybe_unused]] const char* what, [[maybe_unused]
 
 void CRender::level_Load(IReader* fs)
 {
+	PROF_EVENT("R5::LevelLoad", PROF_CAT(Streaming));
 	r5_prof_level_msg("R5: level load", 0x58D68D);
 	//	History consumers (legacy mblur, SSFX mblur, TAA) must not reproject
 	//	across a level transition: an m_prev_full surviving from the outgoing
@@ -1840,6 +1846,7 @@ void CRender::level_Load(IReader* fs)
 
 void CRender::level_Unload()
 {
+	PROF_EVENT("R5::LevelUnload", PROF_CAT(Streaming));
 	//	The recipe pass reads the VFS the level's mounts feed and must not outlive
 	//	them. It only cancels between shaders, so this waits out one compile at most.
 	//	Ahead of the early returns: a pass belongs to a load, not to b_loaded.

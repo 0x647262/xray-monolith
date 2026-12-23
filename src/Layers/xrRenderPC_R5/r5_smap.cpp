@@ -221,7 +221,10 @@ void CRender::sun_cull_join()
 	r5_rain_walk_state.join();
 	if (!m_sun_cull_pending)
 		return;
-	m_smap_tasks.wait();
+	{
+		PROF_EVENT("R5::SunCullJoin", PROF_CAT(Wait));
+		m_smap_tasks.wait();
+	}
 	m_sun_cull_pending = false;
 	m_sun_cull_collected = true;
 }
@@ -247,11 +250,13 @@ void CRender::sun_cull_begin()
 		if (m_sun_redraw_mask & (1u << c))
 			m_smap_tasks.run([this, c]() { sun_cascade_collect(c, m_sun_work[c]); });
 	}
-	m_sun_cull_pending = true;
+	//	Nothing was spawned when every cascade keeps its map, so there is nothing to join.
+	m_sun_cull_pending = 0 != m_sun_redraw_mask;
 }
 
 void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 {
+	PROF_EVENT("R5::SunCascadeCollect", PROF_CAT(Visibility));
 	W.n = R5CascadeWork::Counters{};
 	W.draws.clear();
 	W.cand.clear();
@@ -694,6 +699,8 @@ void CRender::render_scene_smap()
 	VK_GpuPhaseScope gpu_phase(R5P_smap, r5_phase_wname(R5P_smap));
 	//	And on the profiler's "Vulkan Graphics" timeline, independently of -dxdebug / gpu_timeline.
 	R5ProfPhase prof_phase(R5P_smap);
+	if (RenderDebug::MarkersEnabled())
+		r5_phase_marker(R5P_smap);
 	SunSmapStats stats;
 	m_smap_dyn_draws = 0;
 

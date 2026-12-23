@@ -744,6 +744,7 @@ void r5_bus_phase(u32 stage)
 	xr_vector<bus_pass_run>& runs = g_runs[stage];
 	if (runs.empty() || !FrameLoopVK.m_frame_valid || !bus_geom_ensure())
 		return;
+	R5_GPU_SUBZONE("bus/passes");
 
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	CRT* const scene = bus_scene(stage);

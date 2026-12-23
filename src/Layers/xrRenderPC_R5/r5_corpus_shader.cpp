@@ -114,9 +114,13 @@ HRESULT r5_acquire_spv(const R5_SpvRequest& request, const R5_SpvConsumer& consu
 	//	generation see the same retained bytes.
 	xr_string prepared;
 	VK_IncludeClosure closure;
-	const HRESULT hr_prep = ShaderCompilerVK.Prepare(request.name, request.source, request.source_len, request.entry,
-	                                                 request.target, request.defines, prepared, &out.prepare_log,
-	                                                 &closure);
+	HRESULT hr_prep;
+	{
+		//	Not inside Prepare: the content of vkShaderCompiler.cpp is part of the shader cache key.
+		PROF_EVENT("VK::PrepareDXC", PROF_CAT(Rendering));
+		hr_prep = ShaderCompilerVK.Prepare(request.name, request.source, request.source_len, request.entry,
+		                                   request.target, request.defines, prepared, &out.prepare_log, &closure);
+	}
 	if (FAILED(hr_prep))
 		return hr_prep;
 

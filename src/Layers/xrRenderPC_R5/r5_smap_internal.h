@@ -349,7 +349,10 @@ struct R5RainWalk
 	void join()
 	{
 		if (pending)
+		{
+			PROF_EVENT("R5::RainWalkJoin", PROF_CAT(Wait));
 			task.wait();
+		}
 		pending = false;
 	}
 };

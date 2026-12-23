@@ -1357,7 +1357,9 @@ public:
 	//	first connected frame; every other query (VMA budget, residency telemetry, which takes its owner lock) runs
 	//	only while a viewer is connected. edge_wait/acquire/submit/present are filled whenever
 	//	RenderDebug::Enabled() or xrProfiler::IsConnected() (VK_FrameLoop).
-	static void PlotFrameTelemetry()
+	//	`offscreen`: a second viewport (scope) frame. It is plotted like any other and marked by VK/SVP Frame, except for
+	//	the acquire and present times, since it does neither.
+	static void PlotFrameTelemetry(bool offscreen)
 	{
 		static bool s_plots_configured = false;
 		if (!s_plots_configured)
@@ -1368,6 +1370,7 @@ public:
 			PROF_PLOT_CONFIG("VK/VRAM Target", PlotFormat::Memory, true, false, 0);
 			PROF_PLOT_CONFIG("VK/VRAM Raw Budget", PlotFormat::Memory, true, false, 0);
 			PROF_PLOT_CONFIG("VK/PSO Cache Hit %", PlotFormat::Percentage, false, false, 0);
+			PROF_PLOT_CONFIG("VK/SVP Frame", PlotFormat::Number, true, false, 0);
 			PROF_PLOT_CONFIG("draws", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("polys", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Scene Visuals Tested", PlotFormat::Number, false, true, 0);
@@ -1447,6 +1450,8 @@ public:
 		const R5_ConstantSwitchCounters cs = r5_take_constant_switch_counters();
 		if (!xrProfiler::IsConnected())
 			return;
+
+		PROF_PLOT("VK/SVP Frame", offscreen ? 1 : 0);
 
 		// Geometry / draws
 		PROF_PLOT("draws", RCache.stat.calls);
@@ -1542,9 +1547,12 @@ public:
 		// Frame pacing (ms)
 		const double to_ms = 1000.0 / double(CPU::qpc_freq);
 		PROF_PLOT_F("VK/Wait (ms)", double(FrameLoopVK.edge_wait) * to_ms);
-		PROF_PLOT_F("VK/Acquire (ms)", double(FrameLoopVK.edge_acquire) * to_ms);
 		PROF_PLOT_F("VK/Submit (ms)", double(FrameLoopVK.edge_submit) * to_ms);
-		PROF_PLOT_F("VK/Present (ms)", double(FrameLoopVK.edge_present) * to_ms);
+		if (!offscreen)
+		{
+			PROF_PLOT_F("VK/Acquire (ms)", double(FrameLoopVK.edge_acquire) * to_ms);
+			PROF_PLOT_F("VK/Present (ms)", double(FrameLoopVK.edge_present) * to_ms);
+		}
 		VK_FrameLoop::PresentPlot present_plot;
 		if (FrameLoopVK.TakePresentPlot(present_plot))
 		{
@@ -1602,7 +1610,7 @@ public:
 			gpu_timeline::frame_presented();
 #if XR_PROFILER_ENABLED
 		if (submitted)
-			PlotFrameTelemetry();
+			PlotFrameTelemetry(0 != was_offscreen);
 #endif
 		const BOOL mirror_submitted = submitted && !was_offscreen;
 		r5_screenshot_mirror_commit(mirror_submitted);

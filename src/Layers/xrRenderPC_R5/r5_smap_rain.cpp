@@ -81,6 +81,7 @@ static void r5_rain_walk_setup(CSector_R5* seed, const Fvector& eye, const Fmatr
 //	for that gap to matter far more than for a spot/point light's narrow cone.
 static void r5_rain_walk_collect(const CRender& R)
 {
+	PROF_EVENT("R5::RainWalk", PROF_CAT(Visibility));
 	R5LightWalkJob& J = r5_rain_walk_state.job;
 	r5_rain_walk_state.gathered = r5_gather_casters(R, J.seed, J.F, J.vBase, J.xform, J.casters, &J.trav, nullptr, nullptr,
 	                                         J.frustums, J.scratch);
