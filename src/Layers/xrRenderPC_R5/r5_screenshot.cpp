@@ -8,6 +8,8 @@
 #include "r5_engine_interface_internal.h"
 #include "../xrRenderVK/vkBarrier.h"
 #include "../../xrEngine/XR_IOConsole.h"
+#include "../../xrEngine/CameraManager.h"
+#include "../../xrEngine/FDemoRecord.h"
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "r5_create_shader.h"
 #include "r5_corpus_shader.h"
@@ -54,13 +56,14 @@
 //
 //	R5 keeps a device-local mirror of the latest submitted pre-grade frame (s_mirror_pregrade), refreshed
 //	by r5_screenshot_mirror_update_pregrade() in CRenderDeviceRenderR5::End() only on frames something
-//	wants it (r5_screenshot_mirror_wanted(): an armed async latch, a queued screenshot, or the main
-//	menu's save-game thumbnail settle window), so steady-state gameplay records no copy. Every public
-//	entry point (ScreenshotImpl, TakeScreenshot, ScreenshotAsyncEnd) reads the mirror synchronously, at
-//	call time, through a standalone one-shot command buffer (HWVK.upload_pool + the upload timeline
-//	semaphore, the API the load-time uploads use): no parking, no frame-count bookkeeping, independent of
-//	where in the frame the caller runs. While a screenshot wants the mirror the GPU cost is one
-//	device-local vkCmdCopyImage per frame; host-visible staging is allocated only per request.
+//	wants it (r5_screenshot_mirror_wanted(): an armed async latch, a queued screenshot, the main
+//	menu's save-game thumbnail settle window, or a running demo_record), so steady-state gameplay
+//	records no copy. Every public entry point (ScreenshotImpl, TakeScreenshot, ScreenshotAsyncEnd) reads
+//	the mirror synchronously, at call time, through a standalone one-shot command buffer
+//	(HWVK.upload_pool + the upload timeline semaphore, the API the load-time uploads use): no parking, no
+//	frame-count bookkeeping, independent of where in the frame the caller runs. While the mirror is wanted
+//	the GPU cost is one device-local vkCmdCopyImage per frame; host-visible staging is allocated only per
+//	request.
 //
 //	The mirror holds the LAST PRESENTED frame, the one on screen the instant Screenshot() runs. A capture
 //	parked to the current frame's End() would be wrong for the gamesave thumbnail: CMainMenu::OnFrame
@@ -73,7 +76,8 @@
 //	the request runs against it (r5_screenshot_service_pending). The captured frame is the one being
 //	presented when the key was handled or the next one, never an older one. The save-game thumbnail does
 //	not queue: its settle window is visible to the renderer through the main menu's flag, so the mirror
-//	is already current when CMainMenu::OnFrame calls Screenshot().
+//	is already current when CMainMenu::OnFrame calls Screenshot(). Neither does demo_record, see
+//	r5_demo_record_active().
 //
 //	WRITERS. D3DX11SaveTextureToMemory has no Vulkan counterpart and the engine has no
 //	renderer-independent image writer. JPEG goes through CxImage (xrEngine already links it for xrGame's
@@ -190,8 +194,9 @@ struct R5_DDS_Header
 #pragma pack(pop)
 
 //	Shared by the gamesave thumbnail, the MP DDS and TakeScreenshot: an uncompressed 32-bit
-//	A8R8G8B8 DDS header (R4's GAMESAVE_SIZE layout at an arbitrary width/height).
-void r5_dds_header_a8r8g8b8(R5_DDS_Header& hdr, u32 w, u32 h)
+//	A8R8G8B8 DDS header (R4's GAMESAVE_SIZE layout at an arbitrary width/height) for `mips` levels
+//	stored largest first.
+void r5_dds_header_a8r8g8b8(R5_DDS_Header& hdr, u32 w, u32 h, u32 mips = 1)
 {
 	hdr = {};
 	hdr.magic = 0x20534444;             // 'DDS '
@@ -208,6 +213,38 @@ void r5_dds_header_a8r8g8b8(R5_DDS_Header& hdr, u32 w, u32 h)
 	hdr.pf_b = 0x000000FF;
 	hdr.pf_a = 0xFF000000;
 	hdr.caps = 0x1000;                  // DDSCAPS_TEXTURE
+	if (mips > 1)
+	{
+		hdr.flags |= 0x20000;           // DDSD_MIPMAPCOUNT
+		hdr.mips = mips;
+		hdr.caps |= 0x8 | 0x400000;     // DDSCAPS_COMPLEX|MIPMAP
+	}
+}
+
+//	Box-filters a BGRA8 image in place to its next mip level, max(1, size / 2) per axis; a one-texel
+//	axis averages with itself. No texel is written before every read of it is done.
+void r5_halve_bgra8(u32* px, u32 w, u32 h)
+{
+	const u32 half_w = std::max(w / 2, 1u), half_h = std::max(h / 2, 1u);
+	for (u32 y = 0; y < half_h; ++y)
+	{
+		const u32* row0 = px + size_t(y * 2) * w;
+		const u32* row1 = px + size_t(std::min(y * 2 + 1, h - 1)) * w;
+		for (u32 x = 0; x < half_w; ++x)
+		{
+			const u32 x0 = x * 2, x1 = std::min(x0 + 1, w - 1);
+			const u32 quad[4] = {row0[x0], row0[x1], row1[x0], row1[x1]};
+			u32 texel = 0;
+			for (u32 shift = 0; shift < 32; shift += 8)
+			{
+				u32 sum = 2; // rounds to nearest
+				for (const u32 p : quad)
+					sum += (p >> shift) & 0xFF;
+				texel |= (sum / 4) << shift;
+			}
+			px[size_t(y) * half_w + x] = texel;
+		}
+	}
 }
 
 //	Legacy-fourCC block-compressed DDS header (BC1/BC5). vkTexture.cpp's DDS loader maps 'DXT1' ->
@@ -585,15 +622,25 @@ void r5_screenshot_mirror_update_one(R5_ScreenshotMirror& m, VkImage src)
 	//	EndFrame() confirms the submission.
 }
 
+//	demo_record (F12, cube map, level map) calls Screenshot() from the camera update, ahead of that
+//	frame's render, and changes the HUD flags, device flags or camera for it: only the frame already
+//	presented holds what was asked for, so every frame is mirrored while a CDemoRecord exists. The
+//	cast rejects demo_play, which shares the effector type.
+bool r5_demo_record_active()
+{
+	return g_pGameLevel && fast_dynamic_cast<CDemoRecord*>(g_pGameLevel->Cameras().GetCamEffector(cefDemo));
+}
+
 //	TRUE when this frame's pre-grade copy has a reader: an armed async latch (it copies out of the
-//	mirror in the same End()), a queued synchronous request awaiting a mirror, or the main menu's
-//	save-game thumbnail settle window. The renderer sees that window through IMainMenu as "menu
-//	active but not skipping scene rendering" (CMainMenu::Screenshot() sets the flag before re-adding
-//	the level for a settle frame; CMainMenu::OnFrame clears it in the call that invokes Screenshot()),
-//	so the settle frames are mirrored and the mirror is current when the synchronous call arrives.
+//	mirror in the same End()), a queued synchronous request awaiting a mirror, a running demo_record,
+//	or the main menu's save-game thumbnail settle window. The renderer sees that window through
+//	IMainMenu as "menu active but not skipping scene rendering" (CMainMenu::Screenshot() sets the flag
+//	before re-adding the level for a settle frame; CMainMenu::OnFrame clears it in the call that invokes
+//	Screenshot()), so the settle frames are mirrored and the mirror is current when the synchronous call
+//	arrives.
 bool r5_screenshot_mirror_wanted()
 {
-	if (s_async_latch_pending || !s_pending_shots.empty())
+	if (s_async_latch_pending || !s_pending_shots.empty() || r5_demo_record_active())
 		return true;
 	IMainMenu* menu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
 	return menu && menu->IsActive() && !menu->CanSkipSceneRendering();
@@ -1196,7 +1243,12 @@ void CRender::Screenshot(ScreenshotMode mode, CMemoryWriter& memory_writer)
 }
 
 //	Lua level.take_screenshot -> CRender::TakeScreenshot. As R4's DX10/DX11 arm, it resizes the
-//	current frame to the caller's dimensions and saves a DDS to $game_textures$.
+//	current frame to the caller's dimensions and saves a DDS to $game_textures$: a full mip chain for
+//	A8R8G8B8, one level for the block formats.
+//
+//	Unlike R4, the file may not exist yet on return. R4 copies the back buffer inside the call; here a
+//	presented swapchain image cannot be read until it is acquired again, so without a current mirror
+//	the request is queued and written after the End() of the next rendered frame.
 //
 //	Encoding contract: R4 clamps `encoding` into [eDXE_A8R8G8B8, eDXE_DXT5] BEFORE its switch, and
 //	eDXE_BC7 (=3) is outside that range (eDXE_DXT5=2), so a BC7 request downgrades to eDXE_DXT5/BC5
@@ -1268,9 +1320,23 @@ void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encodi
 
 	if (eDXE_A8R8G8B8 == clamped)
 	{
-		r5_dds_header_a8r8g8b8(hdr, u32(width), u32(height));
+		//	R4 asks D3DX for the whole chain (MipLevels = 0).
+		u32 mips = 1;
+		for (u32 side = u32(std::max(width, height)); side > 1; side /= 2)
+			++mips;
+		r5_dds_header_a8r8g8b8(hdr, u32(width), u32(height), mips);
 		fs->w(&hdr, sizeof(hdr));
-		fs->w(resized.data(), u32(resized.size() * 4));
+		u32 mip_w = u32(width), mip_h = u32(height);
+		for (u32 level = 0; level < mips; ++level)
+		{
+			if (level)
+			{
+				r5_halve_bgra8(resized.data(), mip_w, mip_h);
+				mip_w = std::max(mip_w / 2, 1u);
+				mip_h = std::max(mip_h / 2, 1u);
+			}
+			fs->w(resized.data(), mip_w * mip_h * 4);
+		}
 	}
 	else
 	{

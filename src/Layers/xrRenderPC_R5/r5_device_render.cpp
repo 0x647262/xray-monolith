@@ -66,6 +66,7 @@
 #include "../xrRender/DetailManager.h"
 
 #include "../../xrEngine/xr_ioc_cmd.h"
+#include "../../xrEngine/MonitorList.h"
 
 //////////////////////////////////////////////////////////////////////////
 // window properties: ports dx10HW::updateWindowProps (dx10HW.cpp) so the game window is positioned, styled and
@@ -79,17 +80,37 @@ extern void GetMonitorPosition(int& x, int& y);
 //	TRUE when fullscreen switched the display mode away from the desktop's; it must be undone when leaving
 //	fullscreen and at device teardown or the desktop stays at the game resolution.
 static bool g_display_mode_changed = false;
+//	The display that mode was set on, for the restore. Empty = the primary display.
+static char g_changed_display[CCHDEVICENAME] = {};
 
 //	TRUE between an Alt-Tab deactivate that restored the desktop mode and the reactivate that owes the
 //	fullscreen mode again (see CRenderDeviceRenderR5::OnAppDeactivate).
 static bool g_display_mode_suspended = false;
+
+//	The display Win32's mode calls take for a stored device name.
+static const char* r5_display_name(const char* device)
+{
+	return device[0] ? device : nullptr;
+}
+
+//	The monitor the fullscreen window goes on: UpdateWindowProperties places it on the startup monitor, as R4
+//	keeps the output it created the device with. Left empty (primary) when that monitor gives no info, where
+//	the window lands at the desktop origin.
+static void r5_game_display(char (&device)[CCHDEVICENAME])
+{
+	MONITORINFOEXA mi{};
+	mi.cbSize = sizeof(mi);
+	device[0] = 0;
+	if (GetMonitorInfoA(GetStartupMonitor(), &mi))
+		xr_strcpy(device, mi.szDevice);
+}
 
 static void r5_restore_display_mode()
 {
 	if (!g_display_mode_changed)
 		return;
 	g_display_mode_changed = false;
-	ChangeDisplaySettings(nullptr, 0);
+	ChangeDisplaySettingsExA(r5_display_name(g_changed_display), nullptr, nullptr, 0, nullptr);
 }
 
 //	Puts the display in the mode g_screenmode asks for: the requested
@@ -99,10 +120,16 @@ static void r5_sync_display_mode()
 	g_display_mode_suspended = false;
 	//	Fullscreen is a real display-mode switch, as DXGI's exclusive fullscreen is for R4; without it "fullscreen
 	//	800x600" is only a native-res borderless. GetMonitorResolution reads live monitor info, so the sizing below
-	//	picks the new mode up. Primary display only: multi-monitor fullscreen would need ChangeDisplaySettingsEx
-	//	with the startup monitor's device name.
+	//	picks the new mode up.
 	if (g_screenmode == 2 && psCurrentVidMode[0] && psCurrentVidMode[1])
 	{
+		char device[CCHDEVICENAME];
+		r5_game_display(device);
+		//	A mode still switched on another display would lose its restore below.
+		if (g_display_mode_changed && xr_strcmp(device, g_changed_display))
+			r5_restore_display_mode();
+		const char* const display = r5_display_name(device);
+
 		DEVMODEA dm{};
 		dm.dmSize = sizeof(dm);
 		dm.dmPelsWidth = psCurrentVidMode[0];
@@ -111,13 +138,13 @@ static void r5_sync_display_mode()
 
 		//	Same policy as dx10HW::selectRefresh: rs_refresh_60hz or -60hz pins 60 Hz; otherwise the highest
 		//			enumerated rate above 60 Hz for this resolution wins. R4 feeds the rate into DXGI's ResizeTarget; R5 has
-		//			no DXGI mode-desc, so it rides the ChangeDisplaySettingsA call via dmDisplayFrequency.
+		//			no DXGI mode-desc, so it rides the ChangeDisplaySettingsExA call via dmDisplayFrequency.
 		u32 requested_hz = 60;
 		if (!psDeviceFlags.is(rsRefresh60hz) && !Core.ParamsData.test(ECoreParams::_60hz))
 		{
 			DEVMODEA probe{};
 			probe.dmSize = sizeof(probe);
-			for (int i = 0; EnumDisplaySettingsA(nullptr, i, &probe); ++i)
+			for (int i = 0; EnumDisplaySettingsA(display, i, &probe); ++i)
 			{
 				if (probe.dmPelsWidth == psCurrentVidMode[0] && probe.dmPelsHeight == psCurrentVidMode[1] &&
 				    probe.dmDisplayFrequency > requested_hz)
@@ -127,7 +154,7 @@ static void r5_sync_display_mode()
 		dm.dmDisplayFrequency = requested_hz;
 		dm.dmFields |= DM_DISPLAYFREQUENCY;
 
-		LONG mode_result = ChangeDisplaySettingsA(&dm, CDS_FULLSCREEN);
+		LONG mode_result = ChangeDisplaySettingsExA(display, &dm, nullptr, CDS_FULLSCREEN, nullptr);
 		//	A driver can reject the exact resolution+frequency pair while accepting the resolution alone
 		//		(DISP_CHANGE_BADMODE): retry once without the frequency field. Only on BADMODE: any other rejection
 		//		(e.g. the resolution itself) would fail the retry identically.
@@ -137,19 +164,22 @@ static void r5_sync_display_mode()
 			DEVMODEA dm_retry = dm;
 			dm_retry.dmFields &= ~DM_DISPLAYFREQUENCY;
 			dm_retry.dmDisplayFrequency = 0;
-			mode_result = ChangeDisplaySettingsA(&dm_retry, CDS_FULLSCREEN);
+			mode_result = ChangeDisplaySettingsExA(display, &dm_retry, nullptr, CDS_FULLSCREEN, nullptr);
 			retried_without_frequency = true;
 		}
 		const BOOL mode_ok = (DISP_CHANGE_SUCCESSFUL == mode_result);
 		if (mode_ok)
+		{
 			g_display_mode_changed = true;
+			xr_strcpy(g_changed_display, device);
+		}
 
 		//	Requested-vs-actual record for both outcomes: on success it confirms the monitor's real mode; on
 		//		rejection the unchanged desktop mode still answers what it is running at. n/a, not a false 0, when the
 		//		query itself fails.
 		DEVMODEA actual{};
 		actual.dmSize = sizeof(actual);
-		const BOOL got_actual = EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &actual);
+		const BOOL got_actual = EnumDisplaySettingsA(display, ENUM_CURRENT_SETTINGS, &actual);
 		string64 actual_hz;
 		if (got_actual && actual.dmDisplayFrequency > 1)
 			xr_sprintf(actual_hz, sizeof(actual_hz), "%u Hz", u32(actual.dmDisplayFrequency));
@@ -488,7 +518,7 @@ void r5_vk_take_prepare_memo_diag(u64& pipe_hits, u64& pipe_full, u64& dyn_hits,
 void r5_smap_take_hoist_diag(u64& direct_draws, u64& set_element, u64& demand_draws, u64& demand_touches); // r5_smap.cpp
 #endif
 
-//	pureAppActivate/pureAppDeactivate: the display-mode fullscreen is a plain ChangeDisplaySettings(CDS_FULLSCREEN)
+//	pureAppActivate/pureAppDeactivate: the display-mode fullscreen is a plain ChangeDisplaySettingsEx(CDS_FULLSCREEN)
 //	switch with no DXGI exclusive-mode machinery, so nothing hands the desktop back when the player Alt-Tabs
 //	away. The engine fires these on every WM_ACTIVATE edge (CRenderDevice::OnWM_Activate); only this device
 //	render listens, so the DirectX renderers (which get this from DXGI) are untouched.
@@ -1042,7 +1072,11 @@ public:
 		Device.seqAppDeactivate.Remove(this);
 		Device.seqAppActivate.Add(this);
 		Device.seqAppDeactivate.Add(this);
-		r5_fill_vid_mode_list();
+		//	The list filled at attach time is the primary display's; the game's monitor is known only now.
+		char monitor[CCHDEVICENAME];
+		r5_game_display(monitor);
+		r5_free_vid_mode_list();
+		r5_fill_vid_mode_list(r5_display_name(monitor));
 		SelectResolution(hWnd, dwWidth, dwHeight);
 		//	Window before the device, for the reason Reset resizes the window before recreating the swapchain: the
 		//	surface pins its extent to the window client area, so a swapchain created against the pre-styled boot

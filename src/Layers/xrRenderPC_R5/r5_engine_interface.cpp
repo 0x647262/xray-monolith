@@ -116,7 +116,7 @@ void r5_initconsole()
 //////////////////////////////////////////////////////////////////////////
 // video mode token (normally filled by the DX HW layer)
 
-void r5_fill_vid_mode_list()
+void r5_fill_vid_mode_list(LPCSTR display)
 {
 	if (vid_mode_token)
 		return;
@@ -125,7 +125,7 @@ void r5_fill_vid_mode_list()
 	DEVMODEA dm;
 	ZeroMemory(&dm, sizeof(dm));
 	dm.dmSize = sizeof(dm);
-	for (int i = 0; EnumDisplaySettingsA(nullptr, i, &dm); ++i)
+	for (int i = 0; EnumDisplaySettingsA(display, i, &dm); ++i)
 	{
 		if (dm.dmPelsWidth < 800)
 			continue;

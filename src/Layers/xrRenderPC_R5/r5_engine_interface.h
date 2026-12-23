@@ -21,7 +21,8 @@ extern IUIRender& UIRenderImplR5;
 extern IDebugRender& DebugRenderImplR5;
 extern CDUInterface& DUImplR5;
 
-void r5_fill_vid_mode_list();
+//	`display`: the device name EnumDisplaySettings takes; null = the primary display. No-op while a list exists.
+void r5_fill_vid_mode_list(LPCSTR display = nullptr);
 void r5_free_vid_mode_list();
 void r5_initconsole();
 
