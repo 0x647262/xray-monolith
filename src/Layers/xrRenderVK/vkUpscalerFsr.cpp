@@ -20,6 +20,9 @@
 #include "api/include/ffx_api.h"
 #include "api/include/vk/ffx_api_vk.h"
 #include "upscalers/include/ffx_upscale.h"
+#include <spirv_reflect.h> // the SPIR-V enums
+
+#include <mutex>
 
 //	Full path of a loaded module, the exe for null. Empty when it cannot be resolved.
 //	Wide characters throughout: an install path with non-ASCII characters has no faithful ANSI form.
@@ -80,11 +83,13 @@ struct ContextKey
 	VkExtent2D output = {};
 	uint64_t provider = 0;
 	bool debug_view = false;
+	bool wave64 = false;
 
 	bool operator==(const ContextKey& o) const
 	{
 		return render.width == o.render.width && render.height == o.render.height && output.width == o.output.width &&
-		    output.height == o.output.height && provider == o.provider && debug_view == o.debug_view;
+		    output.height == o.output.height && provider == o.provider && debug_view == o.debug_view &&
+		    wave64 == o.wave64;
 	}
 };
 
@@ -244,6 +249,137 @@ bool load_library()
 }
 
 // ---------------------------------------------------------------------------
+// Wave size
+// ---------------------------------------------------------------------------
+
+//	FSR 4's shaders ask for 32 threads per wave. On an RX 6950 XT with AMD's Windows driver the whole upscale takes about
+//	a quarter less GPU time when the shaders picked here run with 64. The library reaches Vulkan through the lookup it is
+//	given (device_context), so these stand between it and the driver and raise the request, for the shaders whose result
+//	cannot depend on it. They pass everything through while `active` is false. FSR 3 never asks for a wave size.
+struct WaveWidening
+{
+	std::mutex lock; //	the library may build its pipelines on threads of its own
+	bool active = false; //	from ContextKey::wave64 when a context is created, even if that fails; cleared on release
+	u32 widened = 0; //	pipelines changed for this context
+	xr_vector<VkShaderModule> modules; //	the library's modules that may run in waves of 64
+};
+
+WaveWidening s_wave;
+
+//	Capabilities that give a shader no way to see its wave size. Anything else, the subgroup operations above all,
+//	leaves the shader as AMD built it.
+bool wave_neutral(uint32_t capability)
+{
+	switch (capability)
+	{
+	case SpvCapabilityShader:
+	case SpvCapabilityFloat16:
+	case SpvCapabilityInt16:
+	case SpvCapabilityInt8:
+	case SpvCapabilityStorageImageExtendedFormats:
+	case SpvCapabilityStorageImageReadWithoutFormat:
+	case SpvCapabilityStorageImageWriteWithoutFormat:
+	case SpvCapabilityDotProduct:
+	case SpvCapabilityDotProductInputAll:
+	case SpvCapabilityDotProductInput4x8Bit:
+	case SpvCapabilityDotProductInput4x8BitPacked: return true;
+	}
+	return false;
+}
+
+//	True for a wave neutral shader whose thread group fills whole waves of 64 along x, which also keeps a request for
+//	full subgroups valid.
+bool fits_wave64(const VkShaderModuleCreateInfo& ci)
+{
+	constexpr size_t kHeaderWords = 5;
+	const uint32_t* const words = ci.pCode;
+	const size_t count = ci.codeSize / sizeof(uint32_t);
+	bool whole_waves = false;
+	for (size_t i = kHeaderWords; i < count;)
+	{
+		const uint32_t op = words[i] & 0xffff;
+		const size_t length = words[i] >> 16;
+		if (0 == length || length > count - i)
+			return false;
+		if (SpvOpFunction == op)
+			break; //	capabilities and execution modes come before the code
+		if (SpvOpCapability == op && length > 1 && !wave_neutral(words[i + 1]))
+			return false;
+		if (SpvOpExecutionMode == op && length > 3 && SpvExecutionModeLocalSize == words[i + 2])
+			whole_waves = 0 == words[i + 3] % 64;
+		i += length;
+	}
+	return whole_waves;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wave_create_shader_module(VkDevice device, const VkShaderModuleCreateInfo* ci,
+    const VkAllocationCallbacks* allocator, VkShaderModule* module)
+{
+	const VkResult res = vkCreateShaderModule(device, ci, allocator, module);
+	if (VK_SUCCESS != res)
+		return res;
+	std::lock_guard<std::mutex> guard(s_wave.lock);
+	//	A handle can come back after its module was destroyed.
+	s_wave.modules.erase(std::remove(s_wave.modules.begin(), s_wave.modules.end(), *module), s_wave.modules.end());
+	if (s_wave.active && fits_wave64(*ci))
+		s_wave.modules.push_back(*module);
+	return res;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wave_create_compute_pipelines(VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* allocator, VkPipeline* pipelines)
+{
+	using WaveSize = VkPipelineShaderStageRequiredSubgroupSizeCreateInfo;
+	xr_vector<VkComputePipelineCreateInfo> patched;
+	patched.assign(infos, infos + count);
+	xr_vector<WaveSize> sizes(count);
+	{
+		std::lock_guard<std::mutex> guard(s_wave.lock);
+		for (uint32_t i = 0; s_wave.active && i < count; ++i)
+		{
+			VkPipelineShaderStageCreateInfo& stage = patched[i].stage;
+			//	The library chains the request first. One further down would mean copying structures unknown here.
+			const WaveSize* const asked = static_cast<const WaveSize*>(stage.pNext);
+			if (!asked || VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO != asked->sType ||
+			    32 != asked->requiredSubgroupSize ||
+			    s_wave.modules.end() == std::find(s_wave.modules.begin(), s_wave.modules.end(), stage.module))
+				continue;
+			sizes[i] = *asked;
+			sizes[i].requiredSubgroupSize = 64;
+			stage.pNext = &sizes[i];
+			++s_wave.widened;
+		}
+	}
+	return vkCreateComputePipelines(device, cache, count, patched.data(), allocator, pipelines);
+}
+
+PFN_vkVoidFunction VKAPI_CALL library_device_proc(VkDevice device, const char* name)
+{
+	if (0 == strcmp(name, "vkCreateShaderModule"))
+		return (PFN_vkVoidFunction)wave_create_shader_module;
+	if (0 == strcmp(name, "vkCreateComputePipelines"))
+		return (PFN_vkVoidFunction)wave_create_compute_pipelines;
+	return vkGetDeviceProcAddr(device, name);
+}
+
+void set_wave_widening(bool active)
+{
+	std::lock_guard<std::mutex> guard(s_wave.lock);
+	s_wave.active = active;
+	s_wave.widened = 0;
+	s_wave.modules.clear();
+}
+
+//	The discrete RDNA 2 chips, Navi 21 to 24. Only an RX 6950 XT (Navi 21) has been measured. 0x73F0 is a Navi 33, RDNA 3,
+//	in the middle of their range.
+bool device_gains_from_wave64()
+{
+	const u32 id = HWVK.physical_device_props.deviceID;
+	return 0x1002 == HWVK.physical_device_props.vendorID && 0x73F0 != id &&
+	    ((id >= 0x73A0 && id <= 0x73FF) || (id >= 0x7420 && id <= 0x743F));
+}
+
+// ---------------------------------------------------------------------------
 // Providers
 // ---------------------------------------------------------------------------
 
@@ -252,7 +388,7 @@ VkDeviceContext device_context()
 	VkDeviceContext dc{};
 	dc.vkDevice = HWVK.device;
 	dc.vkPhysicalDevice = HWVK.physical_device;
-	dc.vkDeviceProcAddr = vkGetDeviceProcAddr;
+	dc.vkDeviceProcAddr = library_device_proc;
 	return dc;
 }
 
@@ -388,6 +524,7 @@ void destroy_context()
 		g.destroy_fn(&g.ctx, nullptr);
 		g.ctx = nullptr;
 	}
+	set_wave_widening(false);
 	g.key = ContextKey();
 	g.fresh = false;
 }
@@ -470,6 +607,7 @@ bool create_context(const ContextKey& key)
 	g.messages.clear();
 	if (RenderDebug::Enabled())
 		route_messages();
+	set_wave_widening(key.wave64);
 	const VkDeviceContext dc = device_context();
 	ffxCreateContextDescUpscale cd = describe_context(key);
 	ffxContext ctx = nullptr;
@@ -506,6 +644,7 @@ ContextKey key_for(const VK_UpscaleFrame& f)
 	key.output = f.output.extent;
 	key.provider = g.providers[g.chosen].id;
 	key.debug_view = s_options.debug_view;
+	key.wave64 = s_options.wave64 && g.providers[g.chosen].major > kFallbackMajor && device_gains_from_wave64();
 	return key;
 }
 
@@ -693,6 +832,10 @@ bool record_dispatch(const VK_UpscaleFrame& f)
 		    "FSR: dispatch failed (%s, %d/%d)", return_code_name(rc), g.failed_frames + 1, kMaxFailedFrames);
 		return false;
 	}
+	//	The library builds its pipelines in the first dispatch, not at creation.
+	if (g.fresh && g.key.wave64)
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+		    "FSR: %u shaders run in waves of 64 (r__vk_fsr_wave64)", s_wave.widened);
 	g.fresh = false;
 	return true;
 }
@@ -733,12 +876,12 @@ bool vk_fsr_dispatch(const VK_UpscaleFrame& f)
 }
 
 //	A change is a retry, like a target rebuild: what failed may have failed because of the old options. The next
-//	dispatch rebuilds the context if the provider or the view changed, and otherwise retries with the one it has, or
-//	creates one if there is none.
+//	dispatch rebuilds the context if the provider, the view or the wave size changed, and otherwise retries with the
+//	one it has, or creates one if there is none.
 void vk_fsr_set_options(const VK_FsrOptions& options)
 {
 	const bool new_version = options.version != s_options.version;
-	if (!new_version && options.debug_view == s_options.debug_view)
+	if (!new_version && options.debug_view == s_options.debug_view && options.wave64 == s_options.wave64)
 		return;
 	const bool reselect = new_version || g.fell_back;
 	s_options = options;

@@ -49,6 +49,7 @@ struct VK_FsrOptions
 {
 	u32 version = 3; //	major version, 3 or 4
 	bool debug_view = false; //	draws the provider's motion vectors and history weight over the output
+	bool wave64 = true; //	FSR 4 on RDNA 2: runs its shaders in waves of 64 where the picture cannot change
 };
 
 //	Takes effect at the next dispatch, without new render targets. Version 3 stands in when the device does not
@@ -59,8 +60,8 @@ void vk_fsr_set_options(const VK_FsrOptions& options);
 //	Loads the library on first call. False when it is missing or offers no upscaler for this device.
 bool vk_fsr_available();
 
-//	Records the upscale into f.cmd, first creating a context if there is none or the sizes, the debug view or the
-//	version in use changed. A failed creation is not retried for the same ones. Destroying an old context waits for
+//	Records the upscale into f.cmd, first creating a context if there is none or the sizes, the debug view, the
+//	wave size or the version in use changed. A failed creation is not retried for the same ones. Destroying an old context waits for
 //	the GPU. Once per frame. False means f.output holds nothing usable and the caller must fill it.
 //	The command buffer's compute pipeline and descriptor bindings are not restored.
 bool vk_fsr_dispatch(const VK_UpscaleFrame& f);

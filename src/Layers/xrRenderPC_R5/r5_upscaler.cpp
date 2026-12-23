@@ -174,6 +174,7 @@ void r5_upscaler_fsr_options_changed()
 	VK_FsrOptions options;
 	options.version = u32(r__vk_fsr_version);
 	options.debug_view = 0 != r__vk_fsr_debug_view;
+	options.wave64 = 0 != r__vk_fsr_wave64;
 	vk_fsr_set_options(options);
 }
 

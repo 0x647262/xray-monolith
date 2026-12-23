@@ -28,6 +28,10 @@ extern int r__vk_depth_ro;
 //	Major version of the FSR upscaler, 3 (default) or 4. Applies at the next upscaled frame, no restart. FSR 4
 //	needs an AMD card that runs it; 3 stands in elsewhere, and the log line "FSR: version ..." says which is used.
 extern int r__vk_fsr_version;
+//	1, the default, runs 13 of FSR 4's shaders in waves of 64 threads on discrete RDNA 2 cards, where AMD's library
+//	asks for 32: the same picture for less GPU time on the one card measured. 0 leaves the library's choice.
+//	Applies at the next upscaled frame.
+extern int r__vk_fsr_wave64;
 //	1, the default, waits for the GPU before a frame reads input (VK_FrameLoop::WaitNextSlot): less input delay when
 //	the GPU is the limit. The GPU then idles whenever a frame's CPU time, from the end of that wait to its submit, is
 //	longer than the GPU time of the frame before it. 0 waits after the input was read, where work still queued on the

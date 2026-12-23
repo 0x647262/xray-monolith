@@ -66,4 +66,4 @@ struct R5RenderSizeScope
 //	Console side. The commands are R4's; these are the questions they ask the renderer.
 bool r5_upscaler_device_ready();        //	a device exists, so a mode change can apply now
 void r5_upscaler_dlss_preset_changed(); //	ssfx_dlss_preset
-void r5_upscaler_fsr_options_changed(); //	r__vk_fsr_version, r__vk_fsr_debug_view. Engine thread only
+void r5_upscaler_fsr_options_changed(); //	the r__vk_fsr_* settings. Engine thread only
