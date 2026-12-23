@@ -30,6 +30,8 @@
 #pragma once
 
 class CRenderTarget;
+struct R5PrewarmPassDesc;
+using R5PrewarmEmitFn = void (*)(const R5PrewarmPassDesc& desc, void* ctx);
 
 // From CRenderTarget::Create. False when r4_atlas is off or a target failed (then everything
 // below is a no-op and begin() declines).
@@ -40,6 +42,13 @@ void r5_ui3d_atlas_destroy();
 
 // Allocated atlas size and the live icon scale; false when no atlas is in use.
 bool r5_ui3d_atlas_info(u32& width, u32& height, float& resolution);
+
+// For the pipeline prewarm: the formats the icons draw into; false when no atlas is in use.
+bool r5_ui3d_atlas_formats(VkFormat& color, VkFormat& depth);
+
+// For the pipeline prewarm: offers the postprocess pass while an atlas is in use, resolving its shader as the
+// first atlas pass would.
+void r5_ui3d_atlas_offer_pp(R5PrewarmEmitFn emit, void* ctx);
 
 // True when an atlas pass can run now; arms active(). False (nothing armed) sends the widgets
 // to the direct path. A second begin() before the pass finished also answers false.

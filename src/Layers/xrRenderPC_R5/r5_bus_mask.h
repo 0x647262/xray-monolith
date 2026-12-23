@@ -28,6 +28,9 @@
 class IRenderable;
 class dxRender_Visual;
 struct ShaderElement;
+struct SDeclaration;
+struct R5PrewarmPassDesc;
+using R5PrewarmEmitFn = void (*)(const R5PrewarmPassDesc& desc, void* ctx);
 
 // Per-frame state the hooks read; written only by r5_bus_mask_update / r5_bus_mask_frame.
 extern bool g_r5_bus_mask_on; // the world mask runs this Render: live bits, a mask target, not a second viewport
@@ -170,3 +173,9 @@ void r5_bus_mask_replay_cam();
 
 // Clears the live targets nothing drew into this frame, before the first stage that can read them.
 void r5_bus_mask_flush();
+
+// For the pipeline prewarm: offers the pipelines the replays build when an element of a mesh is tagged, drawn
+// as a HUD or world mesh, forward or opaque. Offers nothing while no mask target exists, so a game without
+// masks pays nothing; a mask that comes on later than a model's load is not covered for that model.
+void r5_bus_mask_prewarm(const ShaderElement& e, const SDeclaration* decl, bool hud, bool forward,
+                         R5PrewarmEmitFn emit, void* ctx);

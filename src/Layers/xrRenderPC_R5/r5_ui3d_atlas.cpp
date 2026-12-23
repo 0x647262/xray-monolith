@@ -8,7 +8,7 @@
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/FVF.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkRenderTarget.h"      // FrameLoopVK, RenderScopeVK
+#include "../xrRenderVK/vkRenderTarget.h"      // FrameLoopVK, RenderScopeVK, RenderTargetsVK
 #include "../xrRenderVK/vkLog.h"
 
 namespace
@@ -184,6 +184,26 @@ bool r5_ui3d_atlas_info(u32& width, u32& height, float& resolution)
 	height = g_icons->dwHeight;
 	resolution = clampr(ps_r4_atlas_resolution, 0.1f, 1.f);
 	return true;
+}
+
+bool r5_ui3d_atlas_formats(VkFormat& color, VkFormat& depth)
+{
+	u32 width, height;
+	float resolution;
+	if (!r5_ui3d_atlas_info(width, height, resolution))
+		return false;
+	color = RenderTargetsVK.FormatOf((VkImageView)g_raw->pRT);
+	depth = RenderTargetsVK.FormatOf((VkImageView)g_depth->pZRT);
+	return true;
+}
+
+void r5_ui3d_atlas_offer_pp(R5PrewarmEmitFn emit, void* ctx)
+{
+	if (!ps_r4_atlas || !targets_ready() || !pp_resolve())
+		return;
+	// the pass draw_postprocess draws: one quad into the atlas, no depth
+	r5_prewarm_emit_spass(emit, ctx, g_pp->E[0]->passes[0]._get(), g_geom->dcl._get(),
+	    RenderTargetsVK.FormatOf((VkImageView)g_icons->pRT));
 }
 
 bool r5_ui3d_atlas_active()

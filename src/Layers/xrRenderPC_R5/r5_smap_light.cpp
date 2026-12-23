@@ -106,16 +106,19 @@ void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum
 	out_center = pos;
 }
 
-//	Is this face's whole lit wedge outside the camera frustum `cam`?
+//	Is everything this face can add to the image outside the camera frustum `cam`?
 //
 //	`cam` must be built by the caller from the current frame's Device.mFullTransform with FRUSTUM_P_LRTB |
 //	FRUSTUM_P_FAR and no near plane: the matrix phase_accumulate's accumulate draws project the wedge hull with
 //	(r5_accum_set_volume_xform: wvp = Device.mFullTransform * hull world), not the once-per-frame ViewBase a
 //	whole-light cull would use.
 //
-//	What it culls: the face's accumulate draw. That draw rasterises the R5_LV_SPHERE_PART hull and nothing else (face
-//	f's shadow map is sampled only by face f's own hull draw), so if the hull has no fragment inside the camera clip
-//	volume, face f's depth map and draw cannot change the image.
+//	What it culls: the face's accumulate draw and, on a volumetric light, its volumetric draw. Face f's shadow map is
+//	sampled only by those two. The accumulate draw and the pfx_volumetric_mode 1 draw rasterise the
+//	R5_LV_SPHERE_PART hull. The slice draw fills the face's shadow frustum, which is wider than the hull, but
+//	accum_volumetric.ps fades it to zero at 0.95 * range * volumetric_distance from the light (Ldynamic_pos.w), and
+//	that distance is always 1 (CLight_R5::set_volumetric_distance). If neither the hull nor that lit part reaches
+//	inside the camera clip volume, face f's depth map and draws cannot change the image.
 //
 //	Bound: a box that contains the hull for any orientation of its lateral frame. Every hull vertex
 //	(du_sphere_part_vertices, scaled by 2*range) satisfies (a) its offset from the light has length <=
@@ -125,7 +128,8 @@ void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum
 //	(build_point_xform's far/radius value) and m = 1.05*R is the 5% margin. The face axis gets kApexSlack behind the
 //	light so a camera sitting exactly on the light cannot be rejected by float noise in the plane test. Deliberately
 //	not the shadow frustum: the map's widened (tan_shift 0.3) pyramid reaches 1.36*R laterally, but pixels outside
-//	the hull are never shaded from this face, so widening the bound would only cull less.
+//	the hull are never shaded from this face, so widening the bound would only cull less. The lit part of the slices
+//	is in the same ball and, like the hull, on the face's side of the light, so the box holds it too.
 //
 //	Mask: testAABB reads/clears test_mask bit i for planes[i]; the mask starts as cam.getMask() = (1<<p_count)-1,
 //	the convention every other frustum caller in this renderer uses (e.g. the walk's `u32 mask = fr.getMask()`). Only

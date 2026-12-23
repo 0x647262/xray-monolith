@@ -3437,10 +3437,9 @@ static bool r5_occq_open_scope(CRenderTarget& rt, u32 frame, bool occq_dbg)
 //	same order: active; POINT or SPOT; shadowed as the point/spot branches decide it (m_*_smap_ok &&
 //	is_shadowing(), which already contains the LOD admission gate); light_visible_from_sectors; fog
 //	distance from the registration sphere (fail closed without an environment); behind-camera z; the
-//	off-screen scissor rect; and point_face_camera_culled. The last also skips the faces of
-//	volumetric lights, which phase_accumulate renders regardless: unqueried, such a face reads
-//	visible once its last result is older than R5_OCCQ_STALE_FRAMES, and its shadow map is rendered
-//	even when the lamp is hidden (R4 queries all six faces and drops it).
+//	off-screen scissor rect; and point_face_camera_culled. That last test uses a box around the hull, so
+//	a face just past the screen edge can be queried with its hull off screen. It then reads hidden, and
+//	its light returns about two frames after the hull comes into view, as on R4, which queries every face.
 //	Exempt (always visible, never queried): HUD-mode lights (their position is in HUD space until the
 //	accumulate bracket's hud_to_world_apply, so they are skipped before ANY position-dependent test),
 //	lights whose owner cleared get_occq_mode() (R4's flags.bOccq), and the player torch.
@@ -3448,7 +3447,8 @@ static bool r5_occq_open_scope(CRenderTarget& rt, u32 frame, bool occq_dbg)
 //	the light's own volume (R4's draw_volume: the cone of a spot, the sphere part of a point face),
 //	not the lamp's origin: the hull is convex and the camera outside it, so any point inside it that is
 //	in front of the scene lies behind a front face that is also in front, and that pixel passes (R4's
-//	four-sample minimum aside). The march is clipped to the light's frustum, so it adds nothing outside the hull.
+//	four-sample minimum aside). The march is clipped to the light's frustum, which reaches a little past the
+//	hull; what it adds out there goes with the verdict, as on R4.
 //
 //	SCHEDULE and STATE are R4's, per face: a face tests when Device.dwFrame >= frame2test. The
 //	camera-inside rule is light::vis_prepare's (distance to the registration sphere <= R*1.01 +
@@ -4421,9 +4421,9 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 	//	No scissor during the shadow walk, as for spot: it is a light-space depth pass over the whole
 	//	target.
 	RCache.set_Scissor(nullptr, "r5_light_scissor(point smap walk)");
-	//	Volumetric and HUD lights are never camera-culled (their cone/slice pass samples the face
-	//	maps, and the HUD light's position is only valid inside its bracket); the rest are eligible.
-	const bool cull_eligible = !L->get_volumetric() && !L->get_hud_mode();
+	//	HUD lights are never camera-culled: their position is only valid inside their bracket. The
+	//	bound holds a volumetric light's slices as well (point_face_camera_culled).
+	const bool cull_eligible = !L->get_hud_mode();
 	u32 point_faces_cam_culled = 0, point_faces_failed = 0;
 	//	Faces the occlusion gate skipped, kept apart from point_faces_cam_culled so the camera-cull
 	//	census keeps its meaning; the all-skipped verdict sums both.

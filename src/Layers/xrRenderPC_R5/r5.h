@@ -1282,10 +1282,10 @@ public:
 	void build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum& frustum,
 	                       Fvector& out_center, float& out_radius);
 
-	//	TRUE if face `face`'s whole lit wedge lies outside `cam`, so neither its shadow map nor its wedge accumulate draw can
-	//	reach the image. `cam` is the current frame's Device.mFullTransform frustum, LRTB + far and no near plane, built by the
+	//	TRUE if everything face `face` can add to the image (its wedge draw and, on a volumetric light, its volumetric draw)
+	//	lies outside `cam`. `cam` is the current frame's Device.mFullTransform frustum, LRTB + far and no near plane, built by the
 	//	caller. This is the per-face cull: a single whole-light sphere test against a once-per-frame ViewBase would cull all six
-	//	faces together. A caller that skips rendering on it must exempt volumetric and HUD lights itself. The containment
+	//	faces together. A caller that skips rendering on it must exempt HUD lights itself. The containment
 	//	argument is in r5_smap_light.cpp, after build_point_xform.
 	bool point_face_camera_culled(const CLight_R5* L, u32 face, const CFrustum& cam) const;
 

@@ -607,6 +607,28 @@ bool bind_pass(SPass& P, mask_kind kind, depth_mode mode)
 	return true;
 }
 
+// Offers the pipeline bind_pass draws this pass with into one mask target, for the prewarm. The descriptor
+// carries a vertex and a pixel shader alone, so a pass with further stages is left out.
+void offer_mask_pass(SPass& P, mask_kind kind, depth_mode mode, const SDeclaration* decl, VkFormat depth,
+                     R5PrewarmEmitFn emit, void* ctx)
+{
+	ref_ps& mask = g.ps[kind];
+	if (!mask || mask->vk_compile_failed || !P.vs || !P.ps || !P.state || !P.state->state ||
+	    P.ps->vk_compile_failed || P.gs || P.hs || P.ds)
+		return;
+	R5PrewarmPassDesc d;
+	d.vs = P.vs._get();
+	d.ps = (VkShaderModule)mask->ps;
+	d.state = derived_state(P, kind, mode);
+	d.decl = decl;
+	d.ctable = merged_table(P, mask);
+	d.ps_name = k_mask_ps_names[kind];
+	d.color_count = 1;
+	d.color[0] = VK_FORMAT_R32_SFLOAT;
+	d.depth = depth;
+	emit(d, ctx);
+}
+
 // One walk over the records into one target. The scene depth is the test depth unless the walk
 // has none.
 void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind walk, CRT* target, bool use_depth,
@@ -1390,6 +1412,38 @@ void r5_bus_mask_replay_particles()
 {
 	if (!g.particles.empty())
 		replay_particles();
+}
+
+void r5_bus_mask_prewarm(const ShaderElement& e, const SDeclaration* decl, bool hud, bool forward,
+                         R5PrewarmEmitFn emit, void* ctx)
+{
+	CRenderTarget* T = RImplementation.Target;
+	if (!g.rt[t_mask] || !g.ps[mk_plain] || !T || !T->rt_Depth || !T->rt_Depth->pZRT)
+		return;
+	const VkFormat depth = RenderTargetsVK.FormatOf((VkImageView)T->rt_Depth->pZRT);
+	// The keys follow run_walk. The tag and id walks share one (same format); the layer walk has no depth.
+	if (forward)
+	{
+		SPass* P = e.passes.empty() ? nullptr : e.passes[0]._get();
+		if (!g.forward || !P || !P->vs || !P->ps || !P->state || P->state->bus_additive)
+			return;
+		const mask_kind kind = mesh_kind(*P);
+		offer_mask_pass(*P, kind, dm_own, decl, depth, emit, ctx);
+		if (g.layer && g.rt[t_cover_layer])
+			offer_mask_pass(*P, kind, dm_own, decl, VK_FORMAT_UNDEFINED, emit, ctx);
+		return;
+	}
+	if (hud ? !(g.hud || g.live) : !g.live)
+		return;
+	for (const auto& pass : e.passes)
+	{
+		SPass* P = pass._get();
+		if (!P)
+			continue;
+		offer_mask_pass(*P, mk_plain, dm_equal, decl, depth, emit, ctx);
+		if (!hud && g.layer && g.rt[t_layer])
+			offer_mask_pass(*P, mk_plain, dm_equal, decl, VK_FORMAT_UNDEFINED, emit, ctx);
+	}
 }
 
 void r5_bus_mask_flush()

@@ -680,10 +680,21 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	rest ahead of any routing
 		if (smap && E && E->flags.iPriority / 2 != 0)
 			return;
+		//	E[4] is the dedicated distortion element (Shader.h), not the selected element, which writes
+		//	colour: pushing the selected element would make a red-dot lens warp, since the combine reads its
+		//	red channel as a horizontal offset instead of E[4]'s encoded depth. The guard matches the static
+		//	walk. m_particles_draining: see render_scene_particles; r5_route_particle_item filed the entry.
+		//	Filed ahead of the 3DSS lens switch, as R4 does, so a lens keeps its distortion draw: it runs before
+		//	the reticle pass, and any depth it writes counts in the reticle's depth test where that uses the scene
+		//	depth (phase_3DSSReticle; phase_3DSSReticle_sss tests the HUD pass's own).
+		if (!smap && !m_particles_draining && o.distortion_enabled)
+		{
+			ShaderElement* Ed = V->shader->E[4]._get();
+			if (Ed && Ed->flags.bDistort)
+				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
+		}
 		//	3DSS (3D Shader Scopes) routing: R4's switch on SH->flags.iScopeLense, ahead of the emissive/wallmark/priority/
-		//	strict-B2F routing; a nonzero case returns immediately in R4 and must never reach m_forward here. R4 files the
-		//	lens's E[4] distortion element before this switch and R5 does not. That element is a depth prepass for the
-		//	reticle, which tests against a cleared depth under ssfx_core, so the difference shows only without ssfx_core.
+		//	strict-B2F routing; a nonzero case returns immediately in R4 and must never reach m_forward here.
 		//	R5-local queues (ScopeLenseEntry in r5.h) stand in for R4's mapHUD/mapScopeHUD/
 		//	mapScopeHUDSorted, drained by render_scope_hud() (types 1/2) and render_ScopeSorted() (type 3). Routed only while
 		//	scope_3D_fake_enabled is on; with it OFF types 2 and 3 are swallowed (they must not surface as stray HUD geometry)
@@ -713,16 +724,6 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					break;
 				}
 			}
-		}
-		//	E[4] is the dedicated distortion element (Shader.h), not the selected element, which writes
-		//	colour: pushing the selected element would make a red-dot lens warp, since the combine reads its
-		//	red channel as a horizontal offset instead of E[4]'s encoded depth. The guard matches the static
-		//	walk. m_particles_draining: see render_scene_particles; r5_route_particle_item filed the entry.
-		if (!smap && !m_particles_draining && o.distortion_enabled)
-		{
-			ShaderElement* Ed = V->shader->E[4]._get();
-			if (Ed && Ed->flags.bDistort)
-				m_distort.push_back({V, Ed, *xform, m_in_hud, val_pObject, TRUE, distSQ, val_fCustomFOV});
 		}
 		const bool is_particle = (V->dcast_ParticleCustom() != nullptr);
 		//	The buckets of the selected element. A shadow capture and a particle draining into the forward pass have no

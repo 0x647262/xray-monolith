@@ -384,8 +384,8 @@ void CRender::smap_static_prefetch()
 			//	A face phase_accumulate will camera-cull (same eligibility, same current-frame matrix) never claims its
 			//	job, so no worker time is spent on it. A mismatch with the accumulate-side decision is harmless: an
 			//	unclaimed job costs worker time, a missing one falls back to the inline walk.
-			if (IRender_Light::POINT == type && !L->get_volumetric() &&
-			    !L->get_hud_mode() && point_face_camera_culled(L, slot, point_cull_cam))
+			if (IRender_Light::POINT == type && !L->get_hud_mode() &&
+			    point_face_camera_culled(L, slot, point_cull_cam))
 				continue;
 			//	A face (or spot) the occlusion gate will skip never claims its job either. The verdict read here is the one
 			//	phase_accumulate reads: it is written only by Begin()'s harvest and CRenderTarget::phase_occq (Render,

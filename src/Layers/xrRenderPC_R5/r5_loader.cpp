@@ -51,6 +51,7 @@
 #include "r5_corpus_shader.h" // r5_shader_recipes_start_background
 #include "r5_rendertarget.h"
 #include "r5_bus_mask.h"
+#include "r5_ui3d_atlas.h"
 #include "r5_ssfx_terrain.h"
 #include "r5_fluid.h"
 #include "r5_internal.h" // r5_element_route, the walks' routing
@@ -222,10 +223,16 @@ void CRender::HemiGrid::query(const Fvector& p, float reach, xr_vector<u32>& out
 // combination reachable from several passes (a dynamic model sharing a static mesh's shader and layout, a
 // hundred particle effects on one blender) calls GetGraphics once.
 //
-// Not warmed, deliberately: the UI; anything first created after this walk (spawned actors/NPCs/weapons,
-// visuals streamed in later, the ssfx water override until its first draw resolves it, because
-// Target->s_ssfx_water is created lazily), which build in-frame on first appearance; elements carrying a
-// 3DSS scope-lens routing (iScopeLense), which draw into the scope's own targets.
+// World models are also warmed as 3D UI icons, and, while the shader bus object mask runs, their elements
+// are warmed into its targets. A G-buffer-class particle with an afterupscaling element is warmed into the
+// resolved scene instead of the G-buffer. HUD particles need nothing of their own: they draw with the world
+// particles' keys.
+//
+// Not warmed, deliberately: the UI apart from the 3D icons; the ssfx water override until its first draw
+// resolves it, because Target->s_ssfx_water is created lazily; the object mask of a model loaded before a
+// mod's mask came on, of mask particles, of hidden objects, and of a pass with a geometry or tessellation
+// stage. Models created after this walk are warmed by r5_prewarm_model; anything else first seen later
+// builds in-frame.
 //
 // Threading: every pass walks on the thread that calls PrewarmPipelines (the level-load thread, straight
 // after Details->Load()), because shaders, passes, declarations and render-target formats are resolved
@@ -409,17 +416,19 @@ static bool r5_warm_raw_pass(const R5PrewarmPassDesc& d, R5WarmSeen& seen, R5War
 	return true;
 }
 
-//	CRenderTarget::CollectPrewarmPasses' callback target: one seen-set and queue per PrewarmPipelines call.
-struct R5BuiltinWarmCtx
+//	Callback target of the modules that describe their own passes (R5PrewarmEmitFn): CRenderTarget's built-ins, the icon
+//	atlas and the shader bus object mask. `category` is the counter the items feed.
+struct R5RawWarmCtx
 {
 	R5WarmSeen* seen;
 	R5WarmQueue* queue;
+	u32 category;
 };
 
-static void r5_builtin_warm_emit(const R5PrewarmPassDesc& d, void* ctx)
+static void r5_raw_warm_emit(const R5PrewarmPassDesc& d, void* ctx)
 {
-	R5BuiltinWarmCtx& c = *static_cast<R5BuiltinWarmCtx*>(ctx);
-	r5_warm_raw_pass(d, *c.seen, *c.queue, R5W_BUILTIN);
+	R5RawWarmCtx& c = *static_cast<R5RawWarmCtx*>(ctx);
+	r5_warm_raw_pass(d, *c.seen, *c.queue, c.category);
 }
 
 //	Drains q.items: up to `workers` threads (the caller is one) each pull the next index until the queue
@@ -597,6 +606,8 @@ struct R5WarmScopes
 	//	The sky and cloud draws (phase_scene_combine_begin: rt_scene + rt_bloom_src under the read-only scene depth) and
 	//	the sky velocity draw (the motion-vector slot alone, no depth).
 	R5WarmScope sky, sky_mv;
+	//	3D UI icons: the direct path's frame target under the scene depth, and the icon atlas' private pair.
+	R5WarmScope icons, icons_atlas;
 };
 
 //	False when the G-buffer or its depth does not exist (nothing can be warmed).
@@ -737,6 +748,23 @@ static bool r5_build_warm_scopes(CRender& R, R5WarmScopes& s)
 			s.scope_edge.ok = true;
 		}
 	}
+	//	CRender::draw_ui3d_icon, in the installs that carry the icon material. RenderUI3DDirect draws into what the UI is
+	//	drawing into (the frame target, the swapchain's format) with rt_Depth; EndUI3DIconAtlas into the atlas targets.
+	if (DEV->_lua_HasShader("ui_icons"))
+	{
+		if (VK_FORMAT_UNDEFINED != HWVK.swapchain_format)
+		{
+			s.icons.color[0] = HWVK.swapchain_format;
+			s.icons.count = 1;
+			s.icons.depth = gdepth;
+			s.icons.ok = true;
+		}
+		if (r5_ui3d_atlas_formats(s.icons_atlas.color[0], s.icons_atlas.depth))
+		{
+			s.icons_atlas.count = 1;
+			s.icons_atlas.ok = true;
+		}
+	}
 	return true;
 }
 
@@ -757,16 +785,39 @@ static bool r5_element_is_hud(const ShaderElement* E)
 	return false;
 }
 
+//	The draw CRender::draw_ui3d_icon makes of a mesh leaf whose selected element is E: a strict back-to-front element draws
+//	itself, any other the "ui_icons" element of the mesh's skinning mode; the first pass only.
+template <class WarmFn>
+static void r5_warm_ui3d_icon(dxRender_Visual* V, ShaderElement* E, const SDeclaration* decl, const R5WarmScopes& s,
+                              WarmFn&& warm)
+{
+	if (!s.icons.ok && !s.icons_atlas.ok)
+		return;
+	ShaderElement* drawn = E;
+	if (!E->flags.bStrictB2F)
+	{
+		const ShaderElement* own = V->shader->E[0]._get();
+		if (V->skinning < -1 || V->skinning > 4 || !own || own->passes.empty() || !own->passes[0])
+			return;
+		Shader* icons = RImplementation.Target->ui_icons_shader(V->skinning);
+		drawn = icons ? icons->E[0]._get() : nullptr;
+	}
+	warm(drawn, decl, s.icons, 1u);
+	warm(drawn, decl, s.icons_atlas, 1u);
+}
+
 //	One dynamic mesh leaf routed the way add_Dynamic routes it (r5_element_route): forward, wallmark scope or
 //	G-buffer, emissive ones also to the accumulator, plus E[SE_R2_SHADOW] in the shadow scope. A HUD element that
 //	takes the G-buffer route (V->hud, or the HUD shader family for a visual not loaded with hud_loading) is also redrawn
 //	without jitter into the full-resolution HUD pass (m_hud_mask, render_hudfull). 3DSS scope elements
 //	(back and zwrite lens, the reticle with its gap-fix mask and border draws) and afterupscaling elements
 //	go to their own queues' scopes. E[4] with bDistort is a separate draw into rt_Distort whatever element
-//	was selected (add_Dynamic's distortion push). `warm(ShaderElement*, decl, scope)` is the caller's
-//	per-element action. Shared by pass 4a and r5_prewarm_model.
+//	was selected (add_Dynamic's distortion push). World models are also warmed as 3D UI icons, and the
+//	elements the shader bus object mask would redraw, while it runs, into its targets (r5_bus_mask_prewarm).
+//	`warm(ShaderElement*, decl, scope, pass_count = all)` is the caller's per-element action, `raw` its queue
+//	for the passes a module describes itself. Shared by pass 4a and r5_prewarm_model.
 template <class WarmFn>
-static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, WarmFn&& warm)
+static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, WarmFn&& warm, R5RawWarmCtx& raw)
 {
 	if (!V->shader)
 		return;
@@ -780,6 +831,10 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 		ShaderElement* E = V->shader->E[id]._get();
 		if (!E)
 			continue;
+		const bool hud = V->hud || r5_element_is_hud(E);
+		//	Icons are item models, not HUD models, and are queued ahead of all the routing below (queue_ui3d_icon)
+		if (!hud)
+			r5_warm_ui3d_icon(V, E, decl, s, warm);
 		//	add_Dynamic's 3DSS switch (HUD scope meshes only), ahead of every other routing; the lens queues never reach the
 		//	forward or G-buffer routes. With r__3Dfakescope off R5 draws no zwrite/reticle pass and swallows them.
 		if (E->flags.iScopeLense)
@@ -825,7 +880,6 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 			}
 			continue;
 		}
-		const bool hud = V->hud || r5_element_is_hud(E);
 		const u32 route = r5_element_route(*E, hud, false, !!RImplementation.o.ssfx_core);
 		//	SSS24 reflex reticles, PDA overlay: phase_ssfx_afterupscaling draws them into post_scene() with the HUD depth
 		if (route & R5_ROUTE_AFTER_UPSCALING)
@@ -842,9 +896,12 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 		if (route & R5_ROUTE_FORWARD)
 		{
 			warm(E, decl, s.fwd);
+			r5_bus_mask_prewarm(*E, decl, hud, true, r5_raw_warm_emit, &raw);
 			continue;
 		}
 		warm(E, decl, (route & R5_ROUTE_WMARK) ? s.wmark : s.gbuf);
+		if (!(route & R5_ROUTE_WMARK))
+			r5_bus_mask_prewarm(*E, decl, hud, false, r5_raw_warm_emit, &raw);
 		if (s.hudfull.ok && hud)
 			warm(E, decl, s.hudfull);
 	}
@@ -920,11 +977,11 @@ void r5_prewarm_model(IRenderVisual* iv)
 
 	R5WarmQueue queue;
 	u32 skipped_decl = 0;
-	auto warm = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc)
+	auto warm = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 pass_count = u32(-1))
 	{
 		if (!E || !decl || !sc.ok)
 			return;
-		for (u32 p = 0; p < E->passes.size(); ++p)
+		for (u32 p = 0; p < E->passes.size() && p < pass_count; ++p)
 		{
 			if (!E->passes[p])
 				continue;
@@ -932,8 +989,9 @@ void r5_prewarm_model(IRenderVisual* iv)
 			             R5W_DYNAMIC, &skipped_decl);
 		}
 	};
+	R5RawWarmCtx raw{s_model_warm_seen.get(), &queue, R5W_DYNAMIC};
 	for (dxRender_Visual* V : leaves)
-		r5_route_dynamic_leaf(V, scopes, warm);
+		r5_route_dynamic_leaf(V, scopes, warm, raw);
 	if (queue.items.empty())
 		return;
 
@@ -1078,8 +1136,12 @@ void CRender::PrewarmPipelines()
 	//	so they head the queue the drain pulls from. Collecting only resolves shaders
 	//	and states; it builds nothing.
 	{
-		R5BuiltinWarmCtx builtin_ctx{&seen, &queue};
-		Target->CollectPrewarmPasses(r5_builtin_warm_emit, &builtin_ctx);
+		R5RawWarmCtx builtin_ctx{&seen, &queue, R5W_BUILTIN};
+		Target->CollectPrewarmPasses(r5_raw_warm_emit, &builtin_ctx);
+		r5_ui3d_atlas_offer_pp(r5_raw_warm_emit, &builtin_ctx);
+		//	Compiles the icon material here, outside the walk's budget
+		if (scopes.icons.ok)
+			Target->ui_icons_shader(-1);
 	}
 	//	Held for the whole call, like particle_geom below: queued keys name these declarations.
 	R5WarmEnvironment environment;
@@ -1102,11 +1164,12 @@ void CRender::PrewarmPipelines()
 	//	(o.ssfx_water || ssfx_ice_on()). The ice material resolves lazily, so
 	//	on a first load this is usually false and the ordinary path is warmed.
 	const bool ice_routed = ssfx_ice_on();
-	auto warm_element = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 category)
+	auto warm_element = [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 category,
+	                        u32 pass_count = u32(-1))
 	{
 		if (!E || !decl || !sc.ok)
 			return;
-		for (u32 p = 0; p < E->passes.size(); ++p)
+		for (u32 p = 0; p < E->passes.size() && p < pass_count; ++p)
 		{
 			if (!E->passes[p])
 				continue;
@@ -1308,13 +1371,14 @@ void CRender::PrewarmPipelines()
 			for (auto& def : Models->Models)
 				r5_collect_model_leaves(def.model, leaves, 0);
 		}
+		R5RawWarmCtx raw{&seen, &queue, R5W_DYNAMIC};
 		for (dxRender_Visual* V : leaves)
 		{
 			if (over_budget())
 				break;
 			r5_route_dynamic_leaf(V, scopes,
-			    [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc)
-			    { warm_element(E, decl, sc, R5W_DYNAMIC); });
+			    [&](ShaderElement* E, const SDeclaration* decl, const R5WarmScope& sc, u32 pass_count = u32(-1))
+			    { warm_element(E, decl, sc, R5W_DYNAMIC, pass_count); }, raw);
 		}
 	}
 
@@ -1359,9 +1423,19 @@ void CRender::PrewarmPipelines()
 							    def->m_Name.c_str(), def->m_ShaderName.c_str(), def->m_TextureName.c_str(),
 							    P->vs->cName.c_str(), in->semantic.c_str());
 					}
-					warm_element(E, pdecl, (ps && ps->ps_outputs > 1) ? gbuf : fwd, R5W_PARTICLES);
+					//	A HUD particle draws with the same keys: its projection and depth range are not pipeline state.
+					const u32 route = r5_element_route(*E, false, true, !!o.ssfx_core);
+					//	A G-buffer-class particle with an afterupscaling element never reaches the G-buffer: add_Dynamic
+					//	queues it, and phase_ssfx_afterupscaling draws its first pass into the resolved scene. A
+					//	forward-class one draws with the forward set whatever the flag says.
+					if (!(ps && ps->ps_outputs > 1))
+						warm_element(E, pdecl, fwd, R5W_PARTICLES);
+					else if (route & R5_ROUTE_AFTER_UPSCALING)
+						warm_element(E, pdecl, scopes.post_hud, R5W_PARTICLES, 1);
+					else
+						warm_element(E, pdecl, gbuf, R5W_PARTICLES);
 					//	An emissive particle also draws E[4], strict-sorted or not (r5_route_particle_item, add_Dynamic).
-					if (r5_element_route(*E, false, true, !!o.ssfx_core) & R5_ROUTE_EMISSIVE)
+					if (route & R5_ROUTE_EMISSIVE)
 					{
 						ShaderElement* Ee = def->m_CachedShader->E[4]._get();
 						warm_element(Ee, pdecl, accum, R5W_PARTICLES);
