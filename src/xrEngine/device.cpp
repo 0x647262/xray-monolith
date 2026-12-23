@@ -20,7 +20,7 @@
 #include "discord\discord.h"
 #include "render.h"
 #include "renderdoc_integration.h"
-#include <chrono>
+#include "FramePacer.h"
 
 // must be defined before include of FS_impl.h
 #define INCLUDE_FROM_ENGINE
@@ -65,9 +65,7 @@ extern bool use_discord;
 extern Fvector4 ps_ssfx_grass_interactive;
 
 #ifdef ECO_RENDER
-std::chrono::high_resolution_clock::time_point tlastf = std::chrono::high_resolution_clock::now(), tcurrentf = std::
-	                                               chrono::high_resolution_clock::now();
-std::chrono::duration<float> time_span;
+static CFramePacer s_frame_pacer;
 ENGINE_API float refresh_rate = 0;
 #endif // ECO_RENDER
 
@@ -289,7 +287,8 @@ float GetMonitorRefresh()
 	lpDevMode.dmSize = sizeof(DEVMODE);
 	lpDevMode.dmDriverExtra = 0;
 
-	if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &lpDevMode) == 0)
+	// 0 and 1 stand for the hardware default, not a rate
+	if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &lpDevMode) == 0 || lpDevMode.dmDisplayFrequency <= 1)
 	{
 		return 1.f / 60.f;
 	}
@@ -299,6 +298,20 @@ float GetMonitorRefresh()
 
 extern int ps_framelimiter;
 extern u32 g_screenmode;
+
+#ifdef ECO_RENDER
+// QPC ticks per frame under r__framelimit, else under the pause and menu cap; 0 when nothing caps the frame rate
+static u64 frame_cap_ticks()
+{
+	if (ps_framelimiter > 0)
+		return CPU::qpc_freq / u64(ps_framelimiter);
+	if (!Device.Paused() && !IsMainMenuActive())
+		return 0;
+	if (refresh_rate == 0)
+		refresh_rate = GetMonitorRefresh();
+	return u64(double(refresh_rate) * double(CPU::qpc_freq));
+}
+#endif // ECO_RENDER
 
 CTimer FreezeTimer;
 void mt_FreezeThread(void *ptr) {
@@ -536,35 +549,6 @@ void CRenderDevice::on_idle()
 #endif
 
 	secondary_tasks.run(&XRay::Engine::GameThread);
-	
-	if (record)
-		frame_record.cap[0] = CPU::QPC();
-#ifdef ECO_RENDER // ECO_RENDER START
-	if (Device.Paused() || IsMainMenuActive() || ps_framelimiter)
-	{
-		PROF_EVENT("Eco Render", PROF_CAT(Wait));
-
-		if (refresh_rate == 0)
-			refresh_rate = GetMonitorRefresh();
-
-		float rr;
-
-		if (ps_framelimiter)
-			rr = 1.f / ps_framelimiter;
-		else
-			rr = refresh_rate;
-
-		time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
-		while (time_span.count() < rr)
-		{
-			tcurrentf = std::chrono::high_resolution_clock::now();
-			time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
-		}
-		tlastf = std::chrono::high_resolution_clock::now();
-	}
-#endif // ECO_RENDER END
-	if (record)
-		frame_record.cap[1] = CPU::QPC();
 
 #ifndef DEDICATED_SERVER
     SetStreamlineMarker(sl::PCLMarker::eRenderSubmitStart);
@@ -593,6 +577,21 @@ void CRenderDevice::on_idle()
 
     SetStreamlineMarker(sl::PCLMarker::eRenderSubmitEnd);
 #endif
+
+	// The cap waits here, after the frame's end and before the next frame reads input, so it adds no input delay.
+	// isRendering stays set until it is over, because the parallel Lua GC works for as long as it is.
+	if (record)
+		frame_record.cap[0] = CPU::QPC();
+#ifdef ECO_RENDER
+	if (const u64 interval = frame_cap_ticks())
+	{
+		PROF_EVENT("Eco Render", PROF_CAT(Wait));
+		s_frame_pacer.Wait(interval);
+	}
+#endif // ECO_RENDER
+	if (record)
+		frame_record.cap[1] = CPU::QPC();
+
 	Device.isRendering = false;
 
 	if (record)
