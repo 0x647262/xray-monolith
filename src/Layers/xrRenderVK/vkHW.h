@@ -1112,9 +1112,9 @@ public:
 	u32 OccqHarvest(u32 slot, EOccqResult* out, u32 n_max) const;
 
 	// Same contract as OccqHarvest, for the raw vkGetQueryPoolResults sample
-	// counts (diagnostics only; meaningful where OccqHarvest's out[i] is not
-	// Invalid). Counts are exact only with occlusionQueryPrecise; a non-precise
-	// query's count is any non-zero value, so consumers must not threshold it.
+	// counts (meaningful where OccqHarvest's out[i] is not Invalid). Counts are
+	// exact only with occlusionQueryPrecise; a non-precise query's count is any
+	// non-zero value, so consumers threshold it only with that feature.
 	u32 OccqRawSamples(u32 slot, u64* out, u32 n_max) const;
 
 	// Drops all slot bookkeeping and the result cache (frame-loop Create, device

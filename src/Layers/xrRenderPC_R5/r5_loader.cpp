@@ -831,21 +831,23 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 			warm(E, decl, s.post_hud);
 			continue;
 		}
-		//	add_Dynamic keeps a non-strict HUD element in the G-buffer whatever its priority
-		if (E->flags.bStrictB2F || (E->flags.iPriority / 2 != 0 && !(V->hud || r5_element_is_hud(E))))
-		{
-			warm(E, decl, s.fwd);
-			continue;
-		}
-		if (E->flags.bEmissive)
+		const bool hud = V->hud || r5_element_is_hud(E);
+		//	add_Dynamic files E[4] for an emissive element whatever its priority, a strict one only under the HUD
+		if (E->flags.bEmissive && (hud || !E->flags.bStrictB2F))
 		{
 			ShaderElement* Ee = V->shader->E[4]._get();
 			warm(Ee, decl, s.accum);
 			warm(Ee, decl, s.bloom_emissive);
 		}
+		//	add_Dynamic keeps a non-strict HUD element in the G-buffer whatever its priority
+		if (E->flags.bStrictB2F || (E->flags.iPriority / 2 != 0 && !hud))
+		{
+			warm(E, decl, s.fwd);
+			continue;
+		}
 		warm(E, decl, E->flags.bWmark ? s.wmark : s.gbuf);
 		//	Wallmark elements never reach the HUD mask (add_Dynamic files them only off the HUD).
-		if (s.hudfull.ok && !E->flags.bWmark && (V->hud || r5_element_is_hud(E)))
+		if (s.hudfull.ok && !E->flags.bWmark && hud)
 			warm(E, decl, s.hudfull);
 	}
 	if (s.distort.ok)
@@ -1186,8 +1188,9 @@ void CRender::PrewarmPipelines()
 
 	//	Pass 2 - what pass 1 skipped, each against its own scope. Same routing
 	//	order render_scene_static applies to the selected element: water override,
-	//	forward (priority half / strict-B2F; ssfx_water-off water lands here),
-	//	then emissive (collects E[4] and keeps drawing normally) and wallmark.
+	//	emissive (collects E[4] unless strict-B2F, and keeps drawing normally),
+	//	forward (priority half / strict-B2F; ssfx_water-off water lands here)
+	//	and wallmark.
 	//	Elements carrying a 3DSS scope-lens routing draw into the scope's own
 	//	targets and are left alone.
 	if (!budget_hit)
@@ -1239,16 +1242,16 @@ void CRender::PrewarmPipelines()
 						warm_element(ssfx_e, decl, fwd_water, R5W_NONGBUF);
 					continue;
 				}
-				if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
-				{
-					warm_element(E, decl, fwd, R5W_NONGBUF);
-					continue;
-				}
-				if (E->flags.bEmissive)
+				if (E->flags.bEmissive && !E->flags.bStrictB2F)
 				{
 					ShaderElement* Ee = V->shader->E[4]._get();
 					warm_element(Ee, decl, accum, R5W_NONGBUF);
 					warm_element(Ee, decl, bloom_emissive, R5W_NONGBUF);
+				}
+				if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
+				{
+					warm_element(E, decl, fwd, R5W_NONGBUF);
+					continue;
 				}
 				if (E->flags.bWmark)
 					warm_element(E, decl, wmark, R5W_NONGBUF);
@@ -1358,6 +1361,13 @@ void CRender::PrewarmPipelines()
 							    P->vs->cName.c_str(), in->semantic.c_str());
 					}
 					warm_element(E, pdecl, (ps && ps->ps_outputs > 1) ? gbuf : fwd, R5W_PARTICLES);
+					//	An emissive particle also draws E[4], strict-sorted or not (r5_route_particle_item, add_Dynamic).
+					if (E->flags.bEmissive && !(o.ssfx_core && E->flags.afterUpscaling))
+					{
+						ShaderElement* Ee = def->m_CachedShader->E[4]._get();
+						warm_element(Ee, pdecl, accum, R5W_PARTICLES);
+						warm_element(Ee, pdecl, bloom_emissive, R5W_PARTICLES);
+					}
 				}
 				//	Heat-haze effects (campfire, anomalies) draw only their E[4] distortion element
 				//	(r5_route_particle_item's push_distort); it can be the effect's sole element.

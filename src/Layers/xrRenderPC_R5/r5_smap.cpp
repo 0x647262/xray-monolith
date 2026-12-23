@@ -611,8 +611,8 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 	//	enough: the admission loop below only accumulates counters and emits one R5SunDraw per (visual, pass), and
 	//	the replay sort at the end of this function is total over that pair, so the draw list is the same for any
 	//	candidate order. The per-level tables are rebuilt before the cull starts, so they are unready only for a
-	//	level with no visuals.
-	if (walk_tables_ready())
+	//	level with no visuals. rs_render_statics empties the walk, as R4's gate does for every shadow graph.
+	if (walk_tables_ready() && psDeviceFlags.test(rsDrawStatic))
 	{
 		W.scratch.begin(Visuals.size());
 		R5StaticWalk walk{Visuals, m_walk_child_begin, m_walk_children, W.scratch, W.cand, true, nullptr,
@@ -1159,6 +1159,8 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
                                 ESmapSplitKind kind, xr_vector<CachedStaticCasterDraw>& items, u32& considered,
                                 u32& ssa_rejected, bool& forward_seen)
 {
+	if (!psDeviceFlags.test(rsDrawStatic))
+		return;
 	for (dxRender_Visual* V : casters)
 	{
 		++considered;
@@ -1656,6 +1658,10 @@ void CRender::occq_clear_pending()
 	}
 }
 
+//	R4's cullfragments (xrRender/light_vis.cpp): a light is visible only when MORE samples than this pass. As on R4 it
+//	is an absolute count of depth-target samples, so it is not scaled with the render resolution.
+static constexpr u64 R5_OCCQ_CULL_FRAGMENTS = 4;
+
 void CRender::occq_apply_harvest()
 {
 	//	The slot BeginFrame just acquired: its previous use's queries are final (BeginFrame waited on that slot's
@@ -1669,6 +1675,11 @@ void CRender::occq_apply_harvest()
 
 	EOccqResult res[R5_OCCQ_PER_SLOT];
 	const u32 n = HWVK.OccqHarvest(slot, res, R5_OCCQ_PER_SLOT);
+	//	Counts are exact only for queries recorded with VK_QUERY_CONTROL_PRECISE_BIT, which OccqBegin sets exactly when
+	//	the device has occlusionQueryPrecise; without it a count says no more than zero or non-zero.
+	const bool precise = !!HWVK.has_occlusion_query_precise;
+	u64 raw[R5_OCCQ_PER_SLOT];
+	const u32 n_raw = (precise || RenderDebug::Enabled()) ? HWVK.OccqRawSamples(slot, raw, R5_OCCQ_PER_SLOT) : 0;
 	const u32 frame = Device.dwFrame;
 	const u64 epoch = FrameLoopVK.timeline_epoch;
 	OccqPending* row = m_occq_pending[slot];
@@ -1684,12 +1695,11 @@ void CRender::occq_apply_harvest()
 		    p.light_gen != L->occq_generation())
 			continue;
 		CLight_R5::OccqFace& f = L->occq_face(p.face);
+		if (precise && EOccqResult::Visible == res[i] && raw[i] <= R5_OCCQ_CULL_FRAGMENTS)
+			res[i] = EOccqResult::Hidden;
 		switch (res[i])
 		{
 		case EOccqResult::Visible:
-			//	Any passed sample means visible, deliberately short of R4's `> 4` (light_vis.cpp cullfragments): that
-			//	threshold needs exact counts, which a device without precise occlusion queries does not return. Never culls
-			//	more than R4.
 			f.visible = true;
 			f.inv_streak = 0;
 			f.last_result_frame = frame;
@@ -1730,11 +1740,7 @@ void CRender::occq_apply_harvest()
 		}
 		static u32 s_occq_probe_last = 0;
 		if (flip || ((applied_visible + applied_hidden) && RenderDebug::Throttled(s_occq_probe_last, 10000)))
-		{
-			u64 raw[R5_OCCQ_PER_SLOT];
-			const u32 n_raw = HWVK.OccqRawSamples(slot, raw, R5_OCCQ_PER_SLOT);
 			occq_log_harvest(slot, res, raw, n_raw < n ? n_raw : n, applied_visible, applied_hidden, flip, to_visible);
-		}
 	}
 	//	Once-only guarantee: the slot's range is empty from here, so a second call for the same slot
 	//	(HWVK.OccqHarvest returns the same cache again) finds used == 0 and returns above.
@@ -1990,6 +1996,8 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
                                   u32* out_ssa_rejected, bool* out_forward_seen)
 {
 	out_cache->clear();
+	if (!psDeviceFlags.test(rsDrawStatic))
+		return true;
 	for (dxRender_Visual* V : casters)
 	{
 		++considered;

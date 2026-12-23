@@ -1801,7 +1801,8 @@ public:
 		//	i_mask[fl_cam] at push time: TRUE only for eSA_CamAttached script attachments, which CActor::RenderCamAttached
 		//	brackets with set_CamAttached(TRUE)/(FALSE) while its own set_HUD(TRUE) is still held, so hud is TRUE for these entries
 		//	too. render_scene_forward treats cam as a third bucket instead of folding it into the hud pass, drawn after hud under
-		//	CHudInitializer(2), R4's slot for the same entries.
+		//	CHudInitializer(2), R4's slot for the same entries. A strict-sorted entry with its own field of view is pushed with
+		//	hud and cam both FALSE: R4 sorts it with the world (mapCustomFOVSorted.Sorted).
 		BOOL cam;
 		//	See DistortEntry::robj.
 		IRenderable* robj;
@@ -2070,8 +2071,8 @@ public:
 	//	TRUE while add_Dynamic meets an object the game does not draw, which goes to the shader bus object mask alone (R4's
 	//	bus_mask_only): such an object takes no wallmarks. Raised by the hidden-object gather of the mask (r5_bus_mask.h).
 	BOOL m_bus_mask_only = FALSE;
-	//	TRUE only while render_scene_particles drains m_particles_forward through add_Dynamic: the distort/emissive stashes are
-	//	already drained by then, so their push arms are suppressed (see the drain site).
+	//	TRUE only while render_scene_particles drains m_particles_forward through add_Dynamic: r5_route_particle_item filed the
+	//	distort/emissive entries at collect time, so those push arms are suppressed (see the drain site).
 	BOOL m_particles_draining = FALSE;
 	//	Whether anything distortive drew this frame. The combine multiplies its offset by zero when nothing did, which is what
 	//	makes skipping the rt_Distort clear safe.

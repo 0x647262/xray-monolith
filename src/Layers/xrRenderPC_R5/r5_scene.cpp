@@ -668,7 +668,10 @@ void CRender::render_scene_forward()
 	//	front among the static strict entries and ahead of every dynamic one. A volume draw changes targets, so the
 	//	forward set is rebound after each.
 	static xr_vector<R5FluidDraw> s_fluids;
-	r5_fluid_sorted(s_fluids);
+	s_fluids.clear();
+	//	R4's volume is a static visual, so rs_render_statics hides it with the rest
+	if (psDeviceFlags.test(rsDrawStatic))
+		r5_fluid_sorted(s_fluids);
 	size_t fluid_next = 0;
 	const auto draw_fluids = [&](float min_dist_sq)
 	{
@@ -697,15 +700,18 @@ void CRender::render_scene_forward()
 	//	strict is R4's order. Back to front for the strict tail is what bStrictB2F means: these elements test depth but do
 	//	not write it, so draw order alone resolves two blended layers (unsorted, a weapon lens and its reticle can land in
 	//	either order). Distance is to the visual's bounding-sphere centre in world space. R4 drains its static strict list,
-	//	then its dynamic one (r_dsgraph_render_sorted); only the static walk files entries without an object.
+	//	then its dynamic one, then the custom-FOV one (r_dsgraph_render_sorted); only the static walk files entries without
+	//	an object.
+	const auto strict_list = [](const ForwardEntry& f) { return !f.robj ? 0 : f.fov == 0.f ? 1 : 2; };
 	const auto strict_begin =
 		std::stable_partition(m_forward.begin(), m_forward.end(),
 		                      [](const ForwardEntry& f) { return !f.e->flags.bStrictB2F; });
 	std::sort(strict_begin, m_forward.end(),
 	          [&](const ForwardEntry& a, const ForwardEntry& b)
 	          {
-		          if (!a.robj != !b.robj)
-			          return !a.robj;
+		          const int list_a = strict_list(a), list_b = strict_list(b);
+		          if (list_a != list_b)
+			          return list_a < list_b;
 		          return dist_sq(a) > dist_sq(b);
 	          });
 
@@ -747,7 +753,9 @@ void CRender::render_scene_forward()
 			//	Own field of view: R4's queue-1 packet draw takes the near depth range with it, its
 			//	strict-sorted drain does not, and a HUD entry already sits inside the HUD pass's near range.
 			CCustomFOVInitializer fov_projection(f.fov, !f.hud && !f.e->flags.bStrictB2F);
-			r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, f.hud ? vkDemandHUD : 0, EVkDemandPath::Forward);
+			//	A custom-FOV entry is a near-camera attachment even where it draws with the world pass
+			r5_draw_stashed(f.v, f.e, f.xform, f.robj, f.ssa, f.hud || f.fov != 0.f ? vkDemandHUD : 0,
+			                EVkDemandPath::Forward);
 		};
 		for (auto it = m_forward.begin(); it != strict_begin; ++it)
 		{
@@ -774,10 +782,11 @@ void CRender::render_scene_forward()
 			draw_fluids(0.f);
 	}
 
-	//	Third bucket: eSA_CamAttached attachments, all strict-B2F here (R4's mapCamAttachedSorted.Sorted slot, the tail of
-	//	r_dsgraph_render_sorted after the sorted HUD; the non-strict ones draw in r5_render_cam_deferred). They carry
-	//	hud==TRUE too (RenderCamAttached holds set_HUD(TRUE)) but need the CAM projection, so they are excluded from the hud
-	//	pass above and drawn under CHudInitializer(2) (the int overload, which alone reaches SetCamMode).
+	//	Third bucket: eSA_CamAttached attachments without a field of view of their own, all strict-B2F here (R4's
+	//	mapCamAttachedSorted.Sorted slot, the tail of r_dsgraph_render_sorted after the sorted HUD; the non-strict ones draw
+	//	in r5_render_cam_deferred). They carry hud==TRUE too (RenderCamAttached holds set_HUD(TRUE)) but need the CAM
+	//	projection, so they are excluded from the hud pass above and drawn under CHudInitializer(2) (the int overload, which
+	//	alone reaches SetCamMode).
 	{
 		bool any_cam = false;
 		for (const ForwardEntry& f : m_forward)
@@ -1396,7 +1405,7 @@ struct R5StaticFrame
 
 	u32 drawn = 0, skipped = 0, culled = 0, tiny = 0,
 	    skip_hier = 0, skip_lod = 0, nulls = 0, b2f_forward = 0, water_ssfx = 0,
-	    wmarks = 0, lods = 0, pass_draws = 0,
+	    wmarks = 0, lods = 0, distort_only = 0, pass_draws = 0,
 	    hom_tests = 0, hom_rasters = 0;
 	u32 by_type[16] = {};
 	//	Static population census: local, not `static`, matching by_type's per-frame-then-print convention;
@@ -1555,14 +1564,19 @@ void CRender::render_static_camera_walk(R5StaticFrame& ctx)
 	m_camera_walk_vis.clear();
 	if (walk_tables_ready())
 	{
-		m_camera_walk_scratch.begin(Visuals.size());
-		R5StaticWalk cam_walk{Visuals, m_walk_child_begin, m_walk_children, m_camera_walk_scratch,
-		                      m_camera_walk_vis, false, &HOM, Device.vCameraPosition};
-		cam_walk.run(m_camera_sector_frustums, m_walk_sector_root);
-		std::sort(m_camera_walk_vis.begin(), m_camera_walk_vis.end());
-		//	HOM tests/rasters feed the census.
-		ctx.hom_tests += cam_walk.hom_tests;
-		ctx.hom_rasters += cam_walk.hom_rasters;
+		//	rs_render_statics, R4's gate on the walk in r_dsgraph_capture_static; the sector traverse above still runs, for
+		//	the dynamics.
+		if (psDeviceFlags.test(rsDrawStatic))
+		{
+			m_camera_walk_scratch.begin(Visuals.size());
+			R5StaticWalk cam_walk{Visuals, m_walk_child_begin, m_walk_children, m_camera_walk_scratch,
+			                      m_camera_walk_vis, false, &HOM, Device.vCameraPosition};
+			cam_walk.run(m_camera_sector_frustums, m_walk_sector_root);
+			std::sort(m_camera_walk_vis.begin(), m_camera_walk_vis.end());
+			//	HOM tests/rasters feed the census.
+			ctx.hom_tests += cam_walk.hom_tests;
+			ctx.hom_rasters += cam_walk.hom_rasters;
+		}
 		//	Every visual the recursion pruned (sector unreached, frustum, HOM, LOD gate) is a named
 		//	disposition for the residual check: the loop only accounts for what it is handed.
 		ctx.culled += u32(Visuals.size()) - u32(m_camera_walk_vis.size());
@@ -1712,9 +1726,34 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 				    t0 ? t0->cName.c_str() : "?");
 			continue;
 		}
+		//	Distortion is a separate shader element, not a mode of the visible one: Shader.h assigns E[4] to distortion or
+		//	self-illumination, and it writes a screen-space offset biased around the neutral value. The element selected below
+		//	writes COLOUR, so pushing it into the distort scope would make the composite read its red channel as a horizontal
+		//	offset (red-dot sights would warp the scene behind them). Filed ahead of the select, as R4 does: a shader with no
+		//	colour element still distorts. distSQ is threaded explicitly, not the struct's 0.f default (as the water and
+		//	wallmark pushes do): defaulted, render_scene_distort's phase-0 std::sort would be a no-op over the whole static
+		//	bucket, the majority of distort elements.
+		bool distorts = false;
+		if (o.distortion_enabled)
+		{
+			ShaderElement* Ed = V->shader->E[4]._get();
+			if (Ed && Ed->flags.bDistort)
+			{
+				m_distort.push_back({V, Ed, Fidentity, FALSE, nullptr, FALSE, distSQ});
+				distorts = true;
+			}
+		}
 		ShaderElement* E = rimp_select_sh_static(V, distSQ);
 		if (!E)
 		{
+			//	Distortion is this visual's whole draw
+			if (distorts)
+			{
+				++ctx.distort_only;
+				if (is_flora)
+					++ctx.flora_routed;
+				continue;
+			}
 			++ctx.skipped;
 			++m_skip_no_element;
 			if (is_flora)
@@ -1750,19 +1789,6 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 			}
 		}
 
-		//	Distortion is a separate shader element, not a mode of the visible one: Shader.h assigns E[4] to distortion or
-		//	self-illumination, and it writes a screen-space offset biased around the neutral value. The element this walk
-		//	selected writes COLOUR, so pushing it into the distort scope would make the composite read its red channel as a
-		//	horizontal offset (red-dot sights would warp the scene behind them). distSQ is threaded explicitly, not the struct's
-		//	0.f default (as the water and wallmark pushes do): defaulted, render_scene_distort's phase-0 std::sort would be a
-		//	no-op over the whole static bucket, the majority of distort elements.
-		if (V->shader && o.distortion_enabled)
-		{
-			ShaderElement* Ed = V->shader->E[4]._get();
-			if (Ed && Ed->flags.bDistort)
-				m_distort.push_back({V, Ed, Fidentity, FALSE, nullptr, FALSE, distSQ});
-		}
-
 		//	Gated exactly as r__dsgraph_build gates it, and the gate is the point: R4's water branch returns only when
 		//	ssfx_water is on; with the module off, water falls through to the ordinary path and the sorted back-to-front list.
 		//	Taking this branch unconditionally would forward-render every water surface through water.ps while DX11 draws them
@@ -1781,6 +1807,17 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 		//	pass draws it alpha-blended into the composited image with the scene depth attached. Water never reaches the
 		//	deferred base pass.
 
+		//	Self-illumination. R4 files the visual into the Emissive lists when the SELECTED element is flagged and renders the
+		//	E[4] element into the light accumulator (DEFER_SELF_ILLUM); the selected element keeps drawing normally, so this arm
+		//	only collects. Same placement as R4: after the water return and never for a strict-B2F element, ahead of the
+		//	wallmark return and whatever the priority.
+		if (E->flags.bEmissive && !E->flags.bStrictB2F)
+		{
+			ShaderElement* Ee = V->shader->E[4]._get();
+			if (Ee)
+				m_emissive.push_back({V, Ee, Fidentity, FALSE, FALSE, nullptr, ssa});
+		}
+
 		//	Priority decides deferred vs forward, as in R4 (render_forward() draws the SECONDARY priority bucket,
 		//	`iPriority / 2` in r__dsgraph_build): priority 0 goes to the G-buffer, priority 1 goes forward after the tonemap.
 		//	Water and the metal fences are single-output alpha-blended forward shaders; drawn into the 4-target base pass,
@@ -1796,17 +1833,6 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 			//	them.
 			m_forward.push_back({V, E, Fidentity, FALSE, FALSE, nullptr, ssa, 0, 0.f});
 			continue;
-		}
-
-		//	Self-illumination. R4 files the visual into the Emissive lists when the SELECTED element is flagged and renders the
-		//	E[4] element into the light accumulator (DEFER_SELF_ILLUM); the selected element keeps drawing normally, so this arm
-		//	only collects. Same placement as R4: after the water and strict-B2F returns, before the wmark one, so a B2F emissive
-		//	goes to the forward list only.
-		if (E->flags.bEmissive)
-		{
-			ShaderElement* Ee = V->shader->E[4]._get();
-			if (Ee)
-				m_emissive.push_back({V, Ee, Fidentity, FALSE, FALSE, nullptr, ssa});
 		}
 
 		//	Wallmarks. R4 files the visual into mapStaticSorted.Wmark and returns before the per-pass
@@ -2068,7 +2094,7 @@ void CRender::render_static_report_accounting(R5StaticFrame& ctx)
 	//	fault report with its own throttle. The sum must equal `considered`: every `continue` in the walk owns a counter.
 	{
 		const u32 accounted = ctx.drawn + ctx.culled + ctx.tiny + ctx.skip_hier + ctx.skip_lod +
-			ctx.nulls + ctx.skipped + ctx.b2f_forward + ctx.water_ssfx + ctx.wmarks + ctx.lods;
+			ctx.nulls + ctx.skipped + ctx.b2f_forward + ctx.water_ssfx + ctx.wmarks + ctx.lods + ctx.distort_only;
 		static u32 s_accounted_last = 0;
 		if (accounted != u32(Visuals.size()) && RenderDebug::Throttled(s_accounted_last, 10000))
 			RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK scene: %u visuals unaccounted for - a disposition is missing a "
@@ -2144,12 +2170,12 @@ void CRender::render_static_report_census(R5StaticFrame& ctx)
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK scene: frame %u - %u considered, %u drawn, %u frustum-culled, "
 		    "%u too small, %u hier skipped, %u lod skipped, %u null, %u without a usable shader, "
 		    "%u pipelines, ring %u/%u KB | %u blended forward, %u ssfx-water, "
-		    "%u wallmarks, %u lod billboards | "
+		    "%u wallmarks, %u lod billboards, %u distort only | "
 		    "emissive %u/%u drawn | dtex %.1f m",
 		    m_scene_reports, u32(Visuals.size()), ctx.drawn, ctx.culled, ctx.tiny,
 		    ctx.skip_hier, ctx.skip_lod, ctx.nulls, ctx.skipped,
 		    u32(PipelineManagerVK.builds), u32(ConstantRingVK.cursor / 1024),
-		    u32(ConstantRingVK.slice_size / 1024), ctx.b2f_forward, ctx.water_ssfx, ctx.wmarks, ctx.lods,
+		    u32(ConstantRingVK.slice_size / 1024), ctx.b2f_forward, ctx.water_ssfx, ctx.wmarks, ctx.lods, ctx.distort_only,
 		    m_emissive_drawn, m_emissive_collected, r_dtex_range);
 		//	Per-type counts: trees and skinned meshes cost far more per draw than a static mesh, so the mix decides whether the
 		//	fix is culling, batching or the flora path. MT_LOD is absent: the LOD arm `continue`s before this array is touched
@@ -2403,11 +2429,10 @@ void CRender::render_scene_particles()
 	//	priority-1 static and dynamic queues (r4_R_render.cpp).
 	CParticlesAsync::Wait();
 
-	//	The drain runs AFTER render_scene_distort and render_scene_emissive have drained and cleared their
-	//	lists, so add_Dynamic's E[4] pushes here would be dead entries carrying raw visual pointers across
-	//	the frame boundary (cleared unread next frame: no draw, no dangling deref, but a live trap the
-	//	moment either clear moves). The distort element was already collected at classification time by
-	//	r5_route_particle_item, so nothing is lost by suppressing the re-push.
+	//	The drain runs AFTER render_scene_emissive (and, without the bloom set, render_scene_distort) has drained and
+	//	cleared its list, so add_Dynamic's E[4] pushes here would be late or dead entries carrying raw visual pointers.
+	//	Both E[4] elements were already collected at classification time by r5_route_particle_item, so nothing is lost by
+	//	suppressing the re-push.
 	m_particles_draining = TRUE;
 	for (const ParticleForwardEntry& e : m_particles_forward)
 	{
@@ -2484,44 +2509,43 @@ void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, c
 		return;
 	}
 
+	//	Select the element exactly as add_Dynamic does, so the class decision matches the element the draw
+	//	would use.
+	Fvector center;
+	xform.transform_tiny(center, V->vis.sphere.P);
+	const float distSQ = Device.vCameraPosition.distance_to_sqr(center) + EPS;
+	ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
+	const SPS* ps = E && !E->passes.empty() && E->passes[0] ? E->passes[0]->ps._get() : nullptr;
+	IRenderable* r = ref->dcast_Renderable();
+	if (ps && ps->ps_outputs > 1)
+	{
+		//	Multi-output G-buffer shader: draw now, in the G-buffer scope.
+		set_Object(r);
+		add_Dynamic(V, (Fmatrix*)&xform);
+		set_Object();
+		return;
+	}
+
+	//	Forward class: the colour draw waits for render_scene_particles, which runs after the distortion and emissive
+	//	lists have drained, so both E[4] draws are filed here, behind add_Dynamic's gates. The add_Dynamic arm above
+	//	files its own.
+	m_particles_forward.push_back({ref, V, xform});
+	if (r5_ssa_discard_dynamic(V, distSQ) || r5_hom_box_hidden(V, xform))
+		return;
+
 	//	The distortion element, R4's contract: r_dsgraph_insert_dynamic files every visual whose E[4] carries bDistort into
 	//	the Distort bucket in addition to its normal insert, independent of which colour element is selected. Campfire and
 	//	anomaly heat shimmer are particles whose only visible product is that E[4] draw (the colour pass is a near-invisible
-	//	sprite), so the class split below must look at E[4], or every distort-class particle falls through to the forward
-	//	list and rt_Distort stays at its neutral clear. Fired only on the forward-stash arms: the add_Dynamic arm collects
-	//	E[4] itself, and a second push would draw it twice.
-	auto push_distort = [&]()
-	{
-		if (!o.distortion_enabled)
-			return;
+	//	sprite).
+	if (o.distortion_enabled)
 		if (ShaderElement* Ed = r5_drawable_distort_element(V))
-			m_distort.push_back({V, Ed, xform, m_in_hud, val_pObject, TRUE,
-			                      Device.vCameraPosition.distance_to_sqr(xform.c), val_fCustomFOV});
-	};
+			m_distort.push_back({V, Ed, xform, FALSE, r, TRUE, distSQ});
 
-	//	Select the element exactly as add_Dynamic does, so the class decision matches the element the draw
-	//	would use.
-	const float distSQ = Device.vCameraPosition.distance_to_sqr(xform.c);
-	ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
-	if (!E || E->passes.empty() || !E->passes[0])
-	{
-		push_distort();
-		m_particles_forward.push_back({ref, V, xform});
-		return;
-	}
-	const SPS* ps = E->passes[0]->ps._get();
-	if (!ps || ps->ps_outputs <= 1)
-	{
-		push_distort();
-		m_particles_forward.push_back({ref, V, xform});
-		return;
-	}
-
-	//	Multi-output G-buffer shader: draw now, in the G-buffer scope.
-	IRenderable* r = ref->dcast_Renderable();
-	set_Object(r);
-	add_Dynamic(V, (Fmatrix*)&xform);
-	set_Object();
+	//	Self-illumination. Strict sorting does not keep a world particle out of R4's emissive list; an afterupscaling
+	//	element leaves R4's insert before it.
+	if (E && E->flags.bEmissive && !(o.ssfx_core && E->flags.afterUpscaling))
+		if (ShaderElement* Ee = V->shader->E[4]._get())
+			m_emissive.push_back({V, Ee, xform, FALSE, FALSE, r, V->vis.sphere.R * V->vis.sphere.R / distSQ});
 }
 
 //	The G-buffer half of the particle split, called inside the scene phase right after the dynamic walk
@@ -2881,8 +2905,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	E[4] is the dedicated distortion element (Shader.h), not the selected element, which writes
 		//	colour: pushing the selected element would make a red-dot lens warp, since the combine reads its
 		//	red channel as a horizontal offset instead of E[4]'s encoded depth. The guard matches the static
-		//	walk. m_particles_draining: see render_scene_particles; the stash lists are already drained, so a
-		//	push here is a dead entry.
+		//	walk. m_particles_draining: see render_scene_particles; r5_route_particle_item filed the entry.
 		if (!smap && !m_particles_draining && o.distortion_enabled)
 		{
 			ShaderElement* Ed = V->shader->E[4]._get();
@@ -2899,13 +2922,15 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			m_after_upscaling.push_back({V, E, *xform, val_pObject, EPS, ssa, false});
 			return;
 		}
+		const bool is_particle = (V->dcast_ParticleCustom() != nullptr);
 		//	Self-illumination, same contract as the static walk (selected element's flag selects, E[4] renders, the visual
 		//	keeps drawing). The gate is R4's, arm for arm: on the HUD path both the strict-B2F and the plain branch file
-		//	emissive into mapHUDSorted.Emissive; off the HUD the strict-B2F return fires first. Hence `m_in_hud ||` rather than
-		//	a flat !bStrictB2F. HUD emissive is not bloom-only on R4: r_dsgraph_render_emissive draws mapHUDSorted.Emissive
+		//	emissive into mapHUDSorted.Emissive; off the HUD the strict-B2F return fires first, which particles are exempt
+		//	from. Hence `m_in_hud ||` and `|| is_particle` rather than a flat !bStrictB2F.
+		//	HUD emissive is not bloom-only on R4: r_dsgraph_render_emissive draws mapHUDSorted.Emissive
 		//	unconditionally into the light accumulator, and the o.ssfx_bloom call into rt_ssfx_bloom_emissive is an extra
 		//	pass. Dropping it would cost illuminated reticles and sight inserts their glow in first person.
-		if (!smap && !m_particles_draining && E && E->flags.bEmissive && (m_in_hud || !E->flags.bStrictB2F))
+		if (!smap && !m_particles_draining && E && E->flags.bEmissive && (m_in_hud || !E->flags.bStrictB2F || is_particle))
 		{
 			ShaderElement* Ee = V->shader->E[4]._get();
 			if (Ee)
@@ -2920,11 +2945,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			}
 		}
 		//	Blended geometry is held for the forward pass, which draws after the composite into the LDR image
-		//	(phase_forward_begin), where slot 0 is the colour buffer rather than rt_Position. Particles are EXEMPT, as in R4
-		//	(its insert gate reads `bStrictB2F && !dcast_ParticleCustom()`): a strict-sorted particle falls through to the
-		//	per-priority bucket render_forward draws. Without the exemption the draw is lost outright: the only caller reaching
-		//	here with a particle is render_scene_particles, which runs inside render_scene_forward while it walks m_forward, so
-		//	the pushed entry would never be drawn and would invalidate that walk's iterators (shell casings use the
+		//	(phase_forward_begin), where slot 0 is the colour buffer rather than rt_Position. World particles are EXEMPT, as in
+		//	R4 (its insert gate reads `bStrictB2F && !dcast_ParticleCustom()`; a HUD one is sorted like any HUD entry): a
+		//	strict-sorted world particle falls through to the per-priority bucket render_forward draws. Without the exemption
+		//	the draw is lost outright: a particle reaching here forward-class comes from render_scene_particles, which runs
+		//	inside render_scene_forward while it walks m_forward, so the pushed entry would never be drawn and would
+		//	invalidate that walk's iterators (shell casings use the
 		//	`particles\blend` blender, one of two particle blenders with Strict sorting set; the other is `particles\xblend`).
 		//	Under a shadow capture only a priority-0 strict element gets this far (a script's sorting(1, true)). It is R4's
 		//	bForward_Shadows set, which every light class sends through a second translucent pass (sun:
@@ -2932,14 +2958,15 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	phase_smap_spot_tsh + the same drain). m_smap_tsh is the counterpart: the sun drains it inline per cascade, spot
 		//	and point through drain_smap_tsh. Never m_forward under smap: that list drains post-composite under the SCENE's
 		//	matrices, so an entry parked there would draw in the wrong place or too late.
-		//	Computed once: reused by the strict and priority routing below and by the immediate draw's scope-mismatch
-		//	classification.
-		const bool is_particle = (V->dcast_ParticleCustom() != nullptr);
-		if (E && E->flags.bStrictB2F && !is_particle)
+		if (E && E->flags.bStrictB2F && (!is_particle || m_in_hud))
 		{
 			if (!smap)
 			{
-				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
+				//	R4 tests the custom field of view before HUD and cam-attached: such an entry joins
+				//	mapCustomFOVSorted.Sorted, drawn with the world's sorted lists and their depth range.
+				const bool custom_fov = val_fCustomFOV != 0.f;
+				m_forward.push_back({V, E, *xform, custom_fov ? FALSE : m_in_hud, custom_fov ? FALSE : is_cam, val_pObject,
+				                     ssa, val_busTag, val_fCustomFOV});
 			}
 			else
 			{
@@ -2975,8 +3002,9 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			//	A non-strict-B2F cam-attached visual, of either priority, is filed for r5_render_cam_deferred and drawn there,
 			//	in the G-buffer HUD pass, not here: drawing it here would run under the HUD projection (inside
 			//	g_hud->Render_Last's CHudInitializer(true) bracket) while R4 draws it from mapCamAttached under the CAM
-			//	projection. `!smap`: cam-attached is a HUD-time-only draw.
-			else if (!smap && is_cam)
+			//	projection. One with its own field of view is in R4's mapCustomFOV, drawn inside the HUD bracket, and takes
+			//	the arm below. `!smap`: cam-attached is a HUD-time-only draw.
+			else if (!smap && is_cam && val_fCustomFOV == 0.f)
 			{
 				s_cam_deferred.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
 			}
@@ -3561,7 +3589,7 @@ void CRender::render_gbuffer_geometry()
 	//	Initialize/Update (o.volumetricfog).
 	{
 		R5_PHASE(R5P_fluid);
-		if (RImplementation.o.volumetricfog)
+		if (RImplementation.o.volumetricfog && psDeviceFlags.test(rsDrawStatic))
 		{
 			const xr_vector<R5FluidVolume>& fluid_volumes = r5_fluid_volumes();
 			for (u32 fi = 0, fn = u32(fluid_volumes.size()); fi < fn; ++fi)
