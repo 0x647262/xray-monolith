@@ -1054,6 +1054,20 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 
 	const BOOL swapchain_created = CreateSwapchain(width, height);
 	sl_guard.created = FALSE != swapchain_created;
+#if XR_PROFILER_ENABLED
+	if (swapchain_created)
+	{
+		//	Once per device: every line sent stays in the profiler for the rest of the run, so a swapchain rebuild adds none.
+		char info[1024];
+		xr_sprintf(info, sizeof(info),
+		    "VK: %s [%04X:%04X], driver %s, device API %u.%u.%u; at start: %ux%u, VkFormat %d, HDR10 %s, present mode %s",
+		    physical_device_props.deviceName, physical_device_props.vendorID, physical_device_props.deviceID, driver_desc,
+		    VK_VERSION_MAJOR(physical_device_props.apiVersion), VK_VERSION_MINOR(physical_device_props.apiVersion),
+		    VK_VERSION_PATCH(physical_device_props.apiVersion), swapchain_extent.width, swapchain_extent.height,
+		    int(swapchain_format), hdr10_active() ? "on" : "off", r5_present_mode_name(s_swapchain_present_mode_at_create));
+		PROF_APP_INFO(info);
+	}
+#endif
 	return swapchain_created;
 }
 

@@ -1164,6 +1164,7 @@ void vk_sl_sleep()
 	const sl::FrameToken* frame = g_frame_token.load(std::memory_order_acquire);
 	if (!frame)
 		return;
+	PROF_EVENT("VK::ReflexSleep", PROF_CAT(Wait));
 	const sl::Result result = g_latency.reflex_sleep(*frame);
 	if (result != sl::Result::eOk)
 		report_call_failure_once(Failure::ReflexSleep, "slReflexSleep", result);

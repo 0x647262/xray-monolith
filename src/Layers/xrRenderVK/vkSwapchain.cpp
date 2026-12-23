@@ -355,6 +355,7 @@ BOOL VK_HW::SwapchainRequestSupported(BOOL log_reason) const
 
 BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 {
+	PROF_EVENT("VK::CreateSwapchain", PROF_CAT(Rendering));
 	//	Async present: the old swapchain is retired below, and a present on it must not still be running.
 	FrameLoopVK.WaitAsyncPresentIdle();
 	VkSurfaceCapabilitiesKHR caps;

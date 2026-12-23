@@ -276,9 +276,18 @@ void Init()
 	s_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
 	s_depth = 0;
 	s_phase_overflow = 0;
+	const char* const tier_name = 1 == tier ? "host-calibrated" : (2 == tier ? "calibrated" : "uncalibrated");
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-		"VK: Tracy GPU timeline on, tier %d (%s)", tier,
-		1 == tier ? "host-calibrated" : (2 == tier ? "calibrated" : "uncalibrated"));
+		"VK: Tracy GPU timeline on, tier %d (%s)", tier, tier_name);
+	// Once per process: Init also runs after an abandoned frame, and each line sent stays for the rest of the run
+	static bool s_tier_sent = false;
+	if (!s_tier_sent)
+	{
+		s_tier_sent = true;
+		char info[96];
+		xr_sprintf(info, sizeof(info), "VK: Tracy GPU timeline on, tier %d (%s)", tier, tier_name);
+		PROF_APP_INFO(info);
+	}
 }
 
 void Destroy()

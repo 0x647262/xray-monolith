@@ -93,6 +93,7 @@ VkResult vk_wait_frame_timeline(u64 value)
 {
 	if (!FrameLoopVK.timeline)
 		return VK_SUCCESS;
+	PROF_EVENT("VK::FrameTimelineWait", PROF_CAT(Wait));
 	VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
 	wi.semaphoreCount = 1;
 	wi.pSemaphores = &FrameLoopVK.timeline;

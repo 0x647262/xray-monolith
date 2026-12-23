@@ -1583,6 +1583,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 				void lock() { cs.Enter(); }
 				void unlock() { cs.Leave(); }
 			} lk{m_guard};
+			PROF_EVENT("VK::PsoInflightWait", PROF_CAT(Wait));
 			m_inflight_cv.wait(lk, [&] { return m_inflight.find(key) == m_inflight.end(); });
 			continue;
 		}
@@ -1831,6 +1832,7 @@ void VK_PipelineManager::LoadDiskCache()
 	std::lock_guard<std::mutex> load_guard(s_disk_cache_load_mutex);
 	if (m_pipeline_cache.load() || s_disk_cache_load_failed.load(std::memory_order_relaxed))
 		return;
+	PROF_EVENT("VK::PipelineCacheLoad", PROF_CAT(IO));
 
 	string_path path;
 	r5_pipeline_cache_path(path);
@@ -1908,6 +1910,7 @@ void VK_PipelineManager::SaveDiskCache()
 			return;
 		builds_at_snapshot = total_builds;
 	}
+	PROF_EVENT("VK::PipelineCacheSave", PROF_CAT(IO));
 
 	//	The blob is read without m_guard: vkGetPipelineCacheData serialises the whole cache and would otherwise stall every
 	//	GetGraphics/GetCompute miss behind it. m_cache_rw keeps the handle alive instead (shared here, unique in Destroy() around

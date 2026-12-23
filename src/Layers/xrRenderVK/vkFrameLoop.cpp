@@ -290,6 +290,7 @@ static void r5_present_worker_main(VK_FrameLoop::PresentWorker* w)
 			if (timed)
 				ticks = CPU::QPC() - t_present;
 		}
+		PROF_FRAME_NAMED("VK Present");
 
 		lock.lock();
 		w->result = res;
@@ -1099,6 +1100,7 @@ BOOL VK_FrameLoop::EndFrame()
 				record->present[1] = CPU::QPC();
 			Device.Statistic->RenderDUMP_Wait.End();
 		}
+		PROF_FRAME_NAMED("VK Present");
 		if (record)
 			record->presented = (VK_SUCCESS == res || VK_SUBOPTIMAL_KHR == res);
 		Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
