@@ -855,7 +855,10 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 		if (Ed && Ed->flags.bDistort)
 			warm(Ed, decl, s.distort);
 	}
-	warm(V->shader->E[SE_R2_SHADOW]._get(), decl, s.shadow);
+	//	The shadow walks admit priority 0 alone.
+	ShaderElement* Es = V->shader->E[SE_R2_SHADOW]._get();
+	if (Es && Es->flags.iPriority / 2 == 0)
+		warm(Es, decl, s.shadow);
 }
 
 //	State of the per-model warm below: armed once the level's own PrewarmPipelines has run (before that the
@@ -1169,7 +1172,9 @@ void CRender::PrewarmPipelines()
 				if (FV->m_fast && FV->m_fast->rm_geom && FV->m_fast->rm_geom->dcl)
 					shadow_decl = FV->m_fast->rm_geom->dcl._get();
 			}
-			if (ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get())
+			//	The shadow walk admits priority 0 alone.
+			ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
+			if (E && E->flags.iPriority / 2 == 0)
 				for (u32 p = 0; p < E->passes.size(); ++p)
 				{
 					if (!E->passes[p])

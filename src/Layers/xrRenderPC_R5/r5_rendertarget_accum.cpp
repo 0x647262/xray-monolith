@@ -196,6 +196,13 @@ static const Fvector r5_lv_face_axis[6] = {
 	{0.f, 0.f, 1.f}, {0.f, 0.f, -1.f},
 };
 
+//	Which slot of the local-light SSFX SSS atlas the body reads for this light, -1 for none. None on a
+//	second-viewport (scope) frame, as R4 uploads it.
+static int r5_accum_sss_id(CLight_R5* L)
+{
+	return Device.m_SecondViewport.IsSVPFrame() ? -1 : int(r5_ssfxsssext_slot_of(L));
+}
+
 //	The two texgen matrices a mounted accumulation body projects its clip position with. The
 //	screen form maps the volume's clip position into the [0,1] space the body divides by w; the
 //	jitter twin also tiles by screen extent over jitter extent and is read only by the jittered
@@ -655,8 +662,9 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float atlas, const R5SmapRec
 //	 - The SUM is tonemapped, not each light: the pass writes raw additive HDR into the volumetric
 //	   accumulator and the combine applies the curve once, since tonemap(a)+tonemap(b) !=
 //	   tonemap(a+b).
-//	 - Scene depth is attached and tested, never written, so a body that resolves occlusion by the
-//	   depth test alone is still occluded by the world.
+//	 - Without ssfx_volumetric scene depth is attached and tested, never written, so a body that
+//	   resolves occlusion by the depth test alone is still occluded by the world. With it the cones
+//	   march at 1/volsize with no depth, and the body reads s_position itself.
 //	 - A light contributes exactly once per sample: a point light's sub-volumes are separated by
 //	   their own light frusta, passed to the vertex body as clip planes.
 //	 - The image bound under s_smap is the one the uploaded m_shadow transform was built from; a
@@ -1124,7 +1132,7 @@ static void r5_minmax_reduce(ref_rt& minmax, STextureList* src)
 void CRenderTarget::phase_smap_minmax_build()
 {
 	m_smap_minmax_generated = FALSE;
-	if (!rt_smap_minmax || !rt_smap[0])
+	if (!r5_rt_has_image(rt_smap_minmax) || !r5_rt_has_image(rt_smap[0]))
 		return;
 	if (!r5_use_minmax_sm_this_frame(r5_minmax_sm_mode()))
 		return;
@@ -1317,15 +1325,16 @@ void CRenderTarget::ensure_point_smap_size(u32 face, u32 size)
 		string64 nm;
 		xr_sprintf(nm, "$user$point_smap_%u_%u", face, bsize);
 		cached.create(nm, bsize, bsize, D3DFMT_D32F_LOCKABLE);
-		if (!cached)
-		{
+		if (r5_rt_has_image(cached))
+			++g_r5_smap_resizes;
+		else
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 				"VK targets: point shadow map[%u] bucket %ux%u failed; retaining current %ux%u map",
 				face, bsize, bsize, rt_point_smap[face]->dwWidth, rt_point_smap[face]->dwHeight);
-			return;
-		}
-		++g_r5_smap_resizes;
 	}
+	//	A bucket that failed stays requested without an image: keep the current map.
+	if (!r5_rt_has_image(cached))
+		return;
 	if (rt_point_smap[face]._get() != cached._get())
 		rt_point_smap[face] = cached;
 }
@@ -1374,6 +1383,37 @@ void CRenderTarget::ensure_vol_spot_ready_for_write(ID3DDepthStencilView* zb)
 	r5_set_single_RT(rt_vol_spot->pRT, zb, zb != nullptr);
 	RenderScopeVK.ClearNextOpen("vol spot", 0.f);
 	RCache.set_RT_apply();
+}
+
+//	R4 marches the cones at 1/volsize into rt_ssfx_volumetric under ssfx_volumetric, where the blur
+//	picks them up. Without a working blur nothing would read that target, so they then go to the
+//	full-resolution accumulator, which is composited directly.
+bool CRenderTarget::vol_cones_reduced() const
+{
+	return RImplementation.o.ssfx_volumetric && !m_ssfxvolblur_failed;
+}
+
+//	Binds the cone target; the frame's first cone clears it.
+void CRenderTarget::vol_cones_bind()
+{
+	if (!vol_cones_reduced())
+	{
+		ensure_vol_spot_ready_for_write(rt_Depth->pZRT);
+		r5_set_single_RT(rt_vol_spot->pRT, rt_Depth->pZRT, true);
+		RCache.set_RT_apply();
+		return;
+	}
+	//	As R4: no depth, since a reduced viewport against full-size depth would test the wrong
+	//	pixels, and no light scissor, which is in full-resolution pixels.
+	r5_set_single_RT(rt_ssfx_volumetric->pRT, nullptr);
+	if (!m_ssfxvol_cones_written)
+	{
+		m_ssfxvol_cones_written = TRUE;
+		m_vol_blur_dirty = TRUE;
+		RenderScopeVK.ClearNextOpen("ssfx vol cones", 0.f);
+	}
+	RCache.set_RT_apply();
+	RCache.set_Scissor(nullptr, "r5_light_scissor(vol cones)");
 }
 
 //	The shadow and lighting constants derived from the CAMERA and the SUN rather than the weather,
@@ -1483,7 +1523,7 @@ BOOL CRenderTarget::accum_init()
 	if (m_accum_ready)
 		return TRUE;
 
-	if (!rt_Accumulator)
+	if (!r5_rt_has_image(rt_Accumulator))
 		return FALSE;
 
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
@@ -1611,23 +1651,9 @@ BOOL CRenderTarget::accum_init()
 		return nullptr != pass.state;
 	};
 
-	//	The G-buffer pair every element samples through gbuffer_load_data, plus per-element optional
-	//	slots. bind_req fails the init when a name the element provably samples is missing (the
-	//	compiled body is not the one this code was written against); bind_opt records the slot only
-	//	when present.
-	auto bind_req = [](R5AccumPass& pass, LPCSTR name, ref_rt& rt) -> BOOL
-	{
-		R_constant* C = pass.table.get(name);
-		if (!C)
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK accum: '%s' missing from %s reflection", name, pass.dbg);
-			return FALSE;
-		}
-		for (STextureList* list : pass.tex)
-			list->push_back(std::make_pair(u32(C->samp.index), rt->pTexture));
-		return TRUE;
-	};
+	//	Records the slot only when the element reflects the name. A missing name is never an error, as in
+	//	R4's r_dx10Texture: the compiler drops a texture whose value the lighting model does not use, and
+	//	the stock lmodel.h ignores the albedo, so no stock element reflects s_diffuse.
 	auto bind_opt = [](R5AccumPass& pass, LPCSTR name, const ref_texture& tex, u32& out_slot)
 	{
 		R_constant* C = pass.table.get(name);
@@ -1669,8 +1695,8 @@ BOOL CRenderTarget::accum_init()
 		pass.tex[1] = xr_new<STextureList>();
 		//	Safe to read rt_Color: phase_accumulate renders into rt_Accumulator, so the G-buffer is a
 		//	plain shader resource for the whole pass.
-		if (!bind_req(pass, "s_position", rt_Position) || !bind_req(pass, "s_diffuse", rt_Color))
-			return FALSE;
+		bind_opt(pass, "s_position", rt_Position->pTexture, sink);
+		bind_opt(pass, "s_diffuse", rt_Color->pTexture, sink);
 		if (!build_state(pass))
 			return FALSE;
 		//	s_lmap: the projected spot cookie (USE_LMAP); a placeholder here, repointed per light by
@@ -1704,7 +1730,7 @@ BOOL CRenderTarget::accum_init()
 	//	phase_accumulate repoints it per face. Absent from the unshadowed elements, so only the
 	//	shadowed pair is queried; a miss degrades that light type to unshadowed rather than failing
 	//	the frame.
-	if (rt_spot_smap)
+	if (r5_rt_has_image(rt_spot_smap))
 	{
 		bind_opt(g_accum_sp_shadowed, "s_smap", rt_spot_smap->pTexture,
 		         g_accum_sp_shadowed.slot_smap);
@@ -1718,9 +1744,9 @@ BOOL CRenderTarget::accum_init()
 	}
 	else
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK accum: spot shadow target unavailable, spot lights stay unshadowed");
+		    "VK accum: spot shadow target unavailable, the game exits when a shadowing spot light needs it");
 
-	if (rt_point_smap[0])
+	if (r5_rt_has_image(rt_point_smap[0]))
 	{
 		bind_opt(g_accum_pt_shadowed, "s_smap", rt_point_smap[0]->pTexture,
 		         g_accum_pt_shadowed.slot_smap);
@@ -1734,20 +1760,19 @@ BOOL CRenderTarget::accum_init()
 	}
 	else
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK accum: point shadow target unavailable, point lights stay unshadowed");
+		    "VK accum: point shadow target unavailable, the game exits when a shadowing point light needs it");
 
 	//	Bind every reflected R4 alias; placeholders keep unavailable aliases valid without selecting
 	//	or emulating a shader body.
 	g_accum_reflected.tex[0] = xr_new<STextureList>();
 	g_accum_reflected.tex[1] = xr_new<STextureList>();
-	if (!bind_req(g_accum_reflected, "s_position", rt_Position) ||
-	    !bind_req(g_accum_reflected, "s_diffuse", rt_Color) ||
-	    !build_state(g_accum_reflected, RImplementation.o.fp16_blend ? D3DBLEND_ONE : D3DBLEND_ZERO))
+	if (!build_state(g_accum_reflected, RImplementation.o.fp16_blend ? D3DBLEND_ONE : D3DBLEND_ZERO))
 		return FALSE;
-	u32 refl_unused_slot = R5_ACCUM_NO_SLOT;
+	bind_opt(g_accum_reflected, "s_position", rt_Position->pTexture, sink);
+	bind_opt(g_accum_reflected, "s_diffuse", rt_Color->pTexture, sink);
 	if (g_material_lut)
-		bind_opt(g_accum_reflected, "s_material", g_material_lut, refl_unused_slot);
-	bind_opt(g_accum_reflected, "s_accumulator", r5_white_texture(), refl_unused_slot);
+		bind_opt(g_accum_reflected, "s_material", g_material_lut, sink);
+	bind_opt(g_accum_reflected, "s_accumulator", r5_white_texture(), sink);
 
 	m_accum_ready = TRUE;
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -1858,19 +1883,36 @@ static void r5_sun_shadow_xform(u32 cascade, const Fmatrix& inv_view,
 	}
 }
 
+//	Vertex handles belong to the pool its own shutdown drains, so only the pointer is cleared.
+static void r5_sun_release(R5SunPass& pass)
+{
+	r5_destroy_module(pass.ps);
+	pass.table.clear();
+	for (STextureList*& list : pass.tex)
+		xr_delete(list);
+	r5_release_state(pass.state);
+	pass.vs = nullptr;
+}
+
 //	Stands up one mounted sun variant. `required` is FALSE for the min/max twin. `border_smap`
 //	selects the coarsest cascade's lit-outside-the-map border rule; finer cascades clamp, since
 //	their edge is covered by the next one out.
 static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
                            BOOL border_smap, BOOL required)
 {
+	//	A failed variant is released whole: sun_accum_cascade selects the min/max twin on `ps`.
+	auto fail = [&pass, required]() -> BOOL
+	{
+		r5_sun_release(pass);
+		return !required;
+	};
 	pass.dbg = dbg;
 	pass.vs = r5_corpus_vs("accum_sun", dbg, pass.table, pass.vs);
 	if (!pass.vs)
-		return !required;
+		return fail();
 	pass.ps = r5_pp_corpus_compile(ps_name, pass.table, dbg);
 	if (VK_NULL_HANDLE == pass.ps)
-		return !required;
+		return fail();
 
 	//	Depth tested with no write, stencil driving the cascade partition, NO blending. Cull, depth
 	//	function and every stencil field are overridden per draw, so only the enables and the blend
@@ -1882,7 +1924,7 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
 	code.set_RS(D3DRS_CULLMODE, D3DCULL_CCW);
 	if (!r5_pp_prog_samplers(pass.table, code, "smp_nofilter"))
-		return !required;
+		return fail();
 	r5_prog_smp_material(pass.table, code);
 	if (const R_constant* c = pass.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(c->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
@@ -1892,7 +1934,7 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK sun accum: 'smp_smap' missing from %s reflection", dbg);
-		return !required;
+		return fail();
 	}
 	{
 		const u32 slot = u32(smp_smap->samp.index);
@@ -1909,7 +1951,7 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 	}
 	pass.state = vkState::Create(code);
-	return nullptr != pass.state;
+	return pass.state ? TRUE : fail();
 }
 
 //	This pass's per-cascade resource lists. `first`/`count` name the cascades it serves; each gets
@@ -1978,7 +2020,7 @@ BOOL CRenderTarget::sun_accum_init()
 {
 	if (m_sun_accum_ready)
 		return TRUE;
-	if (!rt_Accumulator || !rt_Depth || !rt_smap[R5_SMAP_CASCADES - 1] ||
+	if (!rt_Accumulator || !rt_Depth || !r5_rt_has_image(rt_smap[R5_SMAP_CASCADES - 1]) ||
 	    !rt_Position || !rt_Color)
 		return FALSE;
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
@@ -2264,20 +2306,11 @@ void CRenderTarget::sun_accum()
 		sun_accum_cascade(c, inv_view, sun_dir_view, sun_color, r5_sun_clouds_xform(true));
 }
 
-//	Retires the four mounted sun elements plus the hull and mask geometry. Vertex handles belong to
-//	the pool its own shutdown drains first, so only the dangling pointers are cleared here.
+//	Retires the four mounted sun elements plus the hull and mask geometry.
 void r5_sun_accum_shutdown()
 {
-	for (R5SunPass* p : {&g_sun_near, &g_sun_near_minmax, &g_sun_far, &g_sun_mask})
-	{
-		R5SunPass& pass = *p;
-		r5_destroy_module(pass.ps);
-		pass.table.clear();
-		for (STextureList*& list : pass.tex)
-			xr_delete(list);
-		r5_release_state(pass.state);
-		pass.vs = nullptr;
-	}
+	for (R5SunPass* pass : {&g_sun_near, &g_sun_near_minmax, &g_sun_far, &g_sun_mask})
+		r5_sun_release(*pass);
 	g_sun_hull_geom.destroy();
 	_RELEASE(g_sun_hull_ib);
 	g_sun_mask_geom.destroy();
@@ -2624,12 +2657,10 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 		combine_code.set_RS(D3DRS_DESTBLEND, D3DBLEND_ONE);
 		combine_code.set_RS(D3DRS_SRCBLENDALPHA, D3DBLEND_ZERO);
 		combine_code.set_RS(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
-		//	combine_volumetric.s's dx10sampler("smp_nofilter"), bind-if-present: the stock body reads
-		//	s_vollight through .Load alone, so DXC reflects no sampler and r5_pp_prog_samplers' "no bank
-		//	sampler is a hard error" rule does not apply. A body that does sample gets the CLAMP/POINT
-		//	recipe common_samplers.h names for that slot.
-		if (const R_constant* smp = g_vol_spot_combine_table.get("smp_nofilter"))
-			r5_set_sampler(combine_code, u32(smp->samp.index), D3DTEXF_POINT);
+		//	The stock body reads s_vollight through .Load alone and reflects no sampler. The SSFX body
+		//	samples through smp_nofilter and smp_linear, whose wrap tiles its noise texture. The result is
+		//	ignored: a body with only unknown samplers still draws, through the unbound-slot sampler.
+		r5_pp_prog_samplers(g_vol_spot_combine_table, combine_code, nullptr);
 		g_vol_spot_combine_state = vkState::Create(combine_code);
 		if (!g_vol_spot_combine_state)
 			return FALSE;
@@ -2674,22 +2705,16 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 				g_vol_spot_combine_tex[parity]->push_back(std::make_pair(u32(C->samp.index), rt->pTexture));
 			};
 			bind_if("s_position", position);
-			//	noise_tex: the same corpus asset the final combine loads as s_noise_1 (g_final_noise_1),
-			//	dithering the tonemapped result. Loaded once, cached, bound only if the compiled body
-			//	declares the name; the file check decides WHICH texture lands there, never WHETHER the slot
-			//	is bound, so a reflected slot never reaches vkDraw.cpp's "declared by the shader but the
-			//	blender bound no texture there" report. The asset
-			//	(gamedata\textures\shaders\noise\noise_tex.dds) is absent from this install's merged VFS
-			//	(not a late-load race). R4 has the same gap: r3\combine_volumetric.ps is shared, and DX11
-			//	resolves a missing corpus texture to its null-SRV stand-in, so the explicit black stand-in
-			//	below reproduces that content.
+			//	noise_tex: the SSFX body dithers the volumetric term with it, and SSFX's
+			//	combine_volumetric.s binds it to fx\blue_noise. The stock body does not declare it. Without
+			//	the asset the slot gets an explicit black stand-in, so the dither term is 0.
 			if (const R_constant* C = g_vol_spot_combine_table.get("noise_tex"))
 			{
 				string_path fn;
 				const bool real_asset = !!g_vol_spot_combine_noise ||
-				                        FS.exist(fn, "$game_textures$", "shaders\\noise\\noise_tex", ".dds");
+				                        FS.exist(fn, "$game_textures$", "fx\\blue_noise", ".dds");
 				if (real_asset && !g_vol_spot_combine_noise)
-					g_vol_spot_combine_noise.create("shaders\\noise\\noise_tex");
+					g_vol_spot_combine_noise.create("fx\\blue_noise");
 				if (!g_vol_spot_combine_tex[parity])
 					g_vol_spot_combine_tex[parity] = xr_new<STextureList>();
 				const ref_texture& bound = real_asset ? g_vol_spot_combine_noise : r5_black_texture();
@@ -2702,10 +2727,8 @@ static BOOL r5_vol_combine_init(ref_rt& scene, ref_rt& vol, ref_rt (&lum)[2], re
 						s_noise_tex_logged = true;
 						RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 						    "VK vol combine: noise_tex %s",
-						    real_asset ? "bound to shaders\\noise\\noise_tex"
-						               : "shaders\\noise\\noise_tex.dds not found in $game_textures$ (R4 has the "
-						                 "same gap on this install) - bound to the explicit 1x1 black stand-in, "
-						                 "dither term reads as 0 same as the generic per-draw fallback would give");
+						    real_asset ? "bound to fx\\blue_noise"
+						               : "fx\\blue_noise.dds not found in $game_textures$ - bound to black, no dither");
 					}
 				}
 			}
@@ -2728,7 +2751,7 @@ BOOL CRenderTarget::vol_spot_init()
 	if (m_vol_spot_ready)
 		return TRUE;
 
-	if (!rt_vol_spot || !rt_spot_smap)
+	if (!r5_rt_has_image(rt_vol_spot) || !r5_rt_has_image(rt_spot_smap))
 		return FALSE;
 
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
@@ -2852,7 +2875,7 @@ BOOL CRenderTarget::vol_lv_init()
 {
 	if (m_vol_lv_ready)
 		return TRUE;
-	if (!m_vol_spot_ready || !rt_vol_spot || !rt_spot_smap || !rt_Position)
+	if (!m_vol_spot_ready || !r5_rt_has_image(rt_vol_spot) || !r5_rt_has_image(rt_spot_smap) || !rt_Position)
 		return FALSE;
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
 		return FALSE;
@@ -3587,21 +3610,25 @@ static BOOL r5_light_scissor(const Fvector& cVS, float radius, u32 W, u32 H, Ire
 //	same order: active; POINT or SPOT; shadowed as the point/spot branches decide it (m_*_smap_ok &&
 //	is_shadowing(), which already contains the LOD admission gate); light_visible_from_sectors; fog
 //	distance from the registration sphere (fail closed without an environment); behind-camera z; the
-//	off-screen scissor rect; and for point faces point_face_camera_culled under the same
-//	non-volumetric / non-HUD conditions.
+//	off-screen scissor rect; and point_face_camera_culled. The last also skips the faces of
+//	volumetric lights, which phase_accumulate renders regardless: unqueried, such a face reads
+//	visible, so turning the camera onto it never waits for a result.
 //	Exempt (always visible, never queried): HUD-mode lights (their position is in HUD space until the
 //	accumulate bracket's hud_to_world_apply, so they are skipped before ANY position-dependent test),
-//	lights whose owner cleared get_occq_mode() (R4's flags.bOccq), the player torch, and volumetric
-//	lights (their cone pass samples the face maps, so a gate must never hide them). set_volumetric
-//	forces EVERY light volumetric when ps_ssfx_volumetric.x > 0 (r5.h), leaving nothing eligible.
+//	lights whose owner cleared get_occq_mode() (R4's flags.bOccq), and the player torch.
+//	Volumetric lights are queried, as on R4. A visible cone is not culled, because the hull drawn is
+//	the light's own volume (R4's draw_volume: the cone of a spot, the sphere part of a point face),
+//	not the lamp's origin: the hull is convex and the camera outside it, so any point inside it that is
+//	in front of the scene lies behind a front face that is also in front, and that pixel passes (R4's
+//	four-sample minimum aside).
 //
 //	SCHEDULE and STATE are R4's, per face: a face tests when Device.dwFrame >= frame2test. The
 //	camera-inside rule is light::vis_prepare's (distance to the registration sphere <= R*1.01 +
 //	safe_area + R*0.1, safe_area as computed in that function): such a face is visible, not queried,
 //	re-checked in 1..3 frames. The sphere is the face sphere for point faces and the cone's enclosing
-//	sphere for spots (r5_light_spatial_sphere). Spot + shadow + volumetric would draw stencil-off in
-//	R4; volumetric is exempt here so that case never reaches a draw. Stencil is otherwise R4's
-//	LESSEQUAL 0x01 0xff 0x00, cull CCW (camera outside the volume by construction). A face is re-armed
+//	sphere for spots (r5_light_spatial_sphere). Stencil is R4's: off for a shadowed volumetric spot, so
+//	a shaft seen only against the sky counts, else LESSEQUAL 0x01 0xff 0x00 (a point face seen only
+//	against the sky is therefore hidden). Cull CCW (camera outside the volume by construction). A face is re-armed
 //	at issue time so the 2-frame latency does not re-query it: visible faces wait 3 frames (the
 //	harvest overwrites it with R4's 10..20), a face with a hidden streak is re-tested every frame.
 //
@@ -3681,17 +3708,23 @@ void CRenderTarget::phase_occq()
 		const u32 nfaces = is_spot ? 1u : 6u;
 
 		//	Staleness reset, before any cull below can make this light skip testing.
+		//	R4 R2FLAG_EXP_DONT_TEST_SHADOWED (light::vis_prepare): the light counts as visible and is
+		//	not queried, so every face is reset here rather than left on its last verdict.
+		const bool skip_test = !!ps_r2_ls_flags.test(R2FLAG_EXP_DONT_TEST_SHADOWED);
 		for (u32 f = 0; f < nfaces; ++f)
 		{
 			CLight_R5::OccqFace& st = L->occq_face(f);
-			if (!st.visible && frame - st.last_result_frame > R5_OCCQ_STALE_FRAMES)
+			if (skip_test || (!st.visible && frame - st.last_result_frame > R5_OCCQ_STALE_FRAMES))
 			{
 				st.visible = true;
 				st.inv_streak = 0;
 				st.frame2test = frame;
-				st.last_result_frame = frame;
+				//	A reset face has no result: 0 keeps it out of the statistics screen's tested count.
+				st.last_result_frame = 0;
 			}
 		}
+		if (skip_test)
+			continue;
 
 		//	phase_accumulate's cheap rejects, same order. LOD is implied by
 		//	is_shadowing() above.
@@ -3719,14 +3752,13 @@ void CRenderTarget::phase_occq()
 		}
 
 		//	Exempt: always visible, never queried.
-		if (L->get_volumetric() || L->get_is_playerlight())
+		if (L->get_is_playerlight())
 			continue;
 
 		const Fvector& posWS = L->get_position();
 		for (u32 f = 0; f < nfaces && scope_ok; ++f)
 		{
-			//	A face phase_accumulate camera-culls is never rendered. The light
-			//	is non-volumetric and non-HUD here, i.e. cull-eligible.
+			//	An off-screen face is not queried: its verdict goes stale and reads visible.
 			if (!is_spot && RImplementation.point_face_camera_culled(L, f, point_cull_cam))
 				continue;
 
@@ -3830,7 +3862,11 @@ void CRenderTarget::phase_occq()
 			wvp.mul(Device.mFullTransform, volume);
 			RCache.set_c(m_const_names.m_WVP, wvp);
 			RCache.set_CullMode(CULL_CCW);
-			RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
+			//	light::vis_prepare's arm for a shadowed volumetric spot (every light here is shadowed).
+			if (is_spot && L->get_volumetric())
+				RCache.set_Stencil(FALSE);
+			else
+				RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
 			const u32 draws0 = DrawStatsVK.draws;
 			r5_accum_draw_volume(g_accum_mask, shape);
 			HWVK.OccqEnd(cmd, idx);
@@ -4209,17 +4245,15 @@ bool CRenderTarget::accum_spot_plan(R5AccumFrame& af, R5AccumLight& al, CLight_R
 	//	Every shadowing spot renders (no slot-ranking gate), so the torch, the only light with
 	//	get_volumetric(), can never lose its slot and have its volumetric beam appear and vanish
 	//	with what else is in view.
-	if (L->is_shadowing() && !rt_spot_smap)
+	if (L->is_shadowing() && !r5_rt_has_image(rt_spot_smap))
 		Debug.do_exit("VK: required spot shadow map is unavailable.");
 	al.atlas_candidate = (m_spot_smap_ok && L->is_shadowing()) ? TRUE : FALSE;
 	if (!al.atlas_candidate)
 		return true;
 	//	Occlusion gate: a shadowed spot whose stored occlusion verdict is not visible renders neither
-	//	its shadow map nor its accumulation, the same drop as the zero-caster admission below, one
-	//	step earlier so no caster walk is spent. Reached only for non-volumetric lights
-	//	(light_occq_visible exempts volumetric, HUD and torch lights), so the volumetric cone that
-	//	follows can never be skipped by it. phase_occq still queries this spot next frame, which is
-	//	how it un-hides.
+	//	its shadow map, its accumulation nor its volumetric cone (R4 drops it from v_shadowed), one
+	//	step before the zero-caster admission so no caster walk is spent. phase_occq keeps querying
+	//	this spot, which is how it un-hides.
 	if (!RImplementation.light_occq_visible(L, 0))
 	{
 		++af.n_spot_dropped_occluded;
@@ -4583,7 +4617,7 @@ bool CRenderTarget::accum_spot_light(R5AccumFrame& af, R5AccumLight& al, CLight_
 	//	the du_cone volume the rasterizer bounds this draw to, times the projected cookie, as in R4.
 	//	Local-light SSFX SSS consumer, R4's light::sss_id (blender_light_spot.cpp binds the atlas this
 	//	slot selects into); -1 when the producer assigned this light none.
-	RCache.set_c(m_const_names.sss_id, int(r5_ssfxsssext_slot_of(L)));
+	RCache.set_c(m_const_names.sss_id, r5_accum_sss_id(L));
 	//	m_shadow (this tile's inset compare) and m_lmap (R4's configured atlas size, full range, no
 	//	inset) are separate reflected entries; a mounted body under USE_LMAPXFORM reads both.
 	//	Unshadowed element: R4 aliases m_Shadow=m_Lmap because that light's atlas slot was never
@@ -4658,8 +4692,7 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 		//	per-face list, the volumetric loop and the all-skipped verdict see an unrendered, unfailed
 		//	face (never `failed`, which would route an all-hidden light to the unshadowed degrade
 		//	draw). Checked AFTER the camera cull so a camera-culled face is not also counted as gated.
-		//	Volumetric and HUD lights never reach here hidden (light_occq_visible exempts them, as
-		//	cull_eligible does). phase_occq keeps querying this face, which is how it un-hides.
+		//	phase_occq keeps querying this face, which is how it un-hides.
 		if (!RImplementation.light_occq_visible(L, f))
 		{
 			al.face_cam_culled[f] = TRUE;
@@ -4823,7 +4856,7 @@ void CRenderTarget::accum_point_faces(R5AccumFrame& af, R5AccumLight& al, CLight
 		RCache.set_c(m_const_names.Ldynamic_color, ffr, ffg, ffb, u_diffuse2s(ffr, ffg, ffb));
 		//	Local-light SSFX SSS consumer (see the spot arm). Reuploaded per face like
 		//	Ldynamic_pos/_color: the slot does not change, but this keeps the upload shape uniform.
-		RCache.set_c(m_const_names.sss_id, int(r5_ssfxsssext_slot_of(L)));
+		RCache.set_c(m_const_names.sss_id, r5_accum_sss_id(L));
 		//	shadow.h's m_shadow for THIS face: the view -> world -> light-view -> light-projection ->
 		//	texel-adjust chain of the spot arm, over this face's build_point_xform product. R4 bakes
 		//	fRange/fBias into that matrix for OMNIPARTs through the same accum_spot() path, so depth
@@ -4884,7 +4917,7 @@ void CRenderTarget::accum_point_unshadowed(R5AccumFrame& af, R5AccumLight& al, C
 	//	roughpow = 0.5 / max(0.001, 1 - Ldynamic_color.w).
 	RCache.set_c(m_const_names.Ldynamic_color, fr, fg, fb, u_diffuse2s(fr, fg, fb));
 	//	Local-light SSFX SSS consumer (see the spot arm).
-	RCache.set_c(m_const_names.sss_id, int(r5_ssfxsssext_slot_of(L)));
+	RCache.set_c(m_const_names.sss_id, r5_accum_sss_id(L));
 	r5_accum_set_volume_xform(volume);
 	r5_accum_draw_volume(pass, R5_LV_SPHERE, marker);
 }
@@ -4898,7 +4931,7 @@ void CRenderTarget::accum_point_light(R5AccumFrame& af, R5AccumLight& al, CLight
 	//	and RT scope, so anything set before it would be overwritten before this light's own
 	//	RCache.Render(). point_shadow_active mirrors the condition the walk runs under and later picks
 	//	six per-face accumulate draws instead of one.
-	if (L->is_shadowing() && !rt_point_smap[0])
+	if (L->is_shadowing() && !r5_rt_has_image(rt_point_smap[0]))
 		Debug.do_exit("VK: required point shadow map is unavailable.");
 	al.point_shadow_active = (m_point_smap_ok && L->is_shadowing());
 	if (al.point_shadow_active)
@@ -4972,6 +5005,9 @@ void CRenderTarget::accum_light_indirect(R5AccumFrame& af, R5AccumLight& al, CLi
 	else
 		r5_render_indirect(L, CLight_R5::INDIRECT_WHOLE, af.inv_view, m_width, m_height,
 		                   af.n_gi_reflected);
+	//	Each reflected sample leaves its own rect set, which would clip what this light draws next.
+	if (ps_r2_ls_flags.test(R2FLAG_GI))
+		RCache.set_Scissor(al.have_rect ? &al.rect : nullptr, "r5_light_scissor(gi restore)");
 }
 
 //	pfx_volumetric_mode 1: R4's accum_volumetric_lv in place of the slice stack, for a
@@ -5127,11 +5163,7 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	}
 	if (!volumetric)
 		return;
-	//	The volumetric accumulator, with the scene depth attached so a body that relies on the depth
-	//	test is occluded.
-	ensure_vol_spot_ready_for_write(rt_Depth->pZRT);
-	r5_set_single_RT(rt_vol_spot->pRT, rt_Depth->pZRT, true);
-	RCache.set_RT_apply();
+	vol_cones_bind();
 
 	//	pfx_volumetric_mode 1: R4's accum_volumetric_lv in place of the slice stack, for exactly the
 	//	lights the slice pass would have drawn a shadowed volume for (a spot with its map, or the point
@@ -5194,8 +5226,8 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	slices = _min(slices, int(R5_VOLUMETRIC_SLICE_CAPACITY));
 	if (slices <= 0)
 	{
-		//	The volumetric accumulator and its depth attachment were bound above; the rest of the
-		//	light loop expects the light accumulator, as the tail of this block restores it.
+		//	The cone target was bound above; the rest of the light loop expects the light accumulator,
+		//	as the tail of this block restores it.
 		r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT, true);
 		RCache.set_RT_apply();
 		if (al.have_rect)
@@ -5447,10 +5479,11 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 
 		//	See clears_before_loop. Zero is correct; a non-zero value is a wipe inside the loop, and
 		//	"last=accum" names rt_Accumulator as the target that received it. The first volumetric cone
-		//	opens rt_vol_spot with its lazy clear inside this loop; that is not a wipe.
-		const u32 lazy_vol_spot_clear = (m_vol_spot_written_this_frame && 11 != r__vkdebug_gbuffer) ? 1u : 0u;
+		//	opens its target with a lazy clear inside this loop; that is not a wipe.
+		const u32 lazy_vol_clear =
+		    (m_ssfxvol_cones_written || (m_vol_spot_written_this_frame && 11 != r__vkdebug_gbuffer)) ? 1u : 0u;
 		const u32 clears_total = RenderScopeVK.ColorClearOpens() - af.clears_before_loop;
-		const u32 clears_in_loop = clears_total >= lazy_vol_spot_clear ? clears_total - lazy_vol_spot_clear : 0u;
+		const u32 clears_in_loop = clears_total >= lazy_vol_clear ? clears_total - lazy_vol_clear : 0u;
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK accum clears: %u in loop (0 expected) | last=%s | %u draws off-target",
 		    clears_in_loop,
 		    (rt_Accumulator && RenderScopeVK.LastColorClearView() == rt_Accumulator->pRT)
@@ -5498,8 +5531,8 @@ bool CRenderTarget::accum_begin()
 {
 	//	Bind the accumulator as the sole colour target WITH the scene depth-stencil (rt_Depth). Not
 	//	every draw in this phase is stencil-gated: the sun cascades, the local-light containment mask
-	//	and the reflected/GI draw call set_Stencil, while the local volumetric cones draw with
-	//	STENCILENABLE FALSE (vol_spot_init's state) and rely on the depth TEST alone. A scope is its
+	//	and the reflected/GI draw call set_Stencil, while without ssfx_volumetric the local cones draw
+	//	with STENCILENABLE FALSE (vol_spot_init's state) and rely on the depth TEST alone. A scope is its
 	//	attachment set, so rt_Depth must be attached at every draw in it or one group loses its gate
 	//	and the other its occlusion. Every site in the phase that redirects colour elsewhere (the spot
 	//	and point shadow walks, the volumetric cones) re-binds rt_Accumulator WITH rt_Depth
@@ -5525,8 +5558,7 @@ bool CRenderTarget::accum_begin()
 	//	are exactly what the mask compares against).
 	//	Unlike rt_Accumulator, rt_vol_spot is NOT cleared here: its writers clear it on first use
 	//	(ensure_vol_spot_ready_for_write) and phase_volumetric_spot skips the combine on a frame none
-	//	ran. Its other readers are gated on a writer having run this frame too (the SSFX volumetric
-	//	blur on m_ssfxvol_active_frame, set only by the cone writer). The buffer visualiser's raw view
+	//	ran. The buffer visualiser's raw view
 	//	(mode 11) is the one ungated reader, and the generic2 alias is overwritten by the 3DSS reticle
 	//	later in a frame, so that mode keeps the clear-every-frame contract. It is opened ahead of the
 	//	accumulate scope so the phase does not open rt_Accumulator, bounce to this target and reopen
@@ -5705,6 +5737,7 @@ static void r5_accum_apply_light_scissor(R5AccumLight& al)
 void CRenderTarget::phase_accumulate()
 {
 	m_vol_spot_written_this_frame = FALSE;
+	m_ssfxvol_cones_written = FALSE;
 	if (!Valid() || !rt_Accumulator)
 		return;
 	R5VolumeXformScope restore_world;
@@ -5949,7 +5982,7 @@ BOOL CRenderTarget::halfdepth_init()
 //	target at the size it means to write.
 void CRenderTarget::phase_downsamp()
 {
-	if (!Valid() || !rt_half_depth)
+	if (!Valid() || !r5_rt_has_image(rt_half_depth))
 		return;
 	if (!r5_stage_ensure(m_halfdepth_ready, m_halfdepth_failed, [&] { return halfdepth_init(); },
 		[&]
@@ -6017,7 +6050,7 @@ void CRenderTarget::phase_downsamp()
 //	whichever scope opens next.
 static void r5_ssao_clear_identity(ref_rt& rt_ssao)
 {
-	if (!rt_ssao)
+	if (!r5_rt_has_image(rt_ssao))
 		return;
 	r5_set_single_RT(rt_ssao->pRT, nullptr);
 	RenderScopeVK.ClearNextOpen("ssao identity", 1.0f);
@@ -6065,7 +6098,7 @@ void CRenderTarget::phase_ssao()
 			    "restart");
 	}
 
-	if (!Valid() || !rt_ssao)
+	if (!Valid() || !r5_rt_has_image(rt_ssao))
 		return;
 
 	//	Latched both ways: a persistent failure must not recompile and reprint every frame, and a
@@ -6241,7 +6274,7 @@ BOOL CRenderTarget::sunshafts_init()
 	//	depend on any SSFX option). The direct image copy is the normal path and needs no shader, so a
 	//	failed stage init only removes the fallback.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
-	if (!rt_ssfx_generic_temp)
+	if (!r5_rt_has_image(rt_ssfx_generic_temp))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK sunshafts: scratch unavailable, final blend cannot land");
@@ -6470,8 +6503,8 @@ struct R5VolSunPass
 	STextureList* tex = nullptr;
 };
 static R5VolSunPass g_vol_sun;
-//	Optional. When it fails to compile the pass runs the plain variant every frame (a coarser shadow
-//	test, never a missing one).
+//	Optional. When it fails to stand up the pass runs the plain variant every frame. The stock file only
+//	defines USE_MINMAX_SM and includes the plain one, which gets that define with r3_minmax_sm on anyway.
 static R5VolSunPass g_vol_sun_minmax;
 //	The screen quad, over the shared dynamic vertex stream and quad index buffer. Declared POSITION
 //	rather than a transformed-position usage: that is the input the corpus vertex body takes, and the
@@ -6486,20 +6519,23 @@ vkState* g_ssfxvolcombine_state = nullptr;
 static R_constant_table g_ssfxvolcombine_table;
 STextureList* g_ssfxvolcombine_tex = nullptr;
 
-//	Every device object this pass owns must go before the device does. The vertex handles are pool
-//	entries the pool's own shutdown drains, so only the dangling pointers are cleared here. The
-//	geometry wraps the shared dynamic stream and index buffer, which device teardown frees, so the
-//	reference must not outlive it either.
+//	The vertex handle is a pool entry the pool's own shutdown drains, so only the pointer is cleared.
+static void r5_vol_sun_release(R5VolSunPass& pass)
+{
+	r5_destroy_module(pass.ps);
+	pass.table.clear();
+	xr_delete(pass.tex);
+	r5_release_state(pass.state);
+	pass.vs = nullptr;
+}
+
+//	Every device object this pass owns must go before the device does. The geometry wraps the shared
+//	dynamic stream and index buffer, which device teardown frees, so the reference must not outlive
+//	it either.
 void r5_volsun_shutdown()
 {
-	for (R5VolSunPass* pass : {&g_vol_sun, &g_vol_sun_minmax})
-	{
-		r5_destroy_module(pass->ps);
-		pass->table.clear();
-		xr_delete(pass->tex);
-		r5_release_state(pass->state);
-		pass->vs = nullptr;
-	}
+	r5_vol_sun_release(g_vol_sun);
+	r5_vol_sun_release(g_vol_sun_minmax);
 	g_vol_sun_geom.destroy();
 }
 
@@ -6535,12 +6571,18 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
                                ref_rt& smap_far, ref_rt& smap_minmax, ref_rt& position,
                                const ref_texture& jitter, BOOL required)
 {
+	//	A failed variant is released whole: phase_volumetric_sun selects on `ps`.
+	auto fail = [&pass, required]() -> BOOL
+	{
+		r5_vol_sun_release(pass);
+		return !required;
+	};
 	pass.vs = r5_corpus_vs("accum_sun", dbg, pass.table, pass.vs);
 	if (!pass.vs)
-		return !required;
+		return fail();
 	pass.ps = r5_pp_corpus_compile(ps_name, pass.table, dbg);
 	if (VK_NULL_HANDLE == pass.ps)
-		return !required;
+		return fail();
 
 	//	No depth attachment and no depth test: the march resolves its own occlusion from the position
 	//	target. Additive, as one contributor to a sum. Back-face culled, as R4 asks for this draw.
@@ -6554,7 +6596,7 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	code.set_RS(D3DRS_DESTBLEND, D3DBLEND_ONE);
 	//	Bank samplers at their own reflected slots; which the resolved body declares is its business.
 	if (!r5_pp_prog_samplers(pass.table, code, nullptr))
-		return !required;
+		return fail();
 	if (const R_constant* J = pass.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
 	//	The shadow comparison sampler, programmed when the body kept it. A body that resolves its own
@@ -6576,7 +6618,7 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	}
 	pass.state = vkState::Create(code);
 	if (!pass.state)
-		return !required;
+		return fail();
 
 	xr_delete(pass.tex);
 	pass.tex = xr_new<STextureList>();
@@ -6593,7 +6635,7 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK volumetric shafts: 's_smap' unavailable for %s", dbg);
-		return !required;
+		return fail();
 	}
 	pass.tex->push_back(std::make_pair(u32(C_smap->samp.index), smap_far->pTexture));
 	//	The rest are declared by some bodies and not others.
@@ -6609,7 +6651,7 @@ BOOL CRenderTarget::volumetric_sun_init()
 {
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
 		return FALSE;
-	if (!rt_smap[2] || !rt_vol_spot)
+	if (!r5_rt_has_image(rt_smap[2]) || !r5_rt_has_image(rt_vol_spot))
 		return FALSE;
 
 	//	The quad this pass draws. Position is four floats because the corpus vertex entry takes a
@@ -6643,7 +6685,7 @@ BOOL CRenderTarget::volumetric_sun_init()
 	//	rt_smap_minmax's Create() gate reads, NOT the per-frame r5_use_minmax_sm_this_frame() decision,
 	//	which still runs every frame.
 	if (CRender::MMSM_OFF != r5_minmax_sm_mode())
-		r5_vol_sun_variant(g_vol_sun_minmax, "accum_volumetric_sun_nomsaa_minmax",
+		r5_vol_sun_variant(g_vol_sun_minmax, "accum_volumetric_sun_minmax",
 		                   "r5_volumetric_sun_minmax", rt_smap[2], rt_smap_minmax, rt_Position,
 		                   g_sun_jitter, FALSE);
 
@@ -6849,7 +6891,7 @@ void CRenderTarget::phase_volumetric_spot()
 			RCache.set_RT_apply();
 		}
 		m_vol_sun_written_this_frame = FALSE;
-		//	The sum rewrites every pixel of rt_vol_spot, so the unblurred cones it held are dead.
+		//	The sum rewrites every pixel of rt_vol_spot, so nothing in it needs loading.
 		r5_set_single_RT(rt_vol_spot->pRT, nullptr);
 		r5_open_overwrite(rt_vol_spot, "ssfx_volumetric_combine");
 		RCache.set_VS(g_ssfxvolcombine_vs);
@@ -6859,11 +6901,11 @@ void CRenderTarget::phase_volumetric_spot()
 		r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 		                    color_rgba(0, 0, 0, 255));
+		m_vol_spot_written_this_frame = TRUE;
 	}
 
 	//	Nothing wrote the accumulator this frame, so there is nothing to add, and it holds a previous
-	//	frame's contents, not zeros. A mounted combine frame always has a writer: m_ssfxvol_active_frame
-	//	is set only by the cone writer, which cleared rt_vol_spot first.
+	//	frame's contents, not zeros.
 	if (!m_vol_spot_written_this_frame)
 		return;
 	if (!r5_vol_combine_init(rt_scene, rt_vol_spot, rt_LUM_pool, rt_Position))
@@ -6892,9 +6934,10 @@ void CRenderTarget::phase_volumetric_spot()
 	//	shaft takes this second lookup, would flicker while the scene stayed steady.
 	//	The list carries BOTH stages' textures: s_vollight (pixel t0) and s_tonemap (vertex t0).
 	RCache.set_Textures(g_vol_spot_combine_tex[m_lum_cur ^ 1]);
-	//	The mounted PIXEL body's only constant: it Loads s_vollight at int3(tc0.xy * screen_res.xy, 0),
-	//	in the (w, h, 1/w, 1/h) convention every pass here uploads; rt_vol_spot is created at exactly
-	//	m_width/m_height == Device's. combine_1.vs reads no constant (its transform is pure P).
+	//	The stock pixel body Loads s_vollight at int3(tc0.xy * screen_res.xy, 0); the SSFX one also
+	//	builds its noise UV from screen_res. (w, h, 1/w, 1/h), as every pass here uploads; rt_vol_spot is
+	//	created at exactly m_width/m_height == Device's. combine_1.vs reads no constant (its transform is
+	//	pure P).
 	RCache.set_c("screen_res", float(Device.dwWidth), float(Device.dwHeight),
 	             1.f / float(Device.dwWidth), 1.f / float(Device.dwHeight));
 
@@ -7230,7 +7273,7 @@ BOOL CRenderTarget::rain_init()
 //	pixels R4 selects.
 void CRenderTarget::phase_rain()
 {
-	if (!Valid() || !rt_rain_patch || !rt_Depth)
+	if (!Valid() || !r5_rt_has_image(rt_rain_patch) || !rt_Depth)
 		return;
 	if (!ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 		return;
@@ -7632,8 +7675,15 @@ void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx
 		}
 		if (rt.m_vol_spot_ready && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS))
 		{
-			//	Cones draw into rt_vol_spot with the scene depth attached.
-			const R5AccumWarmScope vol = r5_warm_scope_single(rt.rt_vol_spot, rt.rt_Depth);
+			//	The formats vol_cones_bind() binds: the reduced target alone, or rt_vol_spot with depth.
+			R5AccumWarmScope vol;
+			if (rt.vol_cones_reduced())
+			{
+				vol.color[0] = r5_warm_color_format(rt.rt_ssfx_volumetric);
+				vol.count = VK_FORMAT_UNDEFINED != vol.color[0] ? 1 : 0;
+			}
+			else
+				vol = r5_warm_scope_single(rt.rt_vol_spot, rt.rt_Depth);
 			if (g_vol_slice_geom && g_vol_slice_geom->dcl)
 			{
 				const SDeclaration* decl = g_vol_slice_geom->dcl._get();

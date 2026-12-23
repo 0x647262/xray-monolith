@@ -3022,8 +3022,9 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		//	here with a particle is render_scene_particles, which runs inside render_scene_forward while it walks m_forward, so
 		//	the pushed entry would never be drawn and would invalidate that walk's iterators (shell casings use the
 		//	`particles\blend` blender, one of two particle blenders with Strict sorting set; the other is `particles\xblend`).
-		//	Under a shadow capture this bucket is R4's bForward_Shadows set, which every light class sends through a second
-		//	translucent pass (sun: phase_smap_direct_tsh + r_dsgraph_render_sorted; local light: transluent=TRUE +
+		//	Under a shadow capture only a priority-0 strict element gets this far (a script's sorting(1, true)). It is R4's
+		//	bForward_Shadows set, which every light class sends through a second translucent pass (sun:
+		//	phase_smap_direct_tsh + r_dsgraph_render_sorted; local light: transluent=TRUE +
 		//	phase_smap_spot_tsh + the same drain). m_smap_tsh is the counterpart: the sun drains it inline per cascade, spot
 		//	and point through drain_smap_tsh. Never m_forward under smap: that list drains post-composite under the SCENE's
 		//	matrices, so an entry parked there would draw in the wrong place or too late.

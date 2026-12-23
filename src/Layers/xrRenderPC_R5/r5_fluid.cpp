@@ -472,6 +472,14 @@ namespace
 	ref_rt s_rt_raydata, s_rt_raydata_small, s_rt_raycast, s_rt_edge;
 	u32 s_rt_w = 0, s_rt_h = 0, s_small_w = 0, s_small_h = 0;
 
+	bool fluid_targets_ok()
+	{
+		return r5_rt_has_image(s_rt_raydata) && r5_rt_has_image(s_rt_raydata_small) && r5_rt_has_image(s_rt_raycast) &&
+		       r5_rt_has_image(s_rt_edge);
+	}
+
+	//	A set that failed is kept until the size changes or the device resets, so a full memory heap is asked once and
+	//	the error is logged once.
 	void fluid_ensure_targets(u32 w, u32 h)
 	{
 		if (s_rt_w == w && s_rt_h == h && s_rt_raydata)
@@ -516,7 +524,7 @@ namespace
 		s_rt_raydata_small.create("$user$fluid_raydata_small", s_small_w, s_small_h, D3DFMT_A32B32G32R32F);
 		s_rt_raycast.create("$user$fluid_raycast", s_small_w, s_small_h, D3DFMT_A32B32G32R32F);
 		s_rt_edge.create("$user$fluid_edge", s_small_w, s_small_h, D3DFMT_R32F);
-		if (!s_rt_raydata || !s_rt_raydata_small || !s_rt_raycast || !s_rt_edge)
+		if (!fluid_targets_ok())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK fluid: raycast render target creation failed");
 	}
 
@@ -774,9 +782,10 @@ namespace
 		out_eye_on_grid.set(world_view_full_inv.c.x, world_view_full_inv.c.y, world_view_full_inv.c.z, 1.f);
 	}
 
-	// CalculateLighting, R5-native: the g_SpatialSpace->q_box STYPE_LIGHTSOURCE query has no R5 analogue,
-	// so this walks RImplementation.v_all_lights, the vector CRenderTarget::phase_accumulate walks for the
-	// same purpose (every light that could reach the screen this frame is in it). dx10 skips
+	// CalculateLighting, R5-native: walks RImplementation.v_all_lights, the vector
+	// CRenderTarget::phase_accumulate walks (every light that could reach the screen this frame is in it).
+	// dx10 queries g_SpatialSpace for STYPE_LIGHTSOURCE, but lights register in g_SpatialSpaceLights, so its
+	// fog gets no lamp light at all; here lamps do light it, as that code intends. dx10 skips
 	// `pLight->flags.bStatic` lights, since baked-lightmap fixtures would double-count; CLight_R5 carries no
 	// per-instance static flag, but v_static_feed (r5.h) is exactly the identity set of v_all_lights entries
 	// that are static (the r2_allow_r1_lights bridge, UpdateStaticLightFeed), so membership in it is the
@@ -800,7 +809,8 @@ namespace
 		const float max_extent = _max(half_extent.x, _max(half_extent.y, half_extent.z));
 		for (CLight_R5* L : RImplementation.v_all_lights)
 		{
-			if (!L)
+			//	A switched-off light stays in v_all_lights.
+			if (!L || !L->get_active())
 				continue;
 			bool is_static_feed = false;
 			for (CLight_R5* S : RImplementation.v_static_feed)
@@ -1000,7 +1010,7 @@ void r5_fluid_draw(u32 index)
 
 	const u32 w = Device.dwWidth, h = Device.dwHeight;
 	fluid_ensure_targets(w, h);
-	if (!s_rt_raydata || !s_rt_raydata_small || !s_rt_raycast || !s_rt_edge)
+	if (!fluid_targets_ok())
 		return;
 
 	ref_texture scene_depth = RImplementation.Target->rt_Position->pTexture;

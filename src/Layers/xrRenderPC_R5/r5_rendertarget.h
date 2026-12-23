@@ -265,7 +265,7 @@ public:
 	//	goes through the name.
 	ref_rt rt_Accumulator;
 
-	//	Volumetric spot-cone accumulation: RGBA16F, additive across lights like rt_Accumulator, cleared
+	//	Full-resolution volumetric accumulation: RGBA16F, additive across lights like rt_Accumulator, cleared
 	//	black by its first writer each frame, so it holds meaningless data on a frame with no
 	//	volumetric producer (see m_vol_spot_written_this_frame). R4's counterpart is rt_Generic_2
 	//	(phase_vol_accumulator); it is a dedicated target because rt_scene does not exist yet at
@@ -868,8 +868,8 @@ public:
 
 	//	Local-light (point/spot) counterpart of phase_ssfx_sss: R4's phase_ssfx_sss_ext, gated on the
 	//	same o.ssfx_sss install probe plus ps_ssfx_sss_quality.w > 0 at the CRender::Render call site,
-	//	right after phase_ssfx_sss's gate. R4 tracks per-light sss_id/sss_refresh/sss_remove_latency/
-	//	sss_on_light_destroy slots on its shared `light` class and dedups a shadowed POINT light's six
+	//	right after phase_ssfx_sss's gate. R4 tracks per-light sss_id/sss_refresh/sss_on_light_destroy
+	//	slots on its shared `light` class and dedups a shadowed POINT light's six
 	//	omnipart[f] children to one slot occupant (omnipart_num==0 admission,
 	//	rendertarget_phase_blur.cpp). R5 does not compile xrRender/light.cpp, and CLight_R5 represents
 	//	a point light's six faces as one instance (r5.h), so there is no omnipart dedup to port. The
@@ -1208,13 +1208,19 @@ private:
 	BOOL m_vol_spot_ready = FALSE;
 	BOOL m_vol_spot_failed = FALSE;
 	//	rt_vol_spot is cleared lazily by whichever writer touches it first
-	//	this frame (the local cones, or the legacy sun march), never
+	//	this frame (the full-resolution cones, or the legacy sun march), never
 	//	unconditionally: a frame with no volumetric producer then pays no clear
 	//	and the combine skips its full-screen pass. Reset at the top of
-	//	phase_accumulate; every writer MUST call ensure_vol_spot_ready_for_write()
-	//	before binding rt_vol_spot as a colour target.
+	//	phase_accumulate; every additive writer MUST call
+	//	ensure_vol_spot_ready_for_write() before binding rt_vol_spot as a colour
+	//	target, and a pass that overwrites it whole sets the flag.
 	void ensure_vol_spot_ready_for_write(ID3DDepthStencilView* zb);
 	BOOL m_vol_spot_written_this_frame = FALSE;
+	//	The local cones' target: rt_ssfx_volumetric when vol_cones_reduced(), else rt_vol_spot with
+	//	the scene depth. vol_cones_bind() clears it on the frame's first cone.
+	bool vol_cones_reduced() const;
+	void vol_cones_bind();
+	BOOL m_ssfxvol_cones_written = FALSE;
 	//	R4's accum_volumetric_lv (pfx_volumetric_mode 1): the same accumulator,
 	//	another producer. Built lazily the first frame the mode asks for it;
 	//	a failed build latches and leaves the slice pass in charge.
@@ -1319,10 +1325,10 @@ private:
 	//	by phase_combine_final's bloom-source record.
 	u32 m_ssfxbloom_frame = 0;
 	//	SSFX volumetric blur's corpus stage (r3\ssfx_volumetric_blur.ps, one shader used four times):
-	//	own reduced-resolution targets (rt_ssfx_volumetric/rt_ssfx_volumetric_tmp) plus the embedded
-	//	resize bridge from full-resolution rt_vol_spot. When the mounted combine body is present, the
-	//	blurred local term stays reduced until it is summed with the sun scratch in
-	//	phase_volumetric_spot.
+	//	own reduced-resolution targets (rt_ssfx_volumetric, which the local cones accumulate into,
+	//	and rt_ssfx_volumetric_tmp). When the mounted combine body is present, the blurred local term
+	//	stays reduced until it is summed with the sun scratch in phase_volumetric_spot; otherwise the
+	//	embedded resize stage upsamples it into rt_vol_spot.
 	BOOL ssfxvolblur_init();
 	BOOL m_ssfxvolblur_ready = FALSE;
 	BOOL m_ssfxvolblur_failed = FALSE;
@@ -1339,7 +1345,7 @@ private:
 	BOOL m_ssfxssr_ready = FALSE;
 	BOOL m_ssfxssr_failed = FALSE;
 	//	SSFX SSS's corpus stage: two shaders (r3\ssfx_sss.ps, r3\ssfx_sss_blur.ps, the latter used
-	//	twice), against rt_ssfx_sss plus the shared rt_ssfx/rt_ssfx_temp/temp2 scratch (SSR's) and
+	//	twice), against rt_ssfx_sss plus the shared rt_ssfx/rt_ssfx_temp scratch (SSR's) and
 	//	jitter texture (AO's).
 	BOOL ssfxsss_init();
 	BOOL m_ssfxsss_ready = FALSE;

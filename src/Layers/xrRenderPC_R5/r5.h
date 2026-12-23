@@ -2188,7 +2188,7 @@ public:
 	//	Dynamic draws that landed in the sun map this frame. Bumped inside add_Dynamic (the only place a dynamic visual is drawn),
 	//	read by render_scene_smap's census line so the log proves the dynamic arm fired rather than only that it was called.
 	u32 m_smap_dyn_draws = 0;
-	//	Translucent/strict-B2F dynamic shadow casters, collected by add_Dynamic while m_smap_tsh_collect is armed, then sorted back
+	//	Priority-0 strict-B2F dynamic shadow casters, collected by add_Dynamic while m_smap_tsh_collect is armed, then sorted back
 	//	to front and drawn into the depth map of the walk that collected them (R4's bForward_Shadows draw, whichever light class
 	//	raised it). The sun arms it around its own dynamic walk and drains it inline per cascade; spot and point arm it around
 	//	theirs and drain it through drain_smap_tsh. Always empty between walks (every drain clears it), so one light cannot inherit
@@ -2209,7 +2209,7 @@ public:
 	bool m_smap_tsh_collect = false;
 	//	R4 bForward_Shadows, dynamic half: render_spot_smap/render_point_smap reset this FALSE before their r5_render_smap_dynamic
 	//	call and read it right after, to pick SE_L_TRANSLUENT over NORMAL/FULLSIZE at accumulation. add_Dynamic sets it TRUE (never
-	//	clears it) for every caster it routes into the translucent bucket (bStrictB2F or forward-priority), whether or not
+	//	clears it) for every caster it routes into the translucent bucket (priority-0 bStrictB2F), whether or not
 	//	collection was armed, so the accumulation element pick does not depend on the arming. The sun sets it too and never reads it.
 	bool m_smap_dyn_forward_seen = false;
 	void build_sun_xform(u32 cascade);
@@ -2296,9 +2296,9 @@ public:
 	//	list. The rain shelter map does not use this walk: it culls with the same r5_smap_static_cull and replays grouped.
 	//	`apply_ssa_discard` ports R4's static-insert leaf gate (hard SSA<r_ssaDISCARD reject plus the gradient/hash fade band every
 	//	R4 static-shadow capture applies); the local-light callers enable it through render_smap_static_cached.
-	//	`out_forward_seen`, when non-null, is set TRUE (never cleared) the moment a drawn caster's resolved element carries R4's
-	//	forward-shadow markers: (E->flags.iPriority/2)!=0 or E->flags.bStrictB2F, the two tests r_dsgraph_insert_static
-	//	(r__dsgraph_build.cpp) uses to route a static leaf into mapStaticPasses[1][0]/mapStaticSorted.Sorted, half of R4's
+	//	Only priority-0 elements are drawn, as R4's shadow graphs admit them (i_mask in light.h and r_sun_cascades.h).
+	//	`out_forward_seen`, when non-null, is set TRUE (never cleared) the moment a drawn caster's resolved element is
+	//	bStrictB2F, which r_dsgraph_insert_static (r__dsgraph_build.cpp) routes into mapStaticSorted.Sorted: half of R4's
 	//	bForward_Shadows (lights_render.cpp). Pure observation: it never gates a draw or changes the admitted set.
 	bool render_smap_static(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F,
 	                         u32& considered, u32& draws,
@@ -2322,8 +2322,8 @@ public:
 	//	admitted. Local-light stages use the ring's primary/spill capacity; a genuine allocation failure in this required map is
 	//	unrecoverable and reaches the caller's Debug.do_exit overflow gate rather than publishing a partial shadow map.
 	//	out_transluent mirrors R4's per-light X.S.transluent (lights_render.cpp bForward_Shadows): TRUE when this walk's admitted
-	//	static or dynamic casters included one R4 would route into its forward-priority or strict-sorted shadow buckets (see
-	//	render_smap_static's out_forward_seen and add_Dynamic's smap-drop branch in r5_scene.cpp). It selects SE_L_TRANSLUENT at
+	//	static or dynamic casters included one R4 would route into its strict-sorted shadow buckets (see
+	//	render_smap_static's out_forward_seen and add_Dynamic's strict arm in r5_scene.cpp). It selects SE_L_TRANSLUENT at
 	//	accumulation instead of SE_L_FULLSIZE/SE_L_NORMAL; read-only classification, it never changes what the walk admits or draws.
 	void render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& out_xform, u32& considered, u32& draws,
 	                       BOOL& out_any_casters, BOOL& out_transluent);
@@ -2339,8 +2339,8 @@ public:
 	//	TRUE if face `face`'s whole lit wedge lies outside `cam`, so neither its shadow map nor its wedge accumulate draw can
 	//	reach the image. `cam` is the current frame's Device.mFullTransform frustum, LRTB + far and no near plane, built by the
 	//	caller. This is the per-face cull: a single whole-light sphere test against a once-per-frame ViewBase would cull all six
-	//	faces together. Callers must exempt volumetric and HUD lights themselves. The containment argument is in r5_smap.cpp,
-	//	after build_point_xform.
+	//	faces together. A caller that skips rendering on it must exempt volumetric and HUD lights itself. The containment
+	//	argument is in r5_smap.cpp, after build_point_xform.
 	bool point_face_camera_culled(const CLight_R5* L, u32 face, const CFrustum& cam) const;
 
 	//	Per-light, per-face occlusion verdicts from async VkQueryPool queries; light_occq_visible gates rendering on them.
@@ -2427,7 +2427,7 @@ public:
 	//	a spot. Read-only. The census's W counter reads this, so it keeps working in mode 2 and does not see exemptions.
 	bool light_occq_state_visible(const CLight_R5* L, u32 face) const;
 	//	The gate: TRUE = this face/light must be rendered. FALSE only in mode 1, for a face whose stored verdict is not visible,
-	//	on a light that is not exempt (volumetric, HUD, player torch, get_occq_mode() cleared) and not on an SVP frame. Read in
+	//	on a light that is not exempt (HUD, player torch, get_occq_mode() cleared) and not on an SVP frame. Read in
 	//	phase_accumulate's spot branch and six-face point loop (a gated face is treated as camera-culled) and in
 	//	smap_static_prefetch. Read-only.
 	bool light_occq_visible(const CLight_R5* L, u32 face) const;

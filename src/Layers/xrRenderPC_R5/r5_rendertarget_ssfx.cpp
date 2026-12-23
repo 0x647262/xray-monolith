@@ -196,23 +196,23 @@ BOOL CRenderTarget::ssfx_copy_init()
 		g_ssfx_copy_tex_from_temp2 = xr_new<STextureList>();
 		g_ssfx_copy_tex_from_temp2->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx_temp2->pTexture));
 	}
-	if (rt_ssfx)
+	if (r5_rt_has_image(rt_ssfx))
 	{
 		g_ssfx_copy_tex_from_ssfx = xr_new<STextureList>();
 		g_ssfx_copy_tex_from_ssfx->push_back(std::make_pair(u32(c_img->samp.index), rt_ssfx->pTexture));
 	}
-	if (rt_scene)
+	if (r5_rt_has_image(rt_scene))
 	{
 		g_ssfx_copy_tex_from_scene = xr_new<STextureList>();
 		g_ssfx_copy_tex_from_scene->push_back(std::make_pair(u32(c_img->samp.index), rt_scene->pTexture));
 	}
-	if (rt_ssfx_generic_temp)
+	if (r5_rt_has_image(rt_ssfx_generic_temp))
 	{
 		g_ssfx_copy_tex_from_generic_temp = xr_new<STextureList>();
 		g_ssfx_copy_tex_from_generic_temp->push_back(std::make_pair(u32(c_img->samp.index),
 		                                                            rt_ssfx_generic_temp->pTexture));
 	}
-	if (rt_ssfx_sss_tmp)
+	if (r5_rt_has_image(rt_ssfx_sss_tmp))
 	{
 		g_ssfx_copy_tex_from_ssfx_sss_tmp = xr_new<STextureList>();
 		g_ssfx_copy_tex_from_ssfx_sss_tmp->push_back(std::make_pair(u32(c_img->samp.index),
@@ -273,7 +273,7 @@ BOOL r5_ssfx_copy_direct(const ref_rt& src, const ref_rt& dst)
 //	every SSFX consumer of last frame's rt_ssfx_prevPos has run.
 void CRenderTarget::ssfx_prevpos_update()
 {
-	if (!rt_ssfx_prevPos)
+	if (!r5_rt_has_image(rt_ssfx_prevPos))
 		return;
 	if (r5_ssfx_copy_direct(rt_Position, rt_ssfx_prevPos))
 		return;
@@ -304,7 +304,7 @@ static u32 g_generic_temp_last_writer_frame = 0xFFFFFFFFu;
 //	"s_rimage"), and again after the water+rain draws when o.ssfx_glass, as R4 does.
 void CRenderTarget::ssfx_generic_temp_update()
 {
-	if (!rt_ssfx_generic_temp)
+	if (!r5_rt_has_image(rt_ssfx_generic_temp))
 		return;
 	if (!r5_ssfx_copy_direct(rt_scene, rt_ssfx_generic_temp))
 	{
@@ -358,7 +358,7 @@ void CRenderTarget::phase_ssfx_upscale_pos()
 //	(phase_forward_begin's alias).
 void CRenderTarget::phase_3DSSReticle()
 {
-	if (!Valid() || !rt_vol_spot || !rt_Position || !rt_scene || !rt_Depth)
+	if (!Valid() || !rt_Position || !r5_rt_has_image(rt_scene) || !rt_Depth)
 		return;
 		//	Steps 1-4 only prepare step 5's reticle drain. R4 runs them unconditionally, but its
 		//	empty render_Reticle() has no observable output; here the same empty case would
@@ -390,6 +390,10 @@ void CRenderTarget::phase_3DSSReticle()
 		}
 		return;
 	}
+
+	//	Only the classic steps below copy into rt_vol_spot.
+	if (!r5_rt_has_image(rt_vol_spot))
+		return;
 
 		//	Step 1: Position -> rt_vol_spot ("$user$generic2"), through the shared copy stage
 		//	(g_ssfx_copy_state/g_ssfx_copy_ps/g_ssfx_copy_table, g_ssfx_copy_tex_from_position)
@@ -619,7 +623,7 @@ static void r5_bind_pos_special(STextureList* list, R_constant_table& table)
 
 BOOL CRenderTarget::ssfxao_init()
 {
-	if (!rt_ssfx_temp || !rt_ssfx_temp3 || !rt_ssfx_ao)
+	if (!r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_temp3) || !r5_rt_has_image(rt_ssfx_ao))
 		return FALSE;
 	if (!r5_ssao_jitter_ensure())
 		return FALSE;
@@ -688,7 +692,7 @@ BOOL CRenderTarget::ssfxao_init()
 //	render scope owns every layout transition, so no explicit barrier is needed.
 void CRenderTarget::ssfx_aoil_seed_black(BOOL temp, BOOL temp2)
 {
-	if (!Valid() || !rt_ssfx_temp || !rt_ssfx_temp2)
+	if (!Valid() || !r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_temp2))
 		return;
 	if (temp && temp2)
 	{
@@ -851,7 +855,7 @@ void r5_ssfxil_shutdown()
 
 BOOL CRenderTarget::ssfxil_init()
 {
-	if (!rt_ssfx_temp2 || !rt_ssfx_temp3 || !rt_ssfx_il)
+	if (!r5_rt_has_image(rt_ssfx_temp2) || !r5_rt_has_image(rt_ssfx_temp3) || !r5_rt_has_image(rt_ssfx_il))
 		return FALSE;
 	if (!r5_ssao_jitter_ensure())
 		return FALSE;
@@ -1026,10 +1030,6 @@ BOOL CRenderTarget::phase_ssfx_il()
 //	active body reads them.
 //////////////////////////////////////////////////////////////////////////
 
-//	Not ECORE_API in xrRender_console.h (unlike ps_ssfx_bloom_2); same local-extern shape
-//	Blender_Recorder_StandartBinding.cpp uses for this variable.
-extern Fvector4 ps_ssfx_bloom_1;
-
 static VkShaderModule g_ssfxbloom_build_ps = VK_NULL_HANDLE;
 static SVS* g_ssfxbloom_build_vs = nullptr;
 static VkShaderModule g_ssfxbloom_combine_ps = VK_NULL_HANDLE;
@@ -1133,11 +1133,12 @@ void r5_ssfxbloom_shutdown()
 
 BOOL CRenderTarget::ssfxbloom_init()
 {
-	if (!rt_ssfx_bloom1 || !rt_ssfx_bloom_emissive || !rt_ssfx_bloom_lens || !rt_ssfx_bloom_tmp2 ||
-	    !rt_ssfx_bloom_tmp4 || !rt_ssfx_bloom_tmp8 || !rt_ssfx_bloom_tmp16 || !rt_ssfx_bloom_tmp32 ||
-	    !rt_ssfx_bloom_tmp64 || !rt_ssfx_bloom_tmp32_2 || !rt_ssfx_bloom_tmp16_2 || !rt_ssfx_bloom_tmp8_2 ||
-	    !rt_ssfx_bloom_tmp4_2)
-		return FALSE;
+	for (const ref_rt* rt : {&rt_ssfx_bloom1, &rt_ssfx_bloom_emissive, &rt_ssfx_bloom_lens, &rt_ssfx_bloom_tmp2,
+	                         &rt_ssfx_bloom_tmp4, &rt_ssfx_bloom_tmp8, &rt_ssfx_bloom_tmp16, &rt_ssfx_bloom_tmp32,
+	                         &rt_ssfx_bloom_tmp64, &rt_ssfx_bloom_tmp32_2, &rt_ssfx_bloom_tmp16_2,
+	                         &rt_ssfx_bloom_tmp8_2, &rt_ssfx_bloom_tmp4_2})
+		if (!r5_rt_has_image(*rt))
+			return FALSE;
 
 	if (!pp_stage_init("stub_screen_space", "ssfx_bloom", "r5_ssfx_bloom", g_ssfxbloom_build_table, g_ssfxbloom_build_ps, g_ssfxbloom_build_vs))
 		return FALSE;
@@ -1276,8 +1277,6 @@ void CRenderTarget::phase_ssfx_bloom()
 	r5_open_overwrite(rt_ssfx_bloom1, "ssfx_bloom build");
 	r5_set_pass(g_ssfxbloom_build_state, g_ssfxbloom_build_ps, "r5_ssfx_bloom", &g_ssfxbloom_build_table,
 	            g_ssfxbloom_build_tex);
-	if (g_ssfxbloom_build_table.get("ssfx_bloom_1"))
-		RCache.set_c("ssfx_bloom_1", ps_ssfx_bloom_1.x, ps_ssfx_bloom_1.y, ps_ssfx_bloom_1.z, ps_ssfx_bloom_1.w);
 	r5_screen_quad_draw(w, h, Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f),
 	                    color_rgba(0, 0, 0, 0));
 
@@ -1353,8 +1352,6 @@ void CRenderTarget::phase_ssfx_bloom()
 	r5_open_overwrite(rt_ssfx_bloom1, "ssfx_bloom combine");
 	r5_set_pass(g_ssfxbloom_combine_state, g_ssfxbloom_combine_ps, "r5_ssfx_bloom_combine",
 	            &g_ssfxbloom_combine_table, g_ssfxbloom_combine_tex);
-	if (g_ssfxbloom_combine_table.get("ssfx_bloom_1"))
-		RCache.set_c("ssfx_bloom_1", ps_ssfx_bloom_1.x, ps_ssfx_bloom_1.y, ps_ssfx_bloom_1.z, ps_ssfx_bloom_1.w);
 	if (g_ssfxbloom_combine_table.get("ssfx_bloom_2"))
 		RCache.set_c("ssfx_bloom_2", ps_ssfx_bloom_2.x, ps_ssfx_bloom_2.y, ps_ssfx_bloom_2.z, ps_ssfx_bloom_2.w);
 	RCache.set_c("mask_control", ps_r2_mask_control.x, ps_r2_mask_control.y, ps_r2_mask_control.z,
@@ -1370,9 +1367,9 @@ void CRenderTarget::phase_ssfx_bloom()
 
 //////////////////////////////////////////////////////////////////////////
 //	R4's SSFX chain keeps the sun term in rt_Generic_2 and the local-light term in
-//	rt_ssfx_volumetric until its mounted combine element runs. R5 first accumulates the
-//	local cones at full resolution in rt_vol_spot, then bridges them to rt_ssfx_volumetric
-//	at o.volsize resolution (1/8 by default) for the four blur passes. When the mounted
+//	rt_ssfx_volumetric until its mounted combine element runs. The local cones accumulate
+//	straight into rt_ssfx_volumetric at o.volsize resolution (1/8 by default) and take the
+//	four blur passes there. When the mounted
 //	combine body is available, the blurred local term stays reduced and the sun is rendered
 //	to rt_ssfx_accum; phase_volumetric_spot combines those inputs back into rt_vol_spot.
 //	Otherwise the resize shader provides the local-only upsample path.
@@ -1385,7 +1382,7 @@ static R_constant_table g_ssfxvolblur_table;
 static STextureList* g_ssfxvolblur_tex_from_vol = nullptr;
 static STextureList* g_ssfxvolblur_tex_from_tmp = nullptr;
 
-//	Filtered downsample/upsample bridge (see the section header). smp_rtlinear, unlike
+//	Filtered upsample for installs without the mounted combine. smp_rtlinear, unlike
 //	g_SsfxCopyPS's smp_nofilter (AO/IL's same-resolution history copy, where point vs
 //	linear makes no difference at a whole-texel offset).
 static LPCSTR g_SsfxResizePS =
@@ -1399,7 +1396,6 @@ static LPCSTR g_SsfxResizePS =
 static VkShaderModule g_ssfxresize_ps = VK_NULL_HANDLE;
 static vkState* g_ssfxresize_state = nullptr;
 static R_constant_table g_ssfxresize_table;
-static STextureList* g_ssfxresize_tex_from_volspot = nullptr;
 static STextureList* g_ssfxresize_tex_from_volumetric = nullptr;
 
 void r5_ssfxvolblur_shutdown()
@@ -1412,7 +1408,6 @@ void r5_ssfxvolblur_shutdown()
 	r5_release_state(g_ssfxvolblur_state);
 	r5_destroy_module(g_ssfxresize_ps);
 	g_ssfxresize_table.clear();
-	xr_delete(g_ssfxresize_tex_from_volspot);
 	xr_delete(g_ssfxresize_tex_from_volumetric);
 	r5_release_state(g_ssfxresize_state);
 	r5_destroy_module(g_ssfxvolcombine_ps);
@@ -1428,7 +1423,8 @@ void r5_ssfxvolblur_shutdown()
 //	which one fired, and the ready line is what a "combine mounted" claim stands on.
 BOOL CRenderTarget::ssfxvolcombine_init()
 {
-	if (!rt_ssfx_accum || !rt_ssfx_volumetric)
+	const bool accum_ok = r5_rt_has_image(rt_ssfx_accum), local_ok = r5_rt_has_image(rt_ssfx_volumetric);
+	if (!accum_ok || !local_ok)
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volcombine: scratch targets unavailable (accum=%s local=%s), mounted combine disabled", rt_ssfx_accum ? "ok" : "null", rt_ssfx_volumetric ? "ok" : "null");
 		return FALSE;
@@ -1465,7 +1461,8 @@ BOOL CRenderTarget::ssfxvolcombine_init()
 
 BOOL CRenderTarget::ssfxvolblur_init()
 {
-	if (!rt_ssfx_volumetric || !rt_ssfx_volumetric_tmp || !rt_vol_spot)
+	if (!r5_rt_has_image(rt_ssfx_volumetric) || !r5_rt_has_image(rt_ssfx_volumetric_tmp) ||
+	    !r5_rt_has_image(rt_vol_spot))
 		return FALSE;
 
 	if (!pp_stage_init("stub_screen_space", "ssfx_volumetric_blur", "r5_ssfx_volumetric_blur", g_ssfxvolblur_table, g_ssfxvolblur_ps, g_ssfxvolblur_vs))
@@ -1498,10 +1495,7 @@ BOOL CRenderTarget::ssfxvolblur_init()
 	R_constant* c_img = g_ssfxresize_table.get("s_image");
 	if (!c_img)
 		return FALSE;
-	xr_delete(g_ssfxresize_tex_from_volspot);
 	xr_delete(g_ssfxresize_tex_from_volumetric);
-	g_ssfxresize_tex_from_volspot = xr_new<STextureList>();
-	g_ssfxresize_tex_from_volspot->push_back(std::make_pair(u32(c_img->samp.index), rt_vol_spot->pTexture));
 	g_ssfxresize_tex_from_volumetric = xr_new<STextureList>();
 	g_ssfxresize_tex_from_volumetric->push_back(
 	    std::make_pair(u32(c_img->samp.index), rt_ssfx_volumetric->pTexture));
@@ -1519,15 +1513,15 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK ssfx_volblur: setup failed, SSFX volumetric blur disabled");
 		});
-	if (!m_ssfxvolblur_ready)
-		return;
-	const bool active_local = m_ssfxvol_active_frame == Device.dwFrame;
+	const bool active_local = m_ssfxvolblur_ready && m_ssfxvol_active_frame == Device.dwFrame;
 	if (!active_local)
 	{
 		//	Readers (the rain pass) sample the blurred local term every frame, so
 		//	it must read as empty here. Only an active frame rewrites it, so the
-		//	clear is needed once per run of inactive frames, not per frame.
-		if (m_vol_blur_dirty)
+		//	clear is needed once per run of inactive frames, not per frame. A failed
+		//	setup also lands here: the cones accumulated before the failure would
+		//	otherwise stay in the target.
+		if (m_vol_blur_dirty && r5_rt_has_image(rt_ssfx_volumetric))
 		{
 			r5_set_single_RT(rt_ssfx_volumetric->pRT, nullptr);
 			RenderScopeVK.ClearNextOpen("ssfx_volblur no local", 0.f);
@@ -1540,16 +1534,6 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 	m_vol_sun_written_this_frame = FALSE;
 	r5_stage_ensure(m_ssfxvolcombine_ready, m_ssfxvolcombine_failed, [&] { return ssfxvolcombine_init(); });
 	const bool mounted_combine = m_ssfxvolcombine_ready;
-
-	RCache.set_VS(g_comp_vs);
-
-		//	Downsample bridge (see the section header): rt_vol_spot (full res) ->
-		//	rt_ssfx_volumetric (o.volsize res).
-	r5_set_single_RT(rt_ssfx_volumetric->pRT, nullptr);
-	r5_open_overwrite(rt_ssfx_volumetric, "ssfx_volblur downsample");
-	r5_set_pass(g_ssfxresize_state, g_ssfxresize_ps, "r5_ssfx_resize", &g_ssfxresize_table,
-	            g_ssfxresize_tex_from_volspot);
-	RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 
 		//	Four-tap blur, R4's element/pixelsize/pixelscale sequence: tmp<-vol, vol<-tmp,
 		//	tmp<-vol, vol<-tmp, ending on rt_ssfx_volumetric. blur_setup.xy are the target's OWN
@@ -1589,6 +1573,7 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 		r5_set_pass(g_ssfxresize_state, g_ssfxresize_ps, "r5_ssfx_resize", &g_ssfxresize_table,
 		            g_ssfxresize_tex_from_volumetric);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
+		m_vol_spot_written_this_frame = TRUE;
 	}
 }
 
@@ -1673,7 +1658,8 @@ void r5_ssfxssr_shutdown()
 
 BOOL CRenderTarget::ssfxssr_init()
 {
-	if (!rt_ssfx || !rt_ssfx_ssr || !rt_ssfx_generic_temp || !rt_ssfx_temp || !rt_ssfx_temp2 || !rt_ssfx_temp3)
+	if (!r5_rt_has_image(rt_ssfx) || !r5_rt_has_image(rt_ssfx_ssr) || !r5_rt_has_image(rt_ssfx_generic_temp) ||
+	    !r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_temp2) || !r5_rt_has_image(rt_ssfx_temp3))
 		return FALSE;
 
 	//	Build - r3\ssfx_ssr.ps (E[0], blender_blur.cpp).
@@ -1960,7 +1946,7 @@ void r5_ssfxsss_shutdown()
 
 BOOL CRenderTarget::ssfxsss_init()
 {
-	if (!rt_ssfx_sss || !rt_ssfx || !rt_ssfx_temp || !rt_ssfx_temp2)
+	if (!r5_rt_has_image(rt_ssfx_sss) || !r5_rt_has_image(rt_ssfx) || !r5_rt_has_image(rt_ssfx_temp))
 		return FALSE;
 	if (!r5_ssao_jitter_ensure())
 		return FALSE;
@@ -2049,8 +2035,9 @@ BOOL CRenderTarget::phase_ssfx_sss()
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 
 		//	Blur phase 1/2 (E[1]/E[2], rendertarget_phase_blur.cpp): rt_ssfx -> rt_ssfx_temp ->
-		//	rt_ssfx_temp2, R4's blur_setup sequence (0,1,0,0) then (1,0,2,0); the third component
-		//	selects which base_image channel the shader blurs.
+		//	rt_ssfx_sss, R4's blur_setup sequence (0,1,0,0) then (1,0,2,0); the third component
+		//	selects which base_image channel the shader blurs. rt_ssfx_sss is also the build's
+		//	history input, which the build has finished reading by now.
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_sss blur 1");
 	RCache.set_VS(g_ssfxsss_blur_vs);
@@ -2062,8 +2049,8 @@ BOOL CRenderTarget::phase_ssfx_sss()
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 
-	r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
-	r5_open_overwrite(rt_ssfx_temp2, "ssfx_sss blur 2");
+	r5_set_single_RT(rt_ssfx_sss->pRT, nullptr);
+	r5_open_overwrite(rt_ssfx_sss, "ssfx_sss blur 2");
 	RCache.set_VS(g_ssfxsss_blur_vs);
 	r5_set_pass(g_ssfxsss_blur_state, g_ssfxsss_blur_ps, "r5_ssfx_sss_blur", &g_ssfxsss_blur_table,
 	            g_ssfxsss_blur_tex_from_temp);
@@ -2073,26 +2060,13 @@ BOOL CRenderTarget::phase_ssfx_sss()
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 
-	//	Save this frame's blurred SSS into the persistent history for next
-	//	frame's temporal blend - R4's CopyResource(rt_ssfx_sss<-rt_ssfx_temp2).
-	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
-	if (!r5_ssfx_copy_direct(rt_ssfx_temp2, rt_ssfx_sss) && m_ssfx_copy_ready && g_ssfx_copy_tex_from_temp2)
-	{
-		r5_set_single_RT(rt_ssfx_sss->pRT, nullptr);
-		r5_open_overwrite(rt_ssfx_sss, "ssfx_sss history save");
-		RCache.set_VS(g_comp_vs);
-		r5_set_pass(g_ssfx_copy_state, g_ssfx_copy_ps, "r5_ssfx_copy", &g_ssfx_copy_table,
-		            g_ssfx_copy_tex_from_temp2);
-		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
-	}
-
 	return TRUE;
 }
 
 //	R4's "else clear buffer" branch (see this method's declaration).
 void CRenderTarget::ssfx_sss_clear()
 {
-	if (!rt_ssfx_sss)
+	if (!r5_rt_has_image(rt_ssfx_sss))
 		return;
 	r5_set_single_RT(rt_ssfx_sss->pRT, nullptr);
 	RenderScopeVK.ClearNextOpen("ssfx_sss clear", 1.f, 1.f, 1.f, 1.f);
@@ -2131,11 +2105,9 @@ static STextureList* g_ssfxsssext_build_tex_ext2 = nullptr;
 static STextureList* g_ssfxsssext_combine_tex = nullptr;
 
 //	Eight-slot occupant table (see the section header for why it lives here rather than on
-//	CLight_R5). Latency mirrors R4's sss_remove_latency (>5 frames past disqualification
-//	before the slot is freed, the "eliminate flicker" grace period); frame mirrors R4's
-//	sss_currentframe (re-evaluate slot admission only every other frame).
+//	CLight_R5). The frame mirrors R4's sss_currentframe (slot admission is re-evaluated only
+//	every third frame).
 static CLight_R5* g_ssfxsssext_slot[8] = {};
-static u8 g_ssfxsssext_latency[8] = {};
 static u32 g_ssfxsssext_frame = 0;
 //	True while the target's contents may differ from a white (unshadowed) image: set
 //	whenever a build/combine writes it, cleared by the one-shot white clear. Starts true so
@@ -2182,7 +2154,7 @@ static bool r5_ssfxsssext_sort(const SSSExtCandidate& a, const SSSExtCandidate& 
 //	here so the clear lands now, not on whichever pass next touches the target.
 static void r5_clear_rt_white(const ref_rt& rt, LPCSTR label)
 {
-	if (!rt)
+	if (!r5_rt_has_image(rt))
 		return;
 	r5_set_single_RT(rt->pRT, nullptr);
 	RenderScopeVK.ClearNextOpen(label, 1.f, 1.f, 1.f, 1.f);
@@ -2203,10 +2175,7 @@ void r5_ssfxsssext_shutdown()
 	r5_release_state(g_ssfxsssext_build_state);
 	r5_release_state(g_ssfxsssext_combine_state);
 	for (int slot = 0; slot < 8; slot++)
-	{
 		g_ssfxsssext_slot[slot] = nullptr;
-		g_ssfxsssext_latency[slot] = 0;
-	}
 	g_ssfxsssext_frame = 0;
 	g_ssfxsssext_bank_dirty[0] = g_ssfxsssext_bank_dirty[1] = true;
 	g_ssfxsssext_tmp_dirty = true;
@@ -2214,7 +2183,7 @@ void r5_ssfxsssext_shutdown()
 
 BOOL CRenderTarget::ssfxsssext_init()
 {
-	if (!rt_ssfx_sss_ext || !rt_ssfx_sss_ext2 || !rt_ssfx_sss_tmp)
+	if (!r5_rt_has_image(rt_ssfx_sss_ext) || !r5_rt_has_image(rt_ssfx_sss_ext2) || !r5_rt_has_image(rt_ssfx_sss_tmp))
 		return FALSE;
 	if (!r5_ssao_jitter_ensure())
 		return FALSE;
@@ -2334,9 +2303,9 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		//	denominator proving the gate fired; candidates is the post-cutoff survivor list this
 		//	walk sorts and admits from; admitted counts only slots newly assigned this walk.
 		//	Occupied count and farthest occupied distance are computed after the reconciliation
-		//	loop by scanning every final non-null g_ssfxsssext_slot[] entry (grace-window lights
-		//	included), never against the pre-cutoff gather population, which includes lights
-		//	nowhere near a slot and would mislabel a farthest REJECT as a farthest occupied one.
+		//	loop by scanning every final non-null g_ssfxsssext_slot[] entry, never against the
+		//	pre-cutoff gather population, which includes lights nowhere near a slot and would
+		//	mislabel a farthest REJECT as a farthest occupied one.
 	static u32 g_ssfxsssext_considered = 0;
 	static u32 g_ssfxsssext_candidates_seen = 0;
 	static u32 g_ssfxsssext_admitted = 0;
@@ -2370,6 +2339,11 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			Fvector sss_sphere_P;
 			float sss_sphere_R;
 			L->registration_sphere(sss_sphere_P, sss_sphere_R);
+			//	R4 slots only lights of LP.v_shadowed, which passed the view-frustum and sector tests. A HUD
+			//	light is exempt: its position is still HUD-space here and it rides the camera.
+			if (!L->get_hud_mode() && (!RImplementation.ViewBase.testSphere_dirty(sss_sphere_P, sss_sphere_R) ||
+			    !RImplementation.light_visible_from_sectors(L)))
+				continue;
 			++g_ssfxsssext_considered;
 			const float dist_sq = Device.vCameraPosition.distance_to_sqr(sss_sphere_P);
 			if (dist_sq >= 800.f)
@@ -2409,7 +2383,6 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 			if (add && free_slot >= 0)
 			{
 				g_ssfxsssext_slot[free_slot] = c.light;
-				g_ssfxsssext_latency[free_slot] = 0;
 				++g_ssfxsssext_admitted;
 			}
 			else if (add && c.priority <= 0)
@@ -2417,8 +2390,8 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 								//	All slots full: a high-priority light takes over the low-priority occupant
 								//	farthest from the camera. Occupants are read through this walk's candidate
 								//	list, never dereferenced (a slot's light may have been destroyed since it was
-								//	assigned). An occupant not on the list is already leaving through the removal
-								//	grace below, so it is not a steal target.
+								//	assigned). An occupant not on the list is released by the reconciliation below,
+								//	so it is not a steal target.
 				int steal_slot = -1;
 				float steal_far = 0.f;
 				for (int slot = 0; slot < 8; slot++)
@@ -2438,16 +2411,14 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				if (steal_slot >= 0)
 				{
 					g_ssfxsssext_slot[steal_slot] = c.light;
-					g_ssfxsssext_latency[steal_slot] = 0;
 					++g_ssfxsssext_admitted;
 				}
 			}
 		}
 	}
 
-	//	alpha 1 is the shader's "unshadowed" early-out (ld.a >= 1): an empty or
-	//	grace-window slot costs no raymarch and cannot shadow from a view-space
-	//	origin position.
+	//	alpha 1 is the shader's "unshadowed" early-out (ld.a >= 1): an empty slot
+	//	costs no raymarch and cannot shadow from a view-space origin position.
 	Fvector4 lights_arr[8];
 	for (int slot = 0; slot < 8; slot++)
 		lights_arr[slot].set(0.f, 0.f, 0.f, 1.f);
@@ -2473,14 +2444,13 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		if (!live)
 		{
 			g_ssfxsssext_slot[slot] = nullptr;
-			g_ssfxsssext_latency[slot] = 0;
 			continue;
 		}
 
-		bool remove;
+		//	On an admission frame an occupant that is no longer a candidate leaves too.
+		bool remove = check_membership;
 		if (check_membership)
 		{
-			remove = true;
 			for (const SSSExtCandidate& c : candidates)
 			{
 				if (c.light == L)
@@ -2490,8 +2460,6 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 				}
 			}
 		}
-		else
-			remove = false;
 
 		const float dist = Device.vCameraPosition.distance_to(L->get_position());
 		if (dist > L->get_range() * FadeOut)
@@ -2500,21 +2468,11 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		if (!r5_ssfxsssext_visible(L))
 			remove = true;
 
+		//	R4 frees the slot on the frame a light fails; lights_arr[slot] stays (0, 0, 0, 1).
 		if (!L->get_active() || remove)
-		{
-			g_ssfxsssext_latency[slot]++;
-			if (!L->get_active() || g_ssfxsssext_latency[slot] > 5)
-			{
-				g_ssfxsssext_slot[slot] = nullptr;
-				g_ssfxsssext_latency[slot] = 0;
-			}
-						//	Lights_arr[slot] stays (0, 0, 0, 1): inside the removal grace window (R4's
-						//	"eliminate flicker") the slot reads as fully faded out, i.e. unshadowed, instead
-						//	of raymarching toward the origin.
-		}
+			g_ssfxsssext_slot[slot] = nullptr;
 		else
 		{
-			g_ssfxsssext_latency[slot] = 0;
 			Fvector l_pos;
 			Device.mView.transform_tiny(l_pos, L->get_position());
 						//	R4's MaxAtte reads LightSlot[slot]->distance, the same squared, sphere-metered
@@ -2730,7 +2688,7 @@ BOOL CRenderTarget::ssfxwaterssr_init()
 {
 	//	Every FALSE return leaves s_ssfx_water_ssr null: that is the state
 	//	phase_ssfx_water_ssr and Destroy() both read as "no override".
-	if (!rt_ssfx_temp || !rt_ssfx_temp2)
+	if (!r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_temp2))
 	{
 		s_ssfx_water_ssr.destroy();
 		return FALSE;
@@ -2858,7 +2816,7 @@ void CRenderTarget::ssfx_ice_ensure()
 BOOL CRenderTarget::ssfx_ice_snapshot()
 {
 	if (!Valid() || !FrameLoopVK.m_frame_valid || !rt_Color || !rt_Position || !rt_Heat || !rt_MotionVectors ||
-	    !rt_Depth || !rt_ssfx_temp || !rt_ssfx_accum)
+	    !rt_Depth || !r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_accum))
 		return FALSE;
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	if (VK_NULL_HANDLE == cmd)
@@ -3119,7 +3077,8 @@ BOOL CRenderTarget::ssfxwater_init()
 {
 	//	The waves target is the SSS24 module's when it owns the two-pass waves.
 	const bool waves_owned = r5_ssfx_water_waves_owned();
-	if (!rt_ssfx_water || (!waves_owned && !rt_ssfx_water_waves) || !rt_ssfx_temp || !rt_ssfx_temp2)
+	if (!r5_rt_has_image(rt_ssfx_water) || (!waves_owned && !r5_rt_has_image(rt_ssfx_water_waves)) ||
+	    !r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_temp2))
 		return FALSE;
 
 	//	Blur - r3\ssfx_water_blur.ps, ONE shader, reused twice (E[0]/E[1],
@@ -3366,7 +3325,7 @@ void r5_ssfxfog_shutdown()
 
 BOOL CRenderTarget::ssfxfog_init()
 {
-	if (!rt_blur_2 || !rt_blur_4 || !rt_ssfx_generic_temp)
+	if (!r5_rt_has_image(rt_blur_2) || !r5_rt_has_image(rt_blur_4) || !r5_rt_has_image(rt_ssfx_generic_temp))
 		return FALSE;
 
 	//	Main - r3\ssfx_fog_scattering.ps (E[0], blender_blur.cpp).
@@ -3520,7 +3479,7 @@ void r5_ssfxmblur_shutdown()
 
 BOOL CRenderTarget::ssfxmblur_init()
 {
-	if (!rt_ssfx_generic_temp)
+	if (!r5_rt_has_image(rt_ssfx_generic_temp))
 		return FALSE;
 
 		//	R4's E[0], the only element R4's call site selects.
@@ -3663,7 +3622,7 @@ void r5_ssfxrain_shutdown()
 
 BOOL CRenderTarget::ssfxrain_init()
 {
-	if (!rt_ssfx_rain)
+	if (!r5_rt_has_image(rt_ssfx_rain))
 		return FALSE;
 
 	//	R4's E[0] - R5's non-MSAA shape.
@@ -3796,7 +3755,8 @@ void r5_ssfxtaa_shutdown()
 
 BOOL CRenderTarget::ssfxtaa_init()
 {
-	if (!rt_ssfx_taa || !rt_ssfx_accum || !rt_ssfx_generic_temp || !rt_prev_color)
+	if (!r5_rt_has_image(rt_ssfx_taa) || !r5_rt_has_image(rt_ssfx_accum) || !r5_rt_has_image(rt_ssfx_generic_temp) ||
+	    !r5_rt_has_image(rt_prev_color))
 		return FALSE;
 
 	auto bind_if = [](STextureList* list, R_constant_table& table, LPCSTR name, ref_rt& rt)
@@ -4299,7 +4259,7 @@ void CRenderTarget::upscale_finish_into_scene_aa()
 
 void CRenderTarget::phase_ssfx_upscale_blit()
 {
-	if (!rt_scene || !rt_sceneAA || !rt_sceneAA->pRT || !upscale_stages_ready())
+	if (!r5_rt_has_image(rt_scene) || !r5_rt_has_image(rt_sceneAA) || !upscale_stages_ready())
 		return;
 	upscale_draw_scaled(g_upscale_scale_from_scene, rt_sceneAA, "upscale scene copy");
 }
@@ -4391,7 +4351,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	//	one of the users is. ssfx_copy_init reads rt_ssfx_temp and rt_Position
 	//	unguarded, hence the check.
 	const bool copy_user = o.ssfx_sss || o.ssfx_water || o.ssfx_motionblur;
-	if (copy_user && rt.rt_ssfx_temp && rt.rt_Position)
+	if (copy_user && r5_rt_has_image(rt.rt_ssfx_temp) && rt.rt_Position)
 	{
 		r5_stage_ensure(rt.m_ssfx_copy_ready, rt.m_ssfx_copy_failed, [&] { return rt.ssfx_copy_init(); },
 			[&]
@@ -4456,7 +4416,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 				                     &g_ssfxil_blur_table, "r5_ssfx_il_blur", *dst);
 		}
 	}
-	if (o.ssfx_ssr && rt.rt_scene)
+	if (o.ssfx_ssr && r5_rt_has_image(rt.rt_scene))
 	{
 		r5_stage_ensure(rt.m_ssfxssr_ready, rt.m_ssfxssr_failed, [&] { return rt.ssfxssr_init(); },
 			[&]
@@ -4487,7 +4447,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 		{
 			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsss_build_vs, g_ssfxsss_build_ps, g_ssfxsss_build_state, screen_decl,
 			                     &g_ssfxsss_build_table, "r5_ssfx_sss", rt.rt_ssfx);
-			for (const ref_rt* dst : {&rt.rt_ssfx_temp, &rt.rt_ssfx_temp2})
+			for (const ref_rt* dst : {&rt.rt_ssfx_temp, &rt.rt_ssfx_sss})
 				r5_ssfx_prewarm_emit(emit, ctx, g_ssfxsss_blur_vs, g_ssfxsss_blur_ps, g_ssfxsss_blur_state,
 				                     screen_decl, &g_ssfxsss_blur_table, "r5_ssfx_sss_blur", *dst);
 		}
@@ -4529,7 +4489,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	//	Local-light SSS (phase_ssfx_sss_ext): build and combine into rt_ssfx_sss_tmp,
 	//	history saves into the two banks. Live gate: o.ssfx_sss (plus a quality
 	//	cvar the user can raise later, so it is not part of this gate).
-	if (o.ssfx_sss && rt.rt_Position && rt.rt_MotionVectors && rt.rt_ssfx_prevPos)
+	if (o.ssfx_sss && rt.rt_Position && rt.rt_MotionVectors && r5_rt_has_image(rt.rt_ssfx_prevPos))
 	{
 		r5_stage_ensure(rt.m_ssfxsssext_ready, rt.m_ssfxsssext_failed, [&] { return rt.ssfxsssext_init(); },
 			[&]
@@ -4566,9 +4526,6 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			if (FS.exist(combine_fn, "$game_shaders$", "r3\\ssfx_volumetric_combine", ".ps"))
 				r5_stage_ensure(rt.m_ssfxvolcombine_ready, rt.m_ssfxvolcombine_failed,
 					[&] { return rt.ssfxvolcombine_init(); });
-			//	Downsample of rt_vol_spot into the 1/8-res target, procedural vertex shader.
-			r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_ssfxresize_ps, g_ssfxresize_state, nullptr,
-			                     &g_ssfxresize_table, "r5_ssfx_resize", rt.rt_ssfx_volumetric);
 			//	Four blur draws alternate between the tmp and the result target.
 			r5_ssfx_prewarm_emit(emit, ctx, g_ssfxvolblur_vs, g_ssfxvolblur_ps, g_ssfxvolblur_state, screen_decl,
 			                     &g_ssfxvolblur_table, "r5_ssfx_volumetric_blur", rt.rt_ssfx_volumetric_tmp);
@@ -4616,7 +4573,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 
 	//	Motion blur: init on first use, which is whenever the intensity cvar
 	//	first goes above zero (the cvar is a user toggle, not part of this gate).
-	if (o.ssfx_motionblur && rt.rt_scene && rt.rt_Position && rt.rt_MotionVectors)
+	if (o.ssfx_motionblur && r5_rt_has_image(rt.rt_scene) && rt.rt_Position && rt.rt_MotionVectors)
 	{
 		r5_stage_ensure(rt.m_ssfxmblur_ready, rt.m_ssfxmblur_failed, [&] { return rt.ssfxmblur_init(); },
 			[&]
@@ -4634,7 +4591,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 
 	//	Rain refraction buffer: R4 gates it on the option alone, and it first
 	//	draws when rain starts. ssfxrain_init dereferences the three targets it binds.
-	if (o.ssfx_rain && rt.rt_scene && rt.rt_Position && rt.rt_ssfx_volumetric)
+	if (o.ssfx_rain && r5_rt_has_image(rt.rt_scene) && rt.rt_Position && r5_rt_has_image(rt.rt_ssfx_volumetric))
 	{
 		r5_stage_ensure(rt.m_ssfxrain_ready, rt.m_ssfxrain_failed, [&] { return rt.ssfxrain_init(); },
 			[&]
@@ -4649,13 +4606,8 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	//	SSFX bloom pyramid (phase_ssfx_bloom): runs every frame under o.ssfx_bloom, but
 	//	the lens flare passes only after mask_control goes above zero. ssfxbloom_init
 	//	dereferences rt_Position, rt_blur_2 and rt_MotionVectors when it binds the build
-	//	pass and null-checks the thirteen bloom targets itself; all are guarded here so
-	//	a missing one leaves the latch untouched for the live call site to report.
-	if (o.ssfx_bloom && rt.rt_Position && rt.rt_blur_2 && rt.rt_MotionVectors && rt.rt_ssfx_bloom1 &&
-	    rt.rt_ssfx_bloom_emissive && rt.rt_ssfx_bloom_lens && rt.rt_ssfx_bloom_tmp2 && rt.rt_ssfx_bloom_tmp4 &&
-	    rt.rt_ssfx_bloom_tmp8 && rt.rt_ssfx_bloom_tmp16 && rt.rt_ssfx_bloom_tmp32 && rt.rt_ssfx_bloom_tmp64 &&
-	    rt.rt_ssfx_bloom_tmp32_2 && rt.rt_ssfx_bloom_tmp16_2 && rt.rt_ssfx_bloom_tmp8_2 &&
-	    rt.rt_ssfx_bloom_tmp4_2)
+	//	pass and checks the thirteen bloom targets itself.
+	if (o.ssfx_bloom && rt.rt_Position && r5_rt_has_image(rt.rt_blur_2) && rt.rt_MotionVectors)
 	{
 		r5_stage_ensure(rt.m_ssfxbloom_ready, rt.m_ssfxbloom_failed, [&] { return rt.ssfxbloom_init(); },
 			[&]

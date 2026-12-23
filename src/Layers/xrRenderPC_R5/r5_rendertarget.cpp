@@ -816,7 +816,7 @@ BOOL CRenderTarget::Create()
 	//	r__vk_depth_ro is latched here for the life of the targets: 1 rests the scene depth in a read-only depth
 	//	layout between scopes, 2 only audits which scopes would need a write.
 	RenderScopeVK.SetDepthRoMode(r__vk_depth_ro);
-	if (1 == r__vk_depth_ro && rt_Depth)
+	if (1 == r__vk_depth_ro && r5_rt_has_image(rt_Depth))
 		RenderTargetsVK.EnableDepthReadRest((VkImageView)rt_Depth->pZRT);
 	//	3DSS: R4's own literal - no r2_RT_constant exists for it
 	//	(r4_rendertarget.cpp uses the string directly too).
@@ -837,7 +837,7 @@ BOOL CRenderTarget::Create()
 	if (RImplementation.o.ssfx_core)
 		rt_ssfx_taa.create(r2_RT_ssfx_taa_data, m_out_width, m_out_height, D3DFMT_A16B16G16R16F);
 	rt_ssfx_accum.create(r2_RT_ssfx_accum, m_width, m_height, D3DFMT_A16B16G16R16F);
-	if ((RImplementation.o.ssfx_core && !rt_ssfx_taa) || !rt_ssfx_accum)
+	if ((RImplementation.o.ssfx_core && !r5_rt_has_image(rt_ssfx_taa)) || !r5_rt_has_image(rt_ssfx_accum))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX TAA history/scratch unavailable, phase_ssfx_taa will stay idle");
 	//	A8R8G8B8 is enough: the shaders store offset*0.5+0.5, so the range is 0..1 and eight bits per
 	//	axis is what R4 ships.
@@ -863,7 +863,7 @@ BOOL CRenderTarget::Create()
 	//	create(r2_RT_scopert) shares this entry by name. A failure is logged and non-fatal: the 1x1
 	//	stand-in path still covers it.
 	rt_ScopeRT.create(r2_RT_scopert, m_width, m_height, D3DFMT_A8R8G8B8);
-	if (!rt_ScopeRT)
+	if (!r5_rt_has_image(rt_ScopeRT))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated, "VK targets: scope RT (%ux%u) unavailable, s_scope reads the stand-in", m_width, m_height);
 
 	//	Sun shadow map. Unconditional, as R4's (r4_rendertarget.cpp creates it with no gate; HW_smap is
@@ -902,12 +902,8 @@ BOOL CRenderTarget::Create()
 		if (RImplementation.o.ssfx_core && c < 3 && ps_ssfx_sun_resolution[c] > 0)
 			size = u32(_min(4096, _max(512, int(ps_ssfx_sun_resolution[c]))));
 		rt_smap[c].create(nm, size, size, D3DFMT_D32F_LOCKABLE);
-		if (!rt_smap[c])
-		{
+		if (!r5_rt_has_image(rt_smap[c]))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: shadow cascade %u (%ux%u) failed", c, size, size);
-			if (0 == c)
-				m_smap_size = 0;
-		}
 	}
 
 	//	Quarter-res R32F reduction of the near cascade's raw depth, R4's rt_smap_depth_minmax
@@ -915,14 +911,14 @@ BOOL CRenderTarget::Create()
 	//	the same way, r5_minmax_sm_mode() != MMSM_OFF, so a GPU/settings combination that resolves the
 	//	mode off never allocates it; as in R4, flipping the mode needs a target rebuild (vid_restart)
 	//	to take effect.
-	if (rt_smap[0] && CRender::MMSM_OFF != r5_minmax_sm_mode())
+	if (r5_rt_has_image(rt_smap[0]) && CRender::MMSM_OFF != r5_minmax_sm_mode())
 	{
 		const u32 mm_size = _max(SmapCascadeSize(0) / 4, 1u);
 		//	R4's own registry name (r2_RT_smap_depth_minmax), not a private
 		//	"$user$smap_minmax": anything that resolves the min/max map by
 		//	name - mounted shaders, scripted blenders - looks up R4's alias.
 		rt_smap_minmax.create(r2_RT_smap_depth_minmax, mm_size, mm_size, D3DFMT_R32F);
-		if (!rt_smap_minmax)
+		if (!r5_rt_has_image(rt_smap_minmax))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: minmax shadow map (%ux%u) failed, near cascade stays on the fixed 4-tap path", mm_size, mm_size);
 	}
 
@@ -933,7 +929,7 @@ BOOL CRenderTarget::Create()
 	//	run is not floored above it.
 	m_rain_smap_size = _min(RImplementation.o.smapsize, u32(ps_r3_dyn_wet_surf_sm_res));
 	rt_rain_smap.create("$user$rain_smap", m_rain_smap_size, m_rain_smap_size, D3DFMT_D32F_LOCKABLE);
-	if (!rt_rain_smap)
+	if (!r5_rt_has_image(rt_rain_smap))
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: rain shelter map %ux%u failed, shelter disabled",
 		    m_rain_smap_size, m_rain_smap_size);
@@ -945,7 +941,7 @@ BOOL CRenderTarget::Create()
 	//	the header). Its edge is also the SMAP_size the spot shadow bodies compile with.
 	rt_spot_smap.create("$user$spot_smap", RImplementation.o.smapsize, RImplementation.o.smapsize,
 	                    D3DFMT_D32F_LOCKABLE);
-	if (!rt_spot_smap)
+	if (!r5_rt_has_image(rt_spot_smap))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: spot shadow map creation failed; required shadow-map rendering cannot proceed");
 
 	//	One point light's worth of six face maps at a time (see rt_point_smap in the header for why six
@@ -958,9 +954,9 @@ BOOL CRenderTarget::Create()
 		xr_sprintf(nm, "$user$point_smap_%u_1024", f);
 		rt_point_smap_bucket[f][1].create(nm, 1024, 1024, D3DFMT_D32F_LOCKABLE);
 		rt_point_smap[f] = rt_point_smap_bucket[f][1];
+		if (!r5_rt_has_image(rt_point_smap[f]))
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: point shadow map face %u creation failed; required shadow-map rendering cannot proceed", f);
 	}
-	if (!rt_point_smap[0])
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: point shadow map creation failed; required shadow-map rendering cannot proceed");
 
 	//	Dynamic light accumulation, additive. Same format R4 uses
 	//	(r4_rendertarget.cpp): four 16-bit floats, additive blend.
@@ -1068,7 +1064,7 @@ BOOL CRenderTarget::Create()
 		const u32 hd_h = RImplementation.o.ssao_half_data ? _max(m_height / 2, 1u) : m_height;
 		rt_half_depth.create(r2_RT_half_depth, hd_w, hd_h,
 		                     RImplementation.o.vendor_nvidia ? D3DFMT_R32F : D3DFMT_R16F);
-		if (!rt_half_depth)
+		if (!r5_rt_has_image(rt_half_depth))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK targets: half-depth (%ux%u) failed, the downsample pass stays idle and "
 			    "s_half_depth reads the stand-in", hd_w, hd_h);
@@ -1081,11 +1077,12 @@ BOOL CRenderTarget::Create()
 	rt_ssfx_temp3.create(r2_RT_ssfx_temp3, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_ssfx_ao.create(r2_RT_ssfx_ao, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_ssfx_prevPos.create(r2_RT_ssfx_prevPos, m_width, m_height, D3DFMT_A16B16G16R16F);
-	if (!rt_ssfx_temp || !rt_ssfx_temp3 || !rt_ssfx_ao || !rt_ssfx_prevPos)
+	if (!r5_rt_has_image(rt_ssfx_temp) || !r5_rt_has_image(rt_ssfx_temp3) || !r5_rt_has_image(rt_ssfx_ao) ||
+	    !r5_rt_has_image(rt_ssfx_prevPos))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX AO/IL scratch unavailable, phase_ssfx_ao/phase_ssfx_il will stay idle");
 	rt_ssfx_temp2.create(r2_RT_ssfx_temp2, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_ssfx_il.create(r2_RT_ssfx_il, m_width, m_height, D3DFMT_A8R8G8B8);
-	if (!rt_ssfx_temp2 || !rt_ssfx_il)
+	if (!r5_rt_has_image(rt_ssfx_temp2) || !r5_rt_has_image(rt_ssfx_il))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX IL scratch unavailable, phase_ssfx_il will stay idle");
 	//	R4's build scratch, persistent reflection history and same-frame composite copy, unconditional
 	//	as R4 creates rt_ssfx/rt_ssfx_ssr (see r5_rendertarget.h). rt_ssfx_generic_temp is R4's
@@ -1096,7 +1093,7 @@ BOOL CRenderTarget::Create()
 	//	Copy partner of rt_scene (rt_scene -> generic_temp, r5_ssfx_copy_direct; the sunshaft and
 	//	SSR scratch borrows go the other way): same format class or the vkCmdCopyImage declines.
 	rt_ssfx_generic_temp.create("$user$generic_temp", m_width, m_height, fmt_hdr_f16);
-	if (!rt_ssfx || !rt_ssfx_ssr || !rt_ssfx_generic_temp)
+	if (!r5_rt_has_image(rt_ssfx) || !r5_rt_has_image(rt_ssfx_ssr) || !r5_rt_has_image(rt_ssfx_generic_temp))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX SSR scratch unavailable, phase_ssfx_ssr will stay idle");
 	//	R4's screen-space shadow targets, gated at create time on o.ssfx_sss as in R4 (see rt_ssfx_sss
 	//	in r5_rendertarget.h).
@@ -1106,7 +1103,8 @@ BOOL CRenderTarget::Create()
 		rt_ssfx_sss_ext.create(r2_RT_ssfx_sss_ext, m_width, m_height, D3DFMT_A8R8G8B8);
 		rt_ssfx_sss_ext2.create(r2_RT_ssfx_sss_ext2, m_width, m_height, D3DFMT_A8R8G8B8);
 		rt_ssfx_sss_tmp.create(r2_RT_ssfx_sss_tmp, m_width, m_height, D3DFMT_A8R8G8B8);
-		if (!rt_ssfx_sss || !rt_ssfx_sss_ext || !rt_ssfx_sss_ext2 || !rt_ssfx_sss_tmp)
+		if (!r5_rt_has_image(rt_ssfx_sss) || !r5_rt_has_image(rt_ssfx_sss_ext) ||
+		    !r5_rt_has_image(rt_ssfx_sss_ext2) || !r5_rt_has_image(rt_ssfx_sss_tmp))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX SSS scratch unavailable, phase_ssfx_sss will stay idle");
 	}
 	//	R4's water-SSR reflection save and wave height map, unconditional as in r4_rendertarget.cpp
@@ -1121,7 +1119,7 @@ BOOL CRenderTarget::Create()
 	const bool waves_owned = r5_ssfx_water_waves_owned();
 	if (!waves_owned)
 		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8);
-	if (!rt_ssfx_water || (!waves_owned && !rt_ssfx_water_waves))
+	if (!r5_rt_has_image(rt_ssfx_water) || (!waves_owned && !r5_rt_has_image(rt_ssfx_water_waves)))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX water scratch unavailable, phase_ssfx_water_blur/waves will stay idle");
 	if (RImplementation.o.ssfx_bloom)
 	{
@@ -1138,10 +1136,13 @@ BOOL CRenderTarget::Create()
 		rt_ssfx_bloom_tmp16_2.create(r2_RT_ssfx_bloom_tmp16_2, _max(m_width / 16, 1u), _max(m_height / 16, 1u), D3DFMT_A16B16G16R16F);
 		rt_ssfx_bloom_tmp8_2.create(r2_RT_ssfx_bloom_tmp8_2, _max(m_width / 8, 1u), _max(m_height / 8, 1u), D3DFMT_A16B16G16R16F);
 		rt_ssfx_bloom_tmp4_2.create(r2_RT_ssfx_bloom_tmp4_2, _max(m_width / 4, 1u), _max(m_height / 4, 1u), D3DFMT_A16B16G16R16F);
-		if (!rt_ssfx_bloom1 || !rt_ssfx_bloom_emissive || !rt_ssfx_bloom_lens || !rt_ssfx_bloom_tmp2 ||
-		    !rt_ssfx_bloom_tmp4 || !rt_ssfx_bloom_tmp8 || !rt_ssfx_bloom_tmp16 || !rt_ssfx_bloom_tmp32 ||
-		    !rt_ssfx_bloom_tmp64 || !rt_ssfx_bloom_tmp32_2 || !rt_ssfx_bloom_tmp16_2 || !rt_ssfx_bloom_tmp8_2 ||
-		    !rt_ssfx_bloom_tmp4_2)
+		if (!r5_rt_has_image(rt_ssfx_bloom1) || !r5_rt_has_image(rt_ssfx_bloom_emissive) ||
+		    !r5_rt_has_image(rt_ssfx_bloom_lens) || !r5_rt_has_image(rt_ssfx_bloom_tmp2) ||
+		    !r5_rt_has_image(rt_ssfx_bloom_tmp4) || !r5_rt_has_image(rt_ssfx_bloom_tmp8) ||
+		    !r5_rt_has_image(rt_ssfx_bloom_tmp16) || !r5_rt_has_image(rt_ssfx_bloom_tmp32) ||
+		    !r5_rt_has_image(rt_ssfx_bloom_tmp64) || !r5_rt_has_image(rt_ssfx_bloom_tmp32_2) ||
+		    !r5_rt_has_image(rt_ssfx_bloom_tmp16_2) || !r5_rt_has_image(rt_ssfx_bloom_tmp8_2) ||
+		    !r5_rt_has_image(rt_ssfx_bloom_tmp4_2))
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX bloom set unavailable, phase_ssfx_bloom will stay idle");
 	}
 	//	R4's registry aliases/format, unconditional (see rt_ssfx_volumetric in r5_rendertarget.h). Size
@@ -1151,13 +1152,13 @@ BOOL CRenderTarget::Create()
 	                          _max(m_height / RImplementation.o.volsize, 1u), D3DFMT_A16B16G16R16F);
 	rt_ssfx_volumetric_tmp.create(r2_RT_ssfx_volumetric_tmp, _max(m_width / RImplementation.o.volsize, 1u),
 	                              _max(m_height / RImplementation.o.volsize, 1u), D3DFMT_A16B16G16R16F);
-	if (!rt_ssfx_volumetric || !rt_ssfx_volumetric_tmp)
+	if (!r5_rt_has_image(rt_ssfx_volumetric) || !r5_rt_has_image(rt_ssfx_volumetric_tmp))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX volumetric blur scratch unavailable, phase_ssfx_volumetric_blur will stay idle");
 
 	//	R4's registry alias/size/format, unconditional like rt_ssfx_volumetric (see rt_ssfx_rain in
 	//	r5_rendertarget.h).
 	rt_ssfx_rain.create(r2_RT_ssfx_rain, _max(m_width / 8, 1u), _max(m_height / 8, 1u), D3DFMT_A8R8G8B8);
-	if (!rt_ssfx_rain)
+	if (!r5_rt_has_image(rt_ssfx_rain))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: SSFX rain refraction buffer unavailable, phase_ssfx_rain will stay idle");
 
 	//	Rain patch scratch; dedicated, not rt_Accumulator (see rt_rain_patch in the header).
@@ -1189,7 +1190,7 @@ BOOL CRenderTarget::Create()
 	//	written.
 	if (RImplementation.o.ssfx_core)
 		rt_prev_color.create(r2_RT_ssfx_taa_pv_frame, m_width, m_height, fmt_hdr_f16);
-	if (RImplementation.o.ssfx_core && !rt_prev_color)
+	if (RImplementation.o.ssfx_core && !r5_rt_has_image(rt_prev_color))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: $user$ssfx_taa_pv_frame unavailable, SSFX TAA history consumers will read stale/black previous-frame colour");
 
 	//	Sun shafts: R4's pair, full resolution and A8R8G8B8 exactly as
@@ -1216,7 +1217,7 @@ BOOL CRenderTarget::Create()
 	//	unconditionally: pp_begin claims it every frame. Its absence costs the actor
 	//	post-process alone; combine_2 keeps the swapchain.
 	rt_pp.create("$user$pp", m_out_width, m_out_height, fmt_hdr_f16);
-	if (!rt_pp)
+	if (!r5_rt_has_image(rt_pp))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: post-process buffer unavailable, actor post-process disabled");
 	//	HDR10 half-res bloom/flare pair and the scratch copy of rt_pp (r5_hdr10.h). After rt_pp,
 	//	whose extent and format the scratch follows; only with o.dx11_hdr10, so the SDR path
@@ -1225,7 +1226,7 @@ BOOL CRenderTarget::Create()
 	//	o.dx11_hdr10 and runs this Create() again, so the set follows the new decision.
 	if (hdr10)
 		r5_hdr10_create_targets(*this);
-	if (!rt_LUM_8 || !rt_LUM_pool[0] || !rt_LUM_pool[1])
+	if (!r5_rt_has_image(rt_LUM_8) || !r5_rt_has_image(rt_LUM_pool[0]) || !r5_rt_has_image(rt_LUM_pool[1]))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: exposure metering unavailable, falling back to fixed middlegray");
 
 	//	The 3D PDA screen capture. R4's shape exactly (r4_rendertarget.cpp):
@@ -1233,7 +1234,7 @@ BOOL CRenderTarget::Create()
 	//	resolve it by name. Created unconditionally, as R4 does - g_3d_pda is a
 	//	runtime flag, not a vid_restart one.
 	rt_ui_pda.create(r2_RT_ui, m_out_width, m_out_height, fmt_hdr_ui);
-	if (!rt_ui_pda)
+	if (!r5_rt_has_image(rt_ui_pda))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: $user$ui unavailable, the 3D PDA screen will read black");
 
 	//	The blur octave chain and the pp-bloom source, R4's exact registry
@@ -1258,13 +1259,13 @@ BOOL CRenderTarget::Create()
 	//	Own latch, not folded into m_ppchain_ok: rt_dof serves DoF alone, and a DoF failure must cost
 	//	DoF alone (same independent-degrade reasoning as the separate latches above).
 	rt_dof.create(r2_RT_dof, m_out_width, m_out_height, fmt_hdr_f16);
-	if (!rt_dof)
+	if (!r5_rt_has_image(rt_dof))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: $user$dof unavailable, depth of field disabled");
 
 	//	Unconditional like rt_ui_pda: which frames use it is a gameplay decision (weapon zoom), not a
 	//	vid_restart one. Primed at the first phase_frame_begin (see m_secondvp_primed).
 	rt_secondVP.create(r2_RT_secondVP, m_width, m_height, fmt_hdr_ui);
-	if (!rt_secondVP)
+	if (!r5_rt_has_image(rt_secondVP))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: $user$viewport2 unavailable, the scope lens will read black");
 
 	//	The offscreen final-frame target (see rt_frame in r5_rendertarget.h). It MUST match the actual
@@ -1289,7 +1290,7 @@ BOOL CRenderTarget::Create()
 	//	path blits it onto the swapchain.
 	rt_menu_color.create("$user$menu_color", m_out_width, m_out_height, fmt_hdr_ui);
 	rt_menu_mask.create("$user$menu_mask", m_out_width, m_out_height, D3DFMT_A8R8G8B8);
-	if (!rt_menu_color || !rt_menu_mask)
+	if (!r5_rt_has_image(rt_menu_color) || !r5_rt_has_image(rt_menu_mask))
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: menu compositor targets unavailable, PP UI falls back to the ungraded direct path");
 
 	//	SSS24 / 3DSS modules. Each owns its targets and gates itself (ssfx_core plus its own
@@ -1842,7 +1843,7 @@ BOOL CRenderTarget::scene_debug_init()
 	bind_if("dbg_distort", rt_Distort);
 	bind_if("dbg_scene_depth", rt_Depth);
 	bind_if("dbg_smap_spot", rt_spot_smap);
-	bind_if("dbg_vol_spot", rt_vol_spot);
+	bind_if("dbg_vol_spot", vol_cones_reduced() ? rt_ssfx_volumetric : rt_vol_spot);
 	bind_if("dbg_occ", rt_ssao);
 	bind_if("dbg_ssfx_ao", rt_ssfx_temp);
 
@@ -2450,7 +2451,8 @@ BOOL CRenderTarget::luminance_init()
 	//	rt_bloom_1 (the chain head built from rt_bloom_src) is the metered image, so no bloom set means
 	//	no meter: the caller latches m_lum_failed, c_tonemap.z stays 0 and the composite runs its fixed
 	//	middlegray. Losing the exposure costs adaptation, not the frame.
-	if (!rt_LUM_8 || !rt_LUM_64 || !rt_LUM_pool[0] || !rt_LUM_pool[1] || !rt_bloom_1)
+	if (!r5_rt_has_image(rt_LUM_8) || !r5_rt_has_image(rt_LUM_64) || !r5_rt_has_image(rt_LUM_pool[0]) ||
+	    !r5_rt_has_image(rt_LUM_pool[1]) || !r5_rt_has_image(rt_bloom_1))
 		return FALSE;
 
 	//	R4's own two vertex streams, over R4's own dynamic VB + QuadIB.
@@ -2821,7 +2823,8 @@ void CRenderTarget::phase_frame_begin()
 	//	rt_LUM_8 is deliberately not primed: phase_luminance writes it and reads it back within the
 	//	same phase. m_frame_valid is checked because set_RT_apply silently no-ops without a live
 	//	frame; latching m_lum_primed on such a frame would skip the clear for good.
-	if (!m_lum_primed && FrameLoopVK.m_frame_valid && rt_LUM_pool[0] && rt_LUM_pool[1])
+	if (!m_lum_primed && FrameLoopVK.m_frame_valid && r5_rt_has_image(rt_LUM_pool[0]) &&
+	    r5_rt_has_image(rt_LUM_pool[1]))
 	{
 		m_lum_primed = TRUE;
 		for (u32 it = 0; it < 2; ++it)
@@ -2840,7 +2843,7 @@ void CRenderTarget::phase_frame_begin()
 	//	wiring's RenderToTarget(rtSVP) ever writes it (first frame with the weapon equipped, or before
 	//	the first scheduled SVP frame at frameDelay's cadence). Clears to transparent black, this
 	//	file's stand-in for an as-yet-unwritten target.
-	if (!m_secondvp_primed && FrameLoopVK.m_frame_valid && rt_secondVP)
+	if (!m_secondvp_primed && FrameLoopVK.m_frame_valid && r5_rt_has_image(rt_secondVP))
 	{
 		m_secondvp_primed = TRUE;
 		r5_set_single_RT(rt_secondVP->pRT, nullptr);
@@ -3247,8 +3250,7 @@ void CRenderTarget::phase_composite()
 	//	.w is 0: R4's separate sun-specular term (L_spec = u_diffuse2s of the colour) does not exist here: the
 	//	winning corpus shades the sun through compute_lighting/Lit_BRDF, which produces one finished
 	//	radiance with the specular lobe summed in, so nothing reads L_sun_color.w and it is uploaded as
-	//	0 rather than left looking live. The roughpow input that still needs u_diffuse2s of the adapted
-	//	sun colour rides in rain_params.z, ungated (see the DEVIATION note below). R4 parity: the
+	//	0 rather than left looking live. R4 parity: the
 	//	combine's L_sun_color comes from the shared binder (Blender_Recorder_StandartBinding.cpp
 	//	cl_sun0_color), which on R2+ uploads the RAW descriptor colour; the r2_sun_lumscale adaptation
 	//	belongs to the adapted light (Light_DB.cpp) and reaches shaders only as Ldynamic_color. Scaling
@@ -3275,6 +3277,13 @@ void CRenderTarget::phase_composite()
 	             _max(E.ambient.y * 2.f, 0.001f) * amb_k,
 	             _max(E.ambient.z * 2.f, 0.001f) * amb_k, 0.f);
 
+	//	combine_1's own AO arm (calc_hbao) and any body going from view to world space read these,
+	//	which no standard binder supplies. R4 scales both AO terms by this half-angle ratio.
+	const float ssao_fov = tanf(deg2rad(67.5f / 2.0f)) / tanf(deg2rad(Device.fFOV / 2.0f));
+	RCache.set_c("ssao_noise_tile_factor", 2.0f * ssao_fov);
+	RCache.set_c("ssao_kernel_size", 150.0f * ssao_fov);
+	RCache.set_c("m_v2w", Device.mInvView);
+
 	//	The sun AS A LIGHT, which is a different constant pair from the
 	//	L_sun_color/L_sun_dir_v terms above: the resolved combine closure feeds
 	//	Ldynamic_dir straight into plight_infinity, which negates it itself, so
@@ -3292,38 +3301,6 @@ void CRenderTarget::phase_composite()
 	             u_diffuse2s(sun_clr.r, sun_clr.g, sun_clr.b));
 
 	RCache.set_c("fog_color", E.fog_color.x, E.fog_color.y, E.fog_color.z, 0.f);
-	//	R4's rain_params constant, set by name like the other lighting terms (x = rain density,
-	//	y = accumulated wetness). The shared binder reaches the mounted table too, but this upload
-	//	overrides it because x and z below are not what that binder computes, and a missing set here is
-	//	the stale-ring failure class. x carries ps_ssfx_gloss_method's selection, not always raw
-	//	density, and y carries wetness_factor. Neither has a shader consumer: the winning lmodel.h and
-	//	hmodel.h never call calc_rain or terrain_apply_rain, so wetness reaches neither the direct nor
-	//	the ambient response. They stay set as R4 declares them because .z shares the register and a
-	//	partially uploaded float4 is the stale-ring bug.
-	//	z is a deliberate C++ DEVIATION from R4: ES pbr_brdf.h's calc_rough builds its exponent as
-	//	roughpow = 0.5 / max(0.001, 1 - Ldynamic_color.w), and in r3's combine_1.ps that channel is
-	//	u_diffuse2s of the ADAPTED sun colour, uploaded with no sun-presence test
-	//	(r4_rendertarget_phase_combine.cpp: L_clr from Lights.sun_adapted, L_spec = u_diffuse2s(L_clr),
-	//	straight into sunclr.w). L_sun_color.w cannot serve as that input: it is zeroed when !m_bSUN
-	//	because the same channel drives this shader's sun specular and must die with the sun, and
-	//	reusing it would collapse roughpow to 0.5 on every sunless frame while DX11 holds its value
-	//	(under the live SSFX gloss method u_diffuse2s does not read the colour at all, r2_types.h being
-	//	a pure ps_ssfx_gloss_minmax / ps_ssfx_gloss_factor expression, so DX11's roughpow is identical
-	//	day and night). So .z carries the ungated scalar: the same adapted-colour chain
-	//	sun_x/sun_y/sun_z use above (E.sun_color * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color,
-	//	Light_DB's adaptation) minus the m_bSUN ternary, fed through the same u_diffuse2s R4 calls. It
-	//	is a separate channel rather than an edit to L_sun_color.w so the sun terms keep their gate. w
-	//	remains free.
-	const float rain_params_x = (ps_ssfx_gloss_method == 0)
-	                                 ? E.rain_density
-	                                 : g_pGamePersistent->Environment().wetness_factor;
-	const float gloss_ungated = u_diffuse2s(
-	    E.sun_color.x * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.x,
-	    E.sun_color.y * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.y,
-	    E.sun_color.z * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.z);
-	RCache.set_c("rain_params", rain_params_x,
-	             g_pGamePersistent->Environment().wetness_factor, gloss_ungated, 0.f);
-
 	//	Same shape cl_fog_params records: (-n*r, n, f, r) with r = 1/(f-n), so
 	//	the shader's saturate(depth*r - n*r) matches what the r3 shaders see.
 	const float n = E.fog_near, f = E.fog_far;

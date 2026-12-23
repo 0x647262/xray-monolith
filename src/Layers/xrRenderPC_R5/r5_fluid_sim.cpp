@@ -1061,6 +1061,8 @@ void r5_fluid_update(const R5FluidVolume& volume, u32 index)
 		fluid_pass_begin(p);
 		RCache.set_Textures(fluid_bind(p, base, &s_g.color_out));
 		RCache.set_c("halfVolumeDim", R5_FLUID_DIMF / 2.f, R5_FLUID_DIMF / 2.f, R5_FLUID_DIMF / 2.f, 0.f);
+		//	Each pass owns its constant shadow, so nothing carries over from steps 1 and 2.
+		RCache.set_c("timestep", timestep);
 		RCache.set_c("modulate", volume.settings.decay);
 		RCache.set_c("forward", 1.f);
 		fluid_draw_slices();

@@ -105,12 +105,8 @@ static void r5_smaa_shutdown()
 	r5_release_state(g_smaa_nb_state);
 }
 
-//	The mounted body's own constants, none of which reach an R5 corpus reflection on their own: R4 feeds
-//	shader_param_7/8 and ssfx_lut through R_constant_setup binders registered on the blender path, and
-//	CBlender_Compile::r_Constant is the only writer of R_constant::handler, so a table filled by r5_comp_compile/
-//	r5_pp_corpus_compile carries no handlers. phase_combine_final uploads these by name itself, reading the globals
-//	those binders read. Same local-extern shape ps_ssfx_bloom_1 uses: plain globals in xrRender_console.cpp, not
-//	ECORE_API.
+//	Uploaded by name in phase_combine_final, from the globals R4's standard binders read. Local externs: they are
+//	plain globals in xrRender_console.cpp, not ECORE_API.
 extern Fvector4 ps_dev_param_7;
 extern Fvector4 ps_dev_param_8;
 extern Fvector4 ps_ssfx_lut;
@@ -258,14 +254,10 @@ static LPCSTR g_FinalCopyPS =
 	if (!r5_pp_fixed_function_state(g_final_copy_table, "smp_rtlinear", g_final_copy_state))
 		return FALSE;
 
-	//	Hard-fail set: four names the mounted body provably samples on every path, so an absent one means the compiled
-	//	shader is not the one this code was written against: s_image (loaded at the frame centre); s_bloom (sampled
-	//	through the linear sampler); s_distort (the distortion read, compiled in by the distorted variant only: the plain
-	//	body declares it but never samples it, so it does not reflect there); s_position (the G-buffer decode).
-	//	s_ssfx_bloom is not in this set: the winning bloom-define header may leave its define commented out, so the
-	//	mounted body never declares the resource and takes the core-bloom branch. When a profile turns SSFX_BLOOM on
-	//	(stock G.A.M.M.A) the body declares s_ssfx_bloom instead of s_bloom, so s_bloom is then optional and the SSFX
-	//	pyramid bound below is the source.
+	//	Only s_image is required: a final body that does not read the scene cannot show it. Every other input is bound
+	//	when the body reflects it and skipped when it does not, as R4's r_dx10Texture does. The stock body reads
+	//	s_position for motion blur alone, so it does not reflect with motion blur off; with SSFX_BLOOM on the body
+	//	reads s_ssfx_bloom in place of s_bloom.
 	R_constant* c_copy_img = g_final_copy_table.get("s_image");
 	if (!c_copy_img)
 	{
@@ -275,17 +267,10 @@ static LPCSTR g_FinalCopyPS =
 	}
 	for (u32 element = FinalPlain; element < FinalElementCount; ++element)
 	{
-		R_constant_table& table = g_final_naa[element].table;
-		R_constant* c_img = table.get("s_image");
-		R_constant* c_blm = table.get("s_bloom");
-		R_constant* c_dst = table.get("s_distort");
-		R_constant* c_pos = table.get("s_position");
-		const bool blm_optional = table.get("s_ssfx_bloom") != nullptr;
-		if (!c_img || (!c_blm && !blm_optional) || (FinalDistort == element && !c_dst) || !c_pos)
+		if (!g_final_naa[element].table.get("s_image"))
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK combine_2: %s texture missing from reflection (image %d bloom %d distort %d position %d)",
-			    naa_ps_name[element], !!c_img, !!c_blm, !!c_dst, !!c_pos);
+			    "VK combine_2: s_image missing from the %s reflection", naa_ps_name[element]);
 			return FALSE;
 		}
 	}
@@ -334,7 +319,7 @@ static LPCSTR g_FinalCopyPS =
 	//	frame uses, and neither reports work it did not do.
 	for (u32 chain = 0; chain < 2; ++chain)
 	{
-		ref_rt& chain_img = (1 == chain && rt_pp_scratch) ? rt_pp_scratch : post_scene();
+		ref_rt& chain_img = (1 == chain && r5_rt_has_image(rt_pp_scratch)) ? rt_pp_scratch : post_scene();
 		for (u32 aa = 0; aa < 2; ++aa)
 		{
 			g_final_copy_tex[chain][aa] = xr_new<STextureList>();
@@ -351,7 +336,7 @@ static LPCSTR g_FinalCopyPS =
 		R_constant* c_pos = pass.table.get("s_position");
 		for (u32 chain = 0; chain < 2; ++chain)
 		{
-			ref_rt& chain_img = (1 == chain && rt_pp_scratch) ? rt_pp_scratch : post_scene();
+			ref_rt& chain_img = (1 == chain && r5_rt_has_image(rt_pp_scratch)) ? rt_pp_scratch : post_scene();
 			for (u32 aa = 0; aa < 2; ++aa)
 			{
 				const ref_texture img_tex = r5_final_image_texture(aa, chain_img, rt_smaa_out);
@@ -367,7 +352,8 @@ static LPCSTR g_FinalCopyPS =
 					list->push_back(std::make_pair(u32(c_img->samp.index), img_tex));
 					if (c_dst)
 						list->push_back(std::make_pair(u32(c_dst->samp.index), rt_Distort->pTexture));
-					list->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
+					if (c_pos)
+						list->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
 					for (const FinalOptTex& o : opt)
 					{
 						R_constant* c = pass.table.get(o.name);
@@ -446,26 +432,15 @@ BOOL CRenderTarget::final_aa_init()
 		if (!r5_pp_fixed_function_state(pass.table, "smp_nofilter", pass.state))
 			return FALSE;
 
-		//	The three inputs the AA bodies sample. Distortion is required of the distorted element only; on the plain one it
-		//	is bound if reflected, as R4 registers it.
+		//	Only s_image is required, the same rule as final_init above.
 		R_constant* c_img = pass.table.get("s_image");
 		R_constant* c_blm = pass.table.get("s_bloom");
-		R_constant* c_pos = pass.table.get("s_position");
-		//	s_bloom is optional once this closure reflects s_ssfx_bloom instead (same rule as final_init above).
-		const bool blm_optional = pass.table.get("s_ssfx_bloom") != nullptr;
-		if (!c_img || (!c_blm && !blm_optional) || !c_pos)
-		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK combine_2 aa: '%s' missing from the %s reflection",
-			    !c_img ? "s_image" : ((!c_blm && !blm_optional) ? "s_bloom" : "s_position"),
-			    aa_ps_name[element]);
-			return FALSE;
-		}
 		R_constant* c_dst = pass.table.get("s_distort");
-		if (!c_dst && FinalDistort == element)
+		R_constant* c_pos = pass.table.get("s_position");
+		if (!c_img)
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK combine_2 aa: 's_distort' missing from the distorted element's reflection");
+			    "VK combine_2 aa: s_image missing from the %s reflection", aa_ps_name[element]);
 			return FALSE;
 		}
 
@@ -490,7 +465,7 @@ BOOL CRenderTarget::final_aa_init()
 		};
 		for (u32 chain = 0; chain < 2; ++chain)
 		{
-			ref_rt& chain_img = (1 == chain && rt_pp_scratch) ? rt_pp_scratch : post_scene();
+			ref_rt& chain_img = (1 == chain && r5_rt_has_image(rt_pp_scratch)) ? rt_pp_scratch : post_scene();
 			for (u32 aa = 0; aa < 2; ++aa)
 			{
 				const ref_texture img_tex = r5_final_image_texture(aa, chain_img, rt_smaa_out);
@@ -502,7 +477,8 @@ BOOL CRenderTarget::final_aa_init()
 					list->push_back(std::make_pair(u32(c_img->samp.index), img_tex));
 					if (with_bloom && c_blm)
 						list->push_back(std::make_pair(u32(c_blm->samp.index), rt_bloom_1->pTexture));
-					list->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
+					if (c_pos)
+						list->push_back(std::make_pair(u32(c_pos->samp.index), rt_Position->pTexture));
 					if (c_dst && rt_Distort)
 						list->push_back(std::make_pair(u32(c_dst->samp.index), rt_Distort->pTexture));
 					for (const AAOptTex& o : opt)
@@ -1397,7 +1373,7 @@ BOOL CRenderTarget::menu_distort_init()
 //	and LOAD preserves whatever this target held the last time this path ran, as an uncleared rt_Generic_0 would on R4.
 BOOL CRenderTarget::menu_color_begin()
 {
-	if (!rt_menu_color || !rt_menu_mask)
+	if (!r5_rt_has_image(rt_menu_color) || !r5_rt_has_image(rt_menu_mask))
 		return FALSE;
 	r5_set_single_RT(rt_menu_color->pRT, nullptr);
 	return TRUE;
@@ -1607,7 +1583,7 @@ void CRenderTarget::phase_pp_chain()
 			R5RenderSizeScope at_render_size;
 			phase_ssfx_bloom();
 		}
-		else if (rt_ssfx_bloom1)
+		else if (r5_rt_has_image(rt_ssfx_bloom1))
 		{
 			r5_set_single_RT(rt_ssfx_bloom1->pRT, nullptr);
 			RenderScopeVK.ClearNextOpen("pp_chain ssfx_bloom SVP clear", 0.f);
@@ -1619,7 +1595,7 @@ void CRenderTarget::phase_pp_chain()
 	//	the block below never runs: no shader compiles, rt_dof is never bound, m_pp_chain never flips, and the frame is
 	//	byte-identical to a build without this stage. rt_dof's creation latch and m_ppblur_ready (DoF's body samples
 	//	s_blur_2 unconditionally; see ppdof_init's header) both gate the draw, not just init.
-	if (ps_r2_ls_flags.test(R2FLAG_DOF) && rt_dof && m_ppblur_ready)
+	if (ps_r2_ls_flags.test(R2FLAG_DOF) && r5_rt_has_image(rt_dof) && m_ppblur_ready)
 	{
 		r5_stage_ensure(m_ppdof_ready, m_ppdof_failed, [&] { return ppdof_init(); },
 			[&]
@@ -1685,7 +1661,8 @@ void CRenderTarget::phase_pp_chain()
 	//	DedicatedOnly: this is per-frame-adjacent render state, not main-log material.
 	{
 		const BOOL blur_active_now = !svp && m_ppblur_ready;
-		const BOOL dof_active_now = ps_r2_ls_flags.test(R2FLAG_DOF) && rt_dof && m_ppblur_ready && m_ppdof_ready;
+		const BOOL dof_active_now =
+			ps_r2_ls_flags.test(R2FLAG_DOF) && r5_rt_has_image(rt_dof) && m_ppblur_ready && m_ppdof_ready;
 		static BOOL s_blur_active_last = FALSE;
 		static BOOL s_dof_active_last = FALSE;
 		if (blur_active_now != s_blur_active_last || dof_active_now != s_dof_active_last)
@@ -2049,7 +2026,7 @@ BOOL CRenderTarget::smaa_init()
 	//	guard does. m_pp_chain can only become 1 when m_ppchain_ok is true (phase_pp_chain's gate), so this is defensive.
 	CTexture* chain_src[2] = {
 		post_scene()->pTexture._get(),
-		rt_pp_scratch ? rt_pp_scratch->pTexture._get() : post_scene()->pTexture._get(),
+		r5_rt_has_image(rt_pp_scratch) ? rt_pp_scratch->pTexture._get() : post_scene()->pTexture._get(),
 	};
 	for (u32 c = 0; c < 2; ++c)
 		if (!bind(g_smaa_ed_table, g_smaa_ed_tex[c], "s_image", chain_src[c]))
@@ -2330,9 +2307,8 @@ void CRenderTarget::phase_combine_final()
 			                                       : naa_pass.tex_nb[m_pp_chain][aa]);
 		}
 		RCache.set_Geometry(g_final_geom);
-		//	Every constant the mounted closure reads, by its corpus name. None arrive on their own: R_constant::handler is
-		//	written only by CBlender_Compile::r_Constant, so a table built by r5_comp_compile/r5_pp_corpus_compile has no
-		//	auto-binders and every value is pushed here. screen_res feeds both mounted stages off one name: the .vs reads it
+		//	Constants the mounted closure reads, by their corpus names; these uploads override any standard binder
+		//	set_Constants already ran for the same name. screen_res feeds both mounted stages off one name: the .vs reads it
 		//	out of common.h's static_globals for its `I.P.xy * screen_res.zw` NDC map, and the .ps reads the same name.
 		//	parse_vk merges them into one R_constant carrying a per-stage offset each, so a single set_c feeds both stages
 		//	(this file's cross-stage idiom). Pixel-side consumers: s_image's Load(int3(center * screen_res.xy, 0)),
@@ -2704,7 +2680,7 @@ BOOL CRenderTarget::pp_begin()
 	//	by 256/255, carries whatever always-on term a mounted postprocess.ps adds and is the only place HDR10 is PQ-encoded.
 	//	Suppressed under the visualiser, as every grading pass is: an instrument frame must reach the screen as buffer
 	//	values.
-	if (!rt_pp || r__vkdebug_gbuffer)
+	if (!r5_rt_has_image(rt_pp) || r__vkdebug_gbuffer)
 		return FALSE;
 	if (!r5_stage_ensure(m_pp_ready, m_pp_failed, [&] { return pp_init(); },
 		[&]
@@ -2970,7 +2946,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 
 	//	Actor post-process: phase_pp draws into the presented target through the mounted post-process stub and R4's
 	//	TL_2c3uv quad. pp_begin inits it on the first frame.
-	if (rt.rt_pp)
+	if (r5_rt_has_image(rt.rt_pp))
 		r5_stage_ensure_unlatched(rt.m_pp_ready, rt.m_pp_failed, [&] { return rt.pp_init(); });
 	if (rt.m_pp_ready)
 	{
@@ -3066,8 +3042,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 
 	//	Depth of field: R2FLAG_DOF is a settings toggle, so a flag that is on runs the stage from the first frame and a flag
 	//	that is off compiles nothing. E[0] writes rt_dof, E[1] writes the chain destination.
-	if (screen_decl && ps_r2_ls_flags.test(R2FLAG_DOF) && rt.rt_dof && r5_pp_prewarm_shader_exists("r3\\depth_of_field") &&
-	    r5_pp_prewarm_shader_exists("r3\\post_processing"))
+	if (screen_decl && ps_r2_ls_flags.test(R2FLAG_DOF) && r5_rt_has_image(rt.rt_dof) &&
+	    r5_pp_prewarm_shader_exists("r3\\depth_of_field") && r5_pp_prewarm_shader_exists("r3\\post_processing"))
 	{
 		r5_stage_ensure(rt.m_ppdof_ready, rt.m_ppdof_failed, [&] { return rt.ppdof_init(); },
 			[&]

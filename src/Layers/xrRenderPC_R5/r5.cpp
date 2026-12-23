@@ -1273,7 +1273,7 @@ void CRender::Statistics(CGameFont* _F)
 			if (0 == f.last_result_frame || Device.dwFrame - f.last_result_frame > R5_OCCQ_STALE_FRAMES)
 				continue;
 			++occq_tested;
-			if (!f.visible)
+			if (!light_occq_visible(L, face))
 				++occq_culled;
 		}
 	}

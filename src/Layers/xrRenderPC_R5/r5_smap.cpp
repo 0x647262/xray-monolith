@@ -618,7 +618,7 @@ void CRender::sun_cull_begin()
 	if (!m_bSUN)
 		return;
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
-		if (!Target->rt_smap[c])
+		if (!r5_rt_has_image(Target->rt_smap[c]))
 			return; // render_scene_smap terminates on this, nothing to prepare
 	sun_prepare_xforms();
 	//	A cascade that keeps its map this frame has nothing to collect.
@@ -716,7 +716,8 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		}
 
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
-		if (!E)
+		//	R4's shadow graphs admit priority 0 alone (see render_smap_static's pass contract)
+		if (!E || E->flags.iPriority / 2 != 0)
 		{
 			if (is_flora)
 				++W.n.flora_no_element;
@@ -725,10 +726,10 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 		if (is_flora)
 			++W.n.flora_admitted;
 
-		//	R4 renders its priority-0 and forward shadow buckets through the same per-pass graph as the scene, so a
-		//	multi-pass element draws every pass; a strict-B2F leaf is the exception: one pass, reached through
-		//	set_Element's default pass argument (r_dsgraph_render_sorted). Null passes are skipped at replay:
-		//	set_Element early-returns and the draw would go out with stale state. A passless element yields a zero bound.
+		//	R4 renders its priority-0 shadow bucket through the same per-pass graph as the scene, so a multi-pass element
+		//	draws every pass; a strict-B2F leaf is the exception: one pass, reached through set_Element's default pass
+		//	argument (r_dsgraph_render_sorted). Null passes are skipped at replay: set_Element early-returns and the draw
+		//	would go out with stale state. A passless element yields a zero bound.
 		const u32 passes = E->passes.empty() ? 0u : (E->flags.bStrictB2F ? 1u : u32(E->passes.size()));
 		const float LOD = calcLOD(ssa, V->vis.sphere.R);
 		//	One entry per non-null pass (see R5SunDraw). geom only feeds the replay-order comparator below; null for
@@ -780,7 +781,7 @@ void CRender::render_scene_smap()
 	}
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 	{
-		if (!Target->rt_smap[c])
+		if (!r5_rt_has_image(Target->rt_smap[c]))
 			Debug.do_exit(make_string("VK sun shadow cascade %u target unavailable - required map has no recovery path.", c));
 	}
 
@@ -990,13 +991,11 @@ void CRender::render_scene_smap()
 		render_smap_dynamic(c, smap_dyn_considered);
 		m_smap_tsh_collect = false;
 
-		//	Translucent/strict-B2F dynamic sun casters, drained here as R4 does: R_sun.cpp sets `transluent = TRUE`, calls
-		//	phase_smap_direct_tsh, then draws graph(1) (secondary-priority opaque) followed by r_dsgraph_render_sorted
-		//	(the strict-sorted bucket) together under the same translucent draw state. add_Dynamic folds both R4 buckets
-		//	into the single m_smap_tsh list: a non-strict forward-priority (water-class) element and a strict one both
-		//	land here when armed, sharing one sorted drain. Sorted back to front as R4's r_dsgraph_render_sorted, by the
-		//	same bounding-sphere-centre distance render_scene_forward's strict-B2F tail uses, captured as distSQ at
-		//	collect time in add_Dynamic. apply_object/apply_lmaterial mirror add_Dynamic's immediate opaque-draw
+		//	Strict-B2F dynamic sun casters, drained here as R4 does: R_sun.cpp sets `transluent = TRUE`, calls
+		//	phase_smap_direct_tsh, then draws r_dsgraph_render_sorted (the strict-sorted bucket) under the translucent
+		//	draw state. Sorted back to front as that call sorts, by the same bounding-sphere-centre distance
+		//	render_scene_forward's strict-B2F tail uses, captured as distSQ at collect time in add_Dynamic.
+		//	apply_object/apply_lmaterial mirror add_Dynamic's immediate opaque-draw
 		//	sequence rather than being skipped as inert for SE_R2_SHADOW's colour-write-disabled aref pass, so this draw
 		//	stays structurally identical to its sibling. Drained before the grass/detail draw below (as in R4's
 		//	R_sun.cpp): the grass gate needs this walk's actual smap_tsh_draws count, not m_smap_tsh's pre-drain
@@ -1010,33 +1009,22 @@ void CRender::render_scene_smap()
 			          { return a.distSQ > b.distSQ; });
 			for (const SmapTshEntry& t : m_smap_tsh)
 			{
-				//	Same two-half split as the local-light drain: R4's sun tsh phase runs r_dsgraph_render_graph(1) and
-				//	r_dsgraph_render_sorted() (R_sun.cpp), and r_dsgraph_insert_dynamic (r__dsgraph_build.cpp) routes a
-				//	strict-B2F entry to the sorted list and returns, where set_Element's default draws pass 0 only. The
-				//	forward-priority half is enqueued per pass, so every pass lands there.
-				if (t.e->passes.empty())
+				//	Pass 0 alone, set_Element's default in r_dsgraph_render_sorted
+				if (t.e->passes.empty() || t.e->passes[0] == nullptr)
 					continue;
-				const u32 tsh_passes = t.e->flags.bStrictB2F ? 1u : t.e->passes.size();
-				for (u32 iPass = 0; iPass < tsh_passes; ++iPass)
-				{
-					if (t.e->passes[iPass] == nullptr)
-						continue;
-					RCache.set_xform_world(t.xform);
-					RCache.set_Element(t.e, iPass);
-					apply_object(t.robj);
-					apply_lmaterial();
-					{
-						const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
-						const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
-						set_LOD(LOD);
-						//	Translucent sun-cascade shadow caster: same reasoning as the opaque static caster loop above. Stamped
-						//	right before Render() below.
-						r5_vk_demand_touch_pass(t.e->passes[iPass]._get(), ssa,
-						    r5_vk_demand_flags_for(t.v, t.e), EVkDemandPath::SmapCasterTsh);
-						t.v->Render(LOD);
-					}
-					++smap_tsh_draws;
-				}
+				RCache.set_xform_world(t.xform);
+				RCache.set_Element(t.e);
+				apply_object(t.robj);
+				apply_lmaterial();
+				const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
+				const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
+				set_LOD(LOD);
+				//	Translucent sun-cascade shadow caster: same reasoning as the opaque static caster loop above. Stamped
+				//	right before Render() below.
+				r5_vk_demand_touch_pass(t.e->passes[0]._get(), ssa,
+				    r5_vk_demand_flags_for(t.v, t.e), EVkDemandPath::SmapCasterTsh);
+				t.v->Render(LOD);
+				++smap_tsh_draws;
 			}
 		}
 		m_smap_tsh.clear();
@@ -1251,9 +1239,9 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 //	stack copy of the sphere centre, so it runs on a worker or inline unchanged. Counts accumulate into the
 //	caller's counters; the caller clears `items` and orders them.
 //	KEEP IN STEP with render_smap_static's per-visual admission (type filter, testSphere_dirty, SSA gate, element,
-//	pass bound). SMAP_SPLIT_RAIN additionally drops a strict-B2F or secondary-priority element: R4's rain graph
-//	(GMRainWet) admits and drains only the priority-0 per-pass bucket (see render_smap_static's pass-contract
-//	comment). forward_seen is reported before that drop, as for every other kind.
+//	priority, pass bound). SMAP_SPLIT_RAIN additionally drops a strict-B2F element: R4's rain graph (GMRainWet)
+//	drains only the per-pass bucket (see render_smap_static's pass-contract comment). forward_seen is reported
+//	before that drop, as for every other kind.
 static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, const CFrustum& F, bool apply_ssa_discard,
                                 ESmapSplitKind kind, xr_vector<CachedStaticCasterDraw>& items, u32& considered,
                                 u32& ssa_rejected, bool& forward_seen)
@@ -1295,13 +1283,13 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 			}
 		}
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
-		if (!E)
+		if (!E || E->flags.iPriority / 2 != 0)
 			continue;
-		if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
+		if (E->flags.bStrictB2F)
 			forward_seen = true;
 		if (E->passes.empty())
 			continue;
-		if (SMAP_SPLIT_RAIN == kind && (E->flags.bStrictB2F || E->flags.iPriority / 2 != 0))
+		if (SMAP_SPLIT_RAIN == kind && E->flags.bStrictB2F)
 			continue;
 		//	Spot/point draw a strict-B2F leaf once (r_dsgraph_render_graph_sorted reaches it through set_Element's
 		//	default pass); see render_smap_static's pass-contract comment.
@@ -1322,8 +1310,7 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 //	of the camera. The texel snap is kept from R4: without it the shelter mask crawls when the camera strafes.
 void CRender::render_rain_smap()
 {
-	m_rain_smap_active = FALSE;
-	if (!Target->rt_rain_smap)
+	if (!r5_rt_has_image(Target->rt_rain_smap))
 		return;
 	if (!ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 		return;
@@ -1826,7 +1813,8 @@ void CRender::occq_apply_harvest()
 			if (f.inv_streak >= hysteresis)
 				f.visible = false;
 			f.last_result_frame = frame;
-			f.frame2test = frame + 1; // R4: a hidden light is re-tested next frame
+			//	R4 re-tests a hidden light on the frame after it reads the result. phase_occq runs later in THIS frame.
+			f.frame2test = frame;
 			++applied_hidden;
 			break;
 		default: // Invalid: no usable answer, state untouched
@@ -1943,18 +1931,20 @@ bool CRender::light_occq_state_visible(const CLight_R5* L, u32 face) const
 
 //	The gate predicate. TRUE = render this face/light. Only a shadowed face whose stored verdict is not visible
 //	answers FALSE. Always TRUE for: SVP/scope frames (phase_occq never queries them); lights phase_occq exempts
-//	(volumetric, HUD, player torch, get_occq_mode() cleared: their state is never written, and a light that became
+//	(HUD, player torch, get_occq_mode() cleared: their state is never written, and a light that became
 //	exempt keeps an old verdict that must not apply); and every face the state machine has not hidden yet (never
 //	queried, generation reset by occq_reset, stale). !m_accum_ready needs no test: phase_occq does not run before
 //	it, so no face has left its visible default. m_hud/m_occq are read directly (CRender is a friend):
 //	get_hud_mode()/get_occq_mode() are virtual and non-const.
 bool CRender::light_occq_visible(const CLight_R5* L, u32 face) const
 {
-	if (!o.light_occq || m_svp_frame)
+	//	r2_exp_donttest_shad forces the verdict here: an early return in phase_occq would leave hidden faces hidden. Every
+	//	face with a stored verdict belongs to a shadowed light.
+	if (!o.light_occq || m_svp_frame || ps_r2_ls_flags.test(R2FLAG_EXP_DONT_TEST_SHADOWED))
 		return true;
 	if (light_occq_state_visible(L, face))
 		return true;
-	return L->get_volumetric() || L->m_hud || L->m_is_playerlight || !L->m_occq;
+	return L->m_hud || L->m_is_playerlight || !L->m_occq;
 }
 
 
@@ -2158,14 +2148,13 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		}
 
 		ShaderElement* E = rimp_select_sh_static(V, distSQ);
-		if (!E)
+		if (!E || E->flags.iPriority / 2 != 0)
 			continue;
-		//	R4 bForward_Shadows half 1/2 (lights_render.cpp): a static leaf whose resolved element carries a
-		//	forward-priority or strict-sorted flag is what r_dsgraph_insert_static routes into R4's
-		//	mapStaticPasses[1][0]/mapStaticSorted.Sorted. Reported to the caller for its accumulation-time element pick
-		//	(SE_L_TRANSLUENT vs NORMAL/FULLSIZE). The strict half of the same flag also changes what this walk submits;
-		//	see the per-caller pass contract below.
-		if (out_forward_seen && (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F))
+		//	R4 bForward_Shadows half 1/2 (lights_render.cpp): a static leaf whose resolved element is strict-sorted is
+		//	what r_dsgraph_insert_static routes into R4's mapStaticSorted.Sorted. Reported to the caller for its
+		//	accumulation-time element pick (SE_L_TRANSLUENT vs NORMAL/FULLSIZE). The same flag also changes what this
+		//	walk submits; see the per-caller pass contract below.
+		if (out_forward_seen && E->flags.bStrictB2F)
 			*out_forward_seen = true;
 		//	Pass contract for a static leaf, which differs between the local-light walks (this function, through
 		//	render_smap_static_cached) and the rain walk (r5_smap_static_cull). r_dsgraph_insert_static
@@ -2174,15 +2163,13 @@ bool CRender::render_smap_static(const xr_vector<dxRender_Visual*>& casters, con
 		//	[iPass] bucket, while bStrictB2F diverts to mapStaticSorted.Sorted before any per-pass enqueue.
 		//	Spot and point draw a strict leaf once: their phases call r_dsgraph_render_graph_sorted
 		//	(r__dsgraph_render.cpp), which reaches it through set_Element's default pass argument, and the sun's inline
-		//	cascade walk applies the same one-pass bound. Rain draws neither a strict nor a secondary-priority leaf, for
-		//	one reason: R4's rain capture and drain both cover the priority-0 per-pass graph and nothing else. Its graph
-		//	is constructed with i_mask {deffered, shmap} only (GMRainWet, r4.h), so i_mask[fl_forward] is FALSE and a leaf
-		//	with non-zero shader_priority is rejected at insert; its draw is the single r_dsgraph_render_graph(0) call
-		//	(r4_R_rain.cpp), so a strict leaf, filed into mapStaticSorted.Sorted, is never drained either. Both flags
-		//	mean the same thing there (nothing in R4's rain map), hence the skip in r5_smap_static_cull. (Those two
-		//	containers are still read by that phase: they feed the bForward_Shadows test that decides whether to open it.)
-		//	Nothing else is excluded on any path: a non-strict, priority-0 leaf is enqueued per pass and keeps every
-		//	pass, rain included.
+		//	cascade walk applies the same one-pass bound. A secondary-priority leaf is drawn by none of them: R4's sun,
+		//	local-light and rain graphs are all constructed with i_mask {deffered, shmap} only (r_sun_cascades.h,
+		//	light.h, r4.h), so i_mask[fl_forward] is FALSE and the insert rejects it. Rain also draws no strict leaf: its
+		//	draw is the single r_dsgraph_render_graph(0) call (r4_R_rain.cpp), so mapStaticSorted.Sorted is never
+		//	drained, hence the skip in r5_smap_static_cull. (That list is still read by the phase: it feeds the
+		//	bForward_Shadows test that decides whether to open it.) Nothing else is excluded on any path: a non-strict,
+		//	priority-0 leaf is enqueued per pass and keeps every pass, rain included.
 		//	The empty-pass guard keeps the bound from indexing passes[0] on a non-null element that declares no passes.
 		//	CResourceManager::_CreateElement (ResourceManager.cpp) returns null for an empty pass list, so no such
 		//	element exists and the guard is defensive; the reachable case is a null entry inside a non-empty list, handled
@@ -2508,7 +2495,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		//	Re-derived, not cached: D.E is the same resolved element the walk that froze this entry checked in
 		//	render_smap_static's fresh branch, so replaying the identical test here needs no new field on
 		//	CachedStaticCasterDraw (r5.h).
-		if (out_forward_seen && (D.E->flags.iPriority / 2 != 0 || D.E->flags.bStrictB2F))
+		if (out_forward_seen && D.E->flags.bStrictB2F)
 			*out_forward_seen = true;
 		//	Frozen static-caster replay: D.ssa is the real ssa render_smap_static computed and carried into the cache
 		//	entry (CachedStaticCasterDraw, r5.h) when it produced D.LOD, the same conversion the fresh static walk uses.
@@ -2531,11 +2518,10 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 }
 
 //	R4's translucent-shadow draw for a local light: lights_render.cpp sets X.S.transluent=TRUE, calls
-//	phase_smap_spot_tsh, then draws the forward-priority bucket and the strict-sorted bucket together under one state,
-//	each in a static and a dynamic half. add_Dynamic folds the dynamic half of both buckets into m_smap_tsh, so one
-//	back-to-front drain covers them (the same stand-in render_scene_smap's cascade drain uses for the sun's identical
-//	R4 pair); it applies to the dynamic halves only. The static halves carry the same split, bounded at their own
-//	draw site: r_dsgraph_insert_static (r__dsgraph_build.cpp) files a strict-B2F static leaf into
+//	phase_smap_spot_tsh, then draws the strict-sorted bucket, in a static and a dynamic half (the forward-priority
+//	bucket it also draws is empty under a light's i_mask). add_Dynamic collects the dynamic half into m_smap_tsh and
+//	this drains it back to front (as render_scene_smap's cascade drain does for the sun). The static half is bounded
+//	at its own draw site: r_dsgraph_insert_static (r__dsgraph_build.cpp) files a strict-B2F static leaf into
 //	mapStaticSorted.Sorted and returns, and the only drain of that list, r_dsgraph_render_graph_sorted
 //	(r__dsgraph_render.cpp), calls set_Element with its default pass argument, so one pass is R4's count for such a
 //	leaf under a local light; render_smap_static matches it for its spot and point callers (rain has a different R4
@@ -2567,40 +2553,26 @@ void CRender::drain_smap_tsh(u32& draws)
 	          [](const SmapTshEntry& a, const SmapTshEntry& b) { return a.distSQ > b.distSQ; });
 	for (const SmapTshEntry& t : m_smap_tsh)
 	{
-		//	R4 drains this population through two calls that differ in pass handling: r_dsgraph_render_sorted() draws the
-		//	strict-B2F geoms through set_Element's default pass 0 (lights_render.cpp), while
-		//	r_dsgraph_render_dynamic(1, true) draws the forward-priority bucket, which r__dsgraph_build enqueues per pass,
-		//	so every pass lands. R5 folds both halves into one m_smap_tsh entry carrying the whole element, so the half is
-		//	recovered here: bStrictB2F (Shader.h) is set exactly for the entries the strict branch admitted. The target is
-		//	depth-only, so no pass count is visible in the result: this is submission parity, not a visual fix. Null
-		//	passes are skipped per pass below, as in the sun's drain: an element whose pass 0 is null may still carry a
-		//	valid later pass, which for a forward-bucket entry R4 would draw.
-		if (t.e->passes.empty())
+		//	Pass 0 alone, set_Element's default in r_dsgraph_render_sorted
+		if (t.e->passes.empty() || t.e->passes[0] == nullptr)
 			continue;
-		const u32 pass_count = t.e->flags.bStrictB2F ? 1u : t.e->passes.size();
 		RCache.set_xform_world(t.xform);
-		for (u32 iPass = 0; iPass < pass_count; ++iPass)
-		{
-			if (t.e->passes[iPass] == nullptr)
-				continue;
-			RCache.set_Element(t.e, iPass);
-			apply_object(t.robj);
-			apply_lmaterial();
-			const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
-			const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
-			set_LOD(LOD);
-			//	Translucent local-light shadow caster: the same demand stamp the sun's tsh drain places, right before Render().
-			r5_vk_demand_touch_pass(t.e->passes[iPass]._get(), ssa,
-			    r5_vk_demand_flags_for(t.v, t.e), EVkDemandPath::SmapCasterTsh);
-			t.v->Render(LOD);
-			//	Counted per draw, not per entry: render_spot_smap and render_point_smap turn this count into
-			//	out_any_casters (`draws > 0`), the admission gate: phase_accumulate drops a non-volumetric light, or a
-			//	single point face, whose casters came back clear. An entry whose passes are all null must not admit a
-			//	light that drew nothing, and a multi-pass forward entry must not be undercounted as one. Which accumulation
-			//	element gets selected is a separate signal (out_transluent, the OR of the static and dynamic
-			//	forward-flag observations).
-			++draws;
-		}
+		RCache.set_Element(t.e);
+		apply_object(t.robj);
+		apply_lmaterial();
+		const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
+		const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
+		set_LOD(LOD);
+		//	Translucent local-light shadow caster: the same demand stamp the sun's tsh drain places, right before Render().
+		r5_vk_demand_touch_pass(t.e->passes[0]._get(), ssa,
+		    r5_vk_demand_flags_for(t.v, t.e), EVkDemandPath::SmapCasterTsh);
+		t.v->Render(LOD);
+		//	Counted per draw, not per entry: render_spot_smap and render_point_smap turn this count into
+		//	out_any_casters (`draws > 0`), the admission gate: phase_accumulate drops a non-volumetric light, or a
+		//	single point face, whose casters came back clear. An entry whose pass is null must not admit a light that
+		//	drew nothing. Which accumulation element gets selected is a separate signal (out_transluent, the OR of the
+		//	static and dynamic forward-flag observations).
+		++draws;
 	}
 	m_smap_tsh.clear();
 }
@@ -2629,15 +2601,10 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 	out_transluent = FALSE;
 	if (!L)
 		return;
-	//	Reached only when m_spot_smap_ok gated us in (phase_accumulate) and L->is_shadowing(): this light needs its map
-	//	now. m_spot_smap_ok verifies only the accumulate pipeline's s_smap reflection slot (accum_init,
-	//	r5_rendertarget_accum.cpp), never that rt_spot_smap still holds a real target; the two are independently
-	//	derived, so a target that failed at CRenderTarget::create() (or was never recreated after a lost device) can
-	//	reach here with m_spot_smap_ok TRUE. Returning silently would leave `shadowed` TRUE (set by the caller right
-	//	after this call) with no map to back it: a volumetric light would march its cone against whatever rt_spot_smap
-	//	last held, or a null texture. No lower-resolution fallback or spill exists for a target image as
-	//	VK_ConstantRing has for constants, so this is the same "no recovery path" class r5_wsi_fatal terminates on.
-	if (!Target->rt_spot_smap)
+	//	The caller only sends a shadowing light here when the atlas has an image: accum_spot_plan has already ended the
+	//	game otherwise. Checked again where the map is drawn, because carrying on without it would accumulate the light, and
+	//	march its cone, against a missing map. A target image has no smaller fallback, so there is nothing to recover to.
+	if (!r5_rt_has_image(Target->rt_spot_smap))
 		Debug.do_exit(make_string("VK spot shadow: light %p is shadowing but rt_spot_smap has no "
 		                          "target - required map unavailable, no recovery path.",
 		                          (const void*)L));
@@ -2682,7 +2649,7 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 //	The dynamic walk and translucent drain are also uncapped local-light stages.
 	m_smap_dyn_forward_seen = false;
 	//	R4's transluent=TRUE half (lights_render.cpp) begins here: armed for this walk only, so add_Dynamic routes the
-	//	forward-priority/strict-B2F casters it would otherwise merely observe into m_smap_tsh instead of dropping
+	//	strict-B2F casters it would otherwise merely observe into m_smap_tsh instead of dropping
 	//	them. Disarmed when the walk returns: nothing after it may collect, and the drain below empties the list
 	//	either way.
 	m_smap_tsh_collect = true;
@@ -3022,7 +2989,7 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	//	for why m_point_smap_ok (the accumulate pipeline's reflection check) does not guarantee rt_point_smap[face]
 	//	still holds a target, and why a missing one is a Debug.do_exit rather than a silent early return that would
 	//	leave this face's `shadowed`/`rendered` signals implying a map that does not exist.
-	if (!Target->rt_point_smap[face])
+	if (!r5_rt_has_image(Target->rt_point_smap[face]))
 		Debug.do_exit(make_string("VK point shadow: light %p face %u is shadowing but "
 		                          "rt_point_smap[%u] has no target - required map unavailable, "
 		                          "no recovery path.",
