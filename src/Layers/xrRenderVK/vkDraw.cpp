@@ -642,6 +642,18 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 	}
 }
 
+// The shape of a declared image dim, for the unbound-slot messages.
+static LPCSTR r5_dim_name(u16 dim)
+{
+	switch (dim)
+	{
+	case R_constant::VK_DIM_CUBE: return "cube";
+	case R_constant::VK_DIM_3D: return "3D";
+	case R5_VK_DIM_2D_ARRAY: return "2D array";
+	default: return "2D";
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Descriptor ASSEMBLY cache. VK_DrawStateCache above elides the PUSH when an assembled list matches what
 // is already recorded into this command buffer, but only after rebuilding the list to know that. This
@@ -1979,7 +1991,9 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 				{
 					//	D3D11 has unbound this view, so the shader reads zero.
 					img.imageView = HWVK.has_null_descriptor ? VK_NULL_HANDLE : TexturesVK.FallbackViewFor(s.dim);
-					if (RenderDebug::Enabled() && r5_slot_once(s.name.c_str()))
+					//	Keyed one byte into the name: the other slot lines key on the name itself, and sharing that
+					//	key would let one of them silence this one.
+					if (RenderDebug::Enabled() && r5_slot_once(s.name.c_str() + 1))
 						RendererLog(ELogCategory::Descriptor, ELogSeverity::Warning,
 						    ERendererLogVisibility::MainAndDedicated,
 						    "VK slot: '%s' t%u samples '%s', a target of the open scope - reads zero "
@@ -2062,7 +2076,7 @@ BOOL R5_DrawPrep::AssembleDescriptors(const R5_DescDraw& dd, u32& out_count, u64
 					    "blender bound no texture there - reads as the %s stand-in "
 					    "(shader '%s')",
 					    s.name.c_str(), s.index,
-					    (R_constant::VK_DIM_CUBE == s.dim) ? "cube" : "2D",
+					    r5_dim_name(s.dim),
 					    be.ps_name ? be.ps_name : (be.vs_name ? be.vs_name : "?"));
 				}
 			}
@@ -3011,7 +3025,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 						"VK slot: '%s' %s%u is declared by a compute shader but the blender "
 					    "bound nothing there - reads as the %s stand-in",
 					    s.name.c_str(), cls, s.slot,
-					    (R_constant::VK_DIM_CUBE == s.dim) ? "cube" : "2D");
+					    r5_dim_name(s.dim));
 			}
 			else
 				continue;

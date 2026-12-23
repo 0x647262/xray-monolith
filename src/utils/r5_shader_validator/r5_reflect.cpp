@@ -245,10 +245,13 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
         {
             // DXC gives a whole array one binding and numbers the next resource right after it, while the engine gives
             // element i the slot i places past that binding. An array whose element slots hold another resource, or
-            // leave the stage window, is refused at reflection (r5_array_fits_slots, vkConstantTable.cpp).
-            if (b->array.dims_count)
+            // leave the stage window, is refused at reflection, as is an unsized one (r5_array_fits_slots,
+            // vkConstantTable.cpp).
+            if (b->array.dims_count && 0 == b->count)
+                AddIssue(out, SEV_FAIL, Fmt("resource array '%s' has no size: the engine refuses the shader", name));
+            else if (b->array.dims_count)
             {
-                const uint32_t end = b->binding + b->count;
+                const uint64_t end = uint64_t(b->binding) + b->count;
                 const SpvReflectDescriptorBinding* other = nullptr;
                 for (const SpvReflectDescriptorBinding* o : bindings)
                     if (o && o != b && o->binding >= b->binding && o->binding < end)
@@ -258,12 +261,12 @@ bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, Sta
                     }
                 if (other)
                     AddIssue(out, SEV_FAIL,
-                             Fmt("resource array '%s' needs bindings [%u,%u) and resource '%s' is on binding %u: the "
+                             Fmt("resource array '%s' needs bindings [%u,%llu) and resource '%s' is on binding %u: the "
                                  "engine refuses the shader",
                                  name, b->binding, end, other->name ? other->name : "<unnamed>", other->binding));
                 else if (end > base + R5_VK_RESOURCE_SLOT_COUNT)
                     AddIssue(out, SEV_FAIL,
-                             Fmt("resource array '%s' needs bindings [%u,%u), past its stage window's end %u: the "
+                             Fmt("resource array '%s' needs bindings [%u,%llu), past its stage window's end %u: the "
                                  "engine refuses the shader",
                                  name, b->binding, end, base + R5_VK_RESOURCE_SLOT_COUNT));
             }

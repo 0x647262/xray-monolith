@@ -685,13 +685,15 @@ static const char* r5_device_type_name(VkPhysicalDeviceType t)
 }
 
 //	One candidate's verdict: TRUE when R5 can run on it, otherwise `why` receives the reason. A CPU
-//	implementation is refused unless `allow_cpu` (an explicit -vkdevice pick). `surface` may be null (the
-//	pre-window probe), in which case presentation support is not asked.
-static bool r5_candidate_usable(VkPhysicalDevice pd, bool allow_cpu, VkSurfaceKHR surface, char* why, size_t why_size)
+//	implementation is refused unless the -vkdevice override names this device (`index` is its enumeration
+//	position). `surface` may be null (the pre-window probe), in which case presentation support is not asked.
+static bool r5_candidate_usable(VkPhysicalDevice pd, const R5DeviceOverride& override_request, u32 index,
+	VkSurfaceKHR surface, char* why, size_t why_size)
 {
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(pd, &props);
-	if (VK_PHYSICAL_DEVICE_TYPE_CPU == props.deviceType && !allow_cpu)
+	if (VK_PHYSICAL_DEVICE_TYPE_CPU == props.deviceType &&
+		!r5_override_matches(override_request, index, props.deviceName))
 	{
 		xr_sprintf(why, why_size, "software (CPU) renderer - pick it explicitly with -vkdevice to use it");
 		return false;
@@ -757,7 +759,7 @@ BOOL VK_HW::SelectPhysicalDevice()
 		const bool is_forced_pick = r5_override_matches(override_request, i, props.deviceName);
 
 		string256 why{};
-		const bool usable = r5_candidate_usable(pd, is_forced_pick, surface, why, sizeof(why));
+		const bool usable = r5_candidate_usable(pd, override_request, i, surface, why, sizeof(why));
 		if (usable)
 			RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 				"VK: device [%u] [vendor:%04X] %s (%s, Vulkan %u.%u.%u) usable",
@@ -2254,18 +2256,15 @@ BOOL VK_HW::test_hw()
 		RendererLog(ELogCategory::Device, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK: probe found no Vulkan physical devices - R5 unavailable");
 
-	//	The verdict the real selection applies, with two differences. There is no window yet, so no surface check.
-	//	And with -vkdevice present any software renderer counts, while the selection takes one only if the override
-	//	names it: a machine whose sole usable device is a software one the override does not name passes here and
-	//	fails there.
-	const bool allow_cpu = r5_parse_vkdevice_override().active;
+	//	The verdict the real selection applies, minus the surface check: there is no window yet.
+	const R5DeviceOverride override_request = r5_parse_vkdevice_override();
 	BOOL suitable = FALSE;
 	for (u32 i = 0; i < count; ++i)
 	{
 		VkPhysicalDeviceProperties props;
 		vkGetPhysicalDeviceProperties(devices[i], &props);
 		string256 why{};
-		if (r5_candidate_usable(devices[i], allow_cpu, VK_NULL_HANDLE, why, sizeof(why)))
+		if (r5_candidate_usable(devices[i], override_request, i, VK_NULL_HANDLE, why, sizeof(why)))
 			suitable = TRUE;
 		else
 			RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,

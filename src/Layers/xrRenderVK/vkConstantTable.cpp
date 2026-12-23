@@ -558,11 +558,21 @@ static void r5_add_resource_constant(R_constant_table& table, const VK_ResourceB
 
 // DXC gives a whole resource array one binding and numbers the next resource right after it, while the engine gives
 // element i the slot i places past that binding, as FXC's registers do. An array whose element slots hold another
-// resource, or leave the stage window (`window_end`), cannot be bound.
+// resource, or leave the stage window (`window_end`), cannot be bound. Nor can an unsized one (count 0): it has no
+// elements to name, and FXC does not compile it under shader model 5.0 either.
 static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& bindings,
     const SpvReflectDescriptorBinding& array, u32 window_end)
 {
-    const u32 end = array.binding + array.count;
+    if (0 == array.count)
+    {
+        r5_note_hard_failure("VK Reflect: unsized resource array");
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+            "VK Reflect: resource array '%s' has no size - the shader is refused; declare how many elements it has",
+            array.name);
+        return FALSE;
+    }
+    //	64-bit: the sum of a binding and a declared element count can pass 2^32.
+    const u64 end = u64(array.binding) + array.count;
     const SpvReflectDescriptorBinding* other = nullptr;
     for (const SpvReflectDescriptorBinding* b : bindings)
         if (b != &array && b->binding >= array.binding && b->binding < end)
@@ -576,12 +586,12 @@ static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& b
     r5_note_hard_failure("VK Reflect: resource array does not fit its slots");
     if (other)
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK Reflect: resource array '%s' needs bindings [%u,%u) and resource '%s' is on binding %u - the shader "
+            "VK Reflect: resource array '%s' needs bindings [%u,%llu) and resource '%s' is on binding %u - the shader "
             "is refused; declare one of them on registers outside the other",
             array.name, array.binding, end, other->name ? other->name : "<unnamed>", other->binding);
     else
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK Reflect: resource array '%s' needs bindings [%u,%u), past its stage window's end %u - the shader "
+            "VK Reflect: resource array '%s' needs bindings [%u,%llu), past its stage window's end %u - the shader "
             "is refused",
             array.name, array.binding, end, window_end);
     return FALSE;
@@ -589,7 +599,7 @@ static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& b
 
 // ---------------------------------------------------------------------------
 // FALSE means the module is refused: it declares a SPIR-V capability whose device feature is not enabled (see
-// above), or a resource array that does not fit its slots.
+// above), or a resource array that is unsized or does not fit its slots.
 // ---------------------------------------------------------------------------
 BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
     R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)

@@ -1757,8 +1757,9 @@ void VK_PipelineManager::Invalidate()
 
 // ---------------------------------------------------------------------------
 // Disk round-trip. Same directory as the SPIR-V cache. The file is named after vendor / device / pipelineCacheUUID, so a second
-// GPU or a driver update gets its own file instead of overwriting the other's, and the blob's own header is checked here before
-// the driver sees it: not every driver rejects a foreign or truncated blob gracefully. A mismatch degrades to a cold start.
+// GPU or a driver update gets its own file instead of overwriting the other's. The size, version and UUID in the blob's header are
+// checked here before the driver sees it: not every driver rejects a foreign or truncated blob gracefully. A mismatch degrades to
+// a cold start.
 // ---------------------------------------------------------------------------
 //	Latched when even the cold vkCreatePipelineCache failed: GetGraphics / GetCompute call LoadDiskCache whenever
 //	m_pipeline_cache is null, so without this every one of them, on every prewarm worker, would redo the file read and both
@@ -1784,8 +1785,9 @@ static void r5_pipeline_cache_path(string_path& path)
 	xr_strcat(path, name);
 }
 
-//	True when `blob` opens with a VkPipelineCacheHeaderVersionOne naming this exact device and driver build. Layout per the
-//	Vulkan spec: headerSize, headerVersion, vendorID, deviceID, pipelineCacheUUID[VK_UUID_SIZE].
+//	True when `blob` opens with a VkPipelineCacheHeaderVersionOne carrying this device's pipelineCacheUUID, which the driver
+//	changes with every build whose data is not interchangeable. The header's vendor and device ids are left to the driver: a
+//	layer that reports another card (OptiScaler's spoofing) changes the properties read here but not the ids the driver wrote.
 static bool r5_pipeline_cache_header_ok(const u8* blob, size_t blob_size)
 {
 	if (blob_size < sizeof(VkPipelineCacheHeaderVersionOne))
@@ -1795,7 +1797,6 @@ static bool r5_pipeline_cache_header_ok(const u8* blob, size_t blob_size)
 	const VkPhysicalDeviceProperties& p = HWVK.physical_device_props;
 	return h.headerSize >= sizeof(h) && h.headerSize <= blob_size
 	    && VK_PIPELINE_CACHE_HEADER_VERSION_ONE == h.headerVersion
-	    && h.vendorID == p.vendorID && h.deviceID == p.deviceID
 	    && 0 == memcmp(h.pipelineCacheUUID, p.pipelineCacheUUID, VK_UUID_SIZE);
 }
 

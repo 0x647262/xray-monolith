@@ -458,9 +458,9 @@ public:
 	// idle.
 	void OnDeviceReset();
 
-	// VkPipelineCache disk round-trip: the Vulkan warm start. The file name carries vendor / device / pipelineCacheUUID and the
-	// blob header is checked against them before vkCreatePipelineCache, so a stale or foreign blob is a cold start. The file read
-	// runs outside m_guard.
+	// VkPipelineCache disk round-trip: the Vulkan warm start. The file name carries vendor / device / pipelineCacheUUID. The size,
+	// version and UUID in the blob's header are checked before vkCreatePipelineCache, so a stale or foreign blob is a cold start.
+	// The file read runs outside m_guard.
 	void LoadDiskCache();
 	// Writes the cache file through a temp file and an atomic rename, so a kill mid-write keeps the previous file. A no-op when
 	// nothing was built since the last save. Called from Destroy(), Invalidate() (level unload), OnDeviceReset() and by
