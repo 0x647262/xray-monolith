@@ -1437,6 +1437,21 @@ void r5_ssfxssr_shutdown()
 	g_ssfxssr_blue_noise.destroy();
 }
 
+//	R4's element registers smp_nofilter alone. Every other sampler of the body, smp_base on the sky cubes among them,
+//	runs on the unbound slot's linear, clamped, unbiased default, so the common bank is not used here.
+static vkState* r5_ssfxssr_gloss_state(R_constant_table& table)
+{
+	SimulatorStates code;
+	code.set_RS(D3DRS_ZENABLE, FALSE);
+	code.set_RS(D3DRS_ZWRITEENABLE, FALSE);
+	code.set_RS(D3DRS_STENCILENABLE, FALSE);
+	code.set_RS(D3DRS_CULLMODE, D3DCULL_NONE);
+	code.set_RS(D3DRS_ALPHABLENDENABLE, FALSE);
+	if (const R_constant* C = table.get("smp_nofilter"))
+		r5_set_sampler(code, u32(C->samp.index), D3DTEXF_POINT, D3DTADDRESS_CLAMP);
+	return vkState::Create(code);
+}
+
 BOOL CRenderTarget::ssfxssr_init()
 {
 	if (!r5_rt_has_image(rt_ssfx) || !r5_rt_has_image(rt_ssfx_ssr) || !r5_rt_has_image(rt_ssfx_generic_temp) ||
@@ -1465,8 +1480,7 @@ BOOL CRenderTarget::ssfxssr_init()
 	//	Gloss - r3\ssfx_ssr_gloss.ps (E[5], blender_blur.cpp).
 	if (!pp_stage_init("stub_screen_space", "ssfx_ssr_gloss", "r5_ssfx_ssr_gloss", g_ssfxssr_gloss.table, g_ssfxssr_gloss.ps, g_ssfxssr_gloss.vs))
 		return FALSE;
-	if (!r5_pp_fixed_function_state(g_ssfxssr_gloss.table, "smp_nofilter", g_ssfxssr_gloss.state))
-		return FALSE;
+	g_ssfxssr_gloss.state = r5_ssfxssr_gloss_state(g_ssfxssr_gloss.table);
 
 	if (!r5_shared_env0())
 		r5_shared_env0().create(r2_T_envs0);
@@ -1767,9 +1781,11 @@ BOOL CRenderTarget::phase_ssfx_sss()
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
 
 		//	Blur phase 1/2 (E[1]/E[2], rendertarget_phase_blur.cpp): rt_ssfx -> rt_ssfx_temp ->
-		//	rt_ssfx_sss, R4's blur_setup sequence (0,1,0,0) then (1,0,2,0); the third component
-		//	selects which base_image channel the shader blurs. rt_ssfx_sss is also the build's
-		//	history input, which the build has finished reading by now.
+		//	rt_ssfx_sss, blur_setup (0,1,0,0) then (1,0,2,0). With a third component of 2 a mounted
+		//	body copies its input, so the first pass is the one that filters. R4 leaves its upload
+		//	commented out and most likely reads the second pass's values there, which filters
+		//	nothing; R5 keeps the filter. rt_ssfx_sss is also the build's history input, which the
+		//	build has finished reading by now.
 	r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_temp, "ssfx_sss blur 1");
 	RCache.set_VS(g_ssfxsss_blur.vs);
@@ -2822,11 +2838,10 @@ BOOL CRenderTarget::ssfxwater_init()
 }
 
 //	Post-process half of the water arm. See phase_ssfx_water_ssr's declaration
-//	(r5_rendertarget.h) for the build half and the shared clear/"Save Frame" ownership split
-//	(both live there and run once ahead of blur/waves, as R4's combine.cpp block runs them
-//	ahead of phase_ssfx_water_blur). Reads whatever phase_ssfx_water_ssr left in
-//	rt_ssfx_temp: a real reflection when its corpus resolved, the R4-matching black seed
-//	when not. Returns TRUE iff it ran (the lazy-ready convention of this file's phases).
+//	(r5_rendertarget.h) for the build half and for which phase clears which target. Reads
+//	whatever phase_ssfx_water_ssr left in rt_ssfx_temp: a real reflection when its corpus
+//	resolved, the R4-matching black seed when not. Returns TRUE iff it ran (the lazy-ready
+//	convention of this file's phases).
 BOOL CRenderTarget::phase_ssfx_water_blur()
 {
 	r5_stage_ensure(m_ssfxwater_ready, m_ssfxwater_failed, [&] { return ssfxwater_init(); },
@@ -2850,7 +2865,9 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 
 		//	R4's halved viewport, held around BOTH branches below: the pass writes only a quarter
 		//	of the target and the quad's coordinate range is halved to match, so the mounted body
-		//	reads the same texels as R4's. The two move together.
+		//	reads the same texels as R4's. The two move together. Outside that quarter temp2 holds
+		//	alpha 1 (no water) when blurring, from R4's clear, and a copy of the reflection build
+		//	when not. temp keeps the build either way, so the draws into temp load it.
 	const float half_w = float(Device.dwWidth) / 2.f;
 	const float half_h = float(Device.dwHeight) / 2.f;
 	RCache.set_ViewportSizeOverride(half_w, half_h);
@@ -2858,7 +2875,7 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 	{
 		RCache.set_VS(g_ssfxwater_blur.vs);
 		r5_set_single_RT(rt_ssfx_temp2->pRT, nullptr);
-		RenderScopeVK.ClearNextOpen("ssfx_water blur 1", 0.f);
+		RenderScopeVK.ClearNextOpen("ssfx_water blur 1", 0.f, 0.f, 0.f, 1.f);
 		r5_set_pass(g_ssfxwater_blur.state, g_ssfxwater_blur.ps, "r5_ssfx_water_blur", &g_ssfxwater_blur.table,
 		            g_ssfxwater_blur.tex[0]);
 		RCache.set_c("blur_setup", 1.f, 0.f, 0.f, 2.f / ps_ssfx_water.x);
@@ -2867,7 +2884,6 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 		                    Fvector2().set(0.f, 0.f), Fvector2().set(0.5f, 0.5f), color_rgba(0, 0, 0, 255));
 
 		r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
-		RenderScopeVK.ClearNextOpen("ssfx_water blur 2", 0.f);
 		r5_set_pass(g_ssfxwater_blur.state, g_ssfxwater_blur.ps, "r5_ssfx_water_blur", &g_ssfxwater_blur.table,
 		            g_ssfxwater_blur.tex[1]);
 		RCache.set_c("blur_setup", 0.f, 1.f, 0.f, 1.f);
@@ -2903,7 +2919,6 @@ BOOL CRenderTarget::phase_ssfx_water_blur()
 
 		RCache.set_VS(g_ssfxwater_noblur.vs);
 		r5_set_single_RT(rt_ssfx_temp->pRT, nullptr);
-		RenderScopeVK.ClearNextOpen("ssfx_water noblur", 0.f);
 		r5_set_pass(g_ssfxwater_noblur.state, g_ssfxwater_noblur.ps, "r5_ssfx_water_noblur",
 		            &g_ssfxwater_noblur.table, g_ssfxwater_noblur.tex);
 		RCache.set_c("blur_setup", 0.f, 0.f, 0.f, 2.f / ps_ssfx_water.x);

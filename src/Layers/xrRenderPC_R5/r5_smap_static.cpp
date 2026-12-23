@@ -341,6 +341,7 @@ void CRender::smap_static_prefetch()
 	    ? g_pGamePersistent->Environment().CurrentEnv : nullptr;
 	if (!fog_env)
 		return;
+	const R5FullDetail full_detail = r5_full_detail_latch();
 	//	The camera frustum phase_accumulate culls point faces against, built the same way (current
 	//	Device.mFullTransform, LRTB + far, no near).
 	CFrustum point_cull_cam;
@@ -367,7 +368,8 @@ void CRender::smap_static_prefetch()
 			Fvector fog_P;
 			float fog_R;
 			L->registration_sphere(fog_P, fog_R);
-			if (Device.vCameraPosition.distance_to_sqr(fog_P) > _sqr(fog_env->fog_distance))
+			if (Device.vCameraPosition.distance_to_sqr(fog_P) > _sqr(fog_env->fog_distance) ||
+			    r5_full_detail_reject_light(full_detail, L, fog_P, fog_R))
 				continue;
 		}
 		{

@@ -1217,7 +1217,7 @@ void CRenderTarget::menu_distort_composite()
 
 //	Blur, R4's element order: h -> rt_blur_h_2, v -> rt_blur_2, h -> rt_blur_h_4, v -> rt_blur_4, h -> rt_blur_h_8,
 //	v -> rt_blur_8. blur_params = (dirX, dirY, target_w, target_h), the target's dimensions, not the screen's:
-//	pp_blur.ps steps by 1/blur_params.z or .w, so screen dims would give a quarter-strength blur at 1/4 res. Every
+//	vanilla's pp_blur.ps steps by 1/blur_params.z or .w, so screen dims would give a quarter-strength blur at 1/4 res. Every
 //	horizontal element reads the same source, r2_RT_generic0, not a cascade off the previous octave's vertical output
 //	(blender_blur.cpp cases 0/2/4 all bind r2_RT_generic0). The blur chain does not take part in the ping-pong (the
 //	index is not flipped for it): nothing downstream reads its output as the scene image, so its source is always
@@ -1240,10 +1240,18 @@ static void r5_phase_blur(CRenderTarget& rt)
 		RCache.set_VS(g_ppblur.vs);
 		r5_set_pass(g_ppblur.state, g_ppblur.ps, "r5_pp_blur", &g_ppblur.table, tex);
 		RCache.set_c("blur_params", horizontal ? 1.f : 0.f, horizontal ? 0.f : 1.f, w_dst, h_dst);
-		//	R4's quad in the destination extent this octave writes: the mounted body maps it through the same extent,
-		//	uploaded with it.
-		r5_screen_quad_draw(w_dst, h_dst,
-		                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+		//	The pixel body gets the device extent: a mounted pp_blur.ps steps by its texel and tells the octaves apart
+		//	by comparing blur_params.z with it.
+		//	Where a side of the render size does not divide evenly, w_dst or h_dst is fractional and the target is a
+		//	fraction of a texel smaller on that side. R4's quad overhangs the target there, so texel n reads
+		//	(n + 0.5) / h_dst. The quad here ends at the target's edge and carries the coordinate R4 has at that place.
+		//	Coordinates stretched over the target instead drift against the pixel grid, and a body that seeds its
+		//	radius from them (SSFX_Blur, the night vision's IGN_calc) drops it to zero at each row or column where the
+		//	noise wraps.
+		const float tw = float(dst->dwWidth);
+		const float th = float(dst->dwHeight);
+		r5_screen_quad_draw(tw, th,
+		                    Fvector2().set(0.f, 0.f), Fvector2().set(tw / w_dst, th / h_dst), color_rgba(0, 0, 0, 255));
 	};
 	blur_pass(rt.rt_blur_h_2, g_ppblur.tex[R5_PPBLUR_SRC], rw * 0.5f, rh * 0.5f, TRUE);
 	blur_pass(rt.rt_blur_2, g_ppblur.tex[R5_PPBLUR_H2], rw * 0.5f, rh * 0.5f, FALSE);

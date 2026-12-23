@@ -315,10 +315,11 @@ struct R5StaticWalk
 bool r5_mdi_table_has_lod(R_constant_table* t);
 
 //	R4's full-detail range cull (R4FullDetailRejectStatic / R4FullDetailRejectSpatial, r__dsgraph_build.cpp
-//	and r__dsgraph_render.cpp), same math, normal phase only (the callers here are the camera walks). The
-//	shared helpers are file-local to R4's translation units and compiled out of R5 (`RENDER == R_R4`), so
-//	this is the R5 copy. Latched once per walk: r4_full_detail_distance_scale >= 1 or no current
-//	environment disables the cull outright.
+//	and r__dsgraph_render.cpp), same math. The callers are the camera walks over objects and the light gates
+//	of the accumulation, the occlusion queries and the shadow caster prefetch; no walk over shadow casters
+//	uses it. The shared helpers are file-local to R4's translation units and compiled out of R5
+//	(`RENDER == R_R4`), so this is the R5 copy. Latched once per walk: r4_full_detail_distance_scale >= 1 or
+//	no current environment disables the cull outright.
 struct R5FullDetail
 {
 	bool on = false;
@@ -327,6 +328,18 @@ struct R5FullDetail
 };
 
 R5FullDetail r5_full_detail_latch(); // r5_scene_static.cpp
+
+//	A sphere wholly beyond the full-detail range.
+inline bool r5_full_detail_reject_sphere(const R5FullDetail& fd, const Fvector& P, float R)
+{
+	return fd.on && Device.vCameraPosition.distance_to_sqr(P) > _sqr(fd.range + R);
+}
+
+//	The same for a light, given its registration sphere. A light in HUD mode follows the camera, so it never rejects.
+inline bool r5_full_detail_reject_light(const R5FullDetail& fd, CLight_R5* L, const Fvector& P, float R)
+{
+	return r5_full_detail_reject_sphere(fd, P, R) && !L->get_hud_mode();
+}
 
 //	The scope/shader output-layout guard and its staged-RT argument builder (r5_scene_static.cpp).
 void r5_report_scope_mismatch(const SPS* ps, u32 scope_attachments, bool forward_class = false);

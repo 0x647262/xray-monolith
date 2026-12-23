@@ -1444,6 +1444,8 @@ public:
 	//	Retained scratch for render_scene_dynamic's q_frustum result, with the same empty-outside-the-call contract as
 	//	m_smap_dyn_casters: cleared before every return that follows its population.
 	xr_vector<ISpatialShared> m_scene_dyn_renderables;
+	//	Whose turn the light-trace round-robin over that list is; R4's uLastLTRACK.
+	u32 m_light_track_turn = 0;
 	//	G-buffer-section particle pass: draws multi-output (G-buffer class) particles immediately in the G-buffer scope and
 	//	stashes the single-output forward class for render_scene_particles. Called inside the scene phase right after the dynamic
 	//	walk, where R4 renders its equivalent priority bucket.

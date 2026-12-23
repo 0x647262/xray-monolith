@@ -6,7 +6,7 @@ each. Keep this file in step with xrRender_R5.vcxproj when a source is added to
 or removed from either renderer.
 
 Compared: ClCompile items of src/Layers/xrRenderPC_R4/xrRender_R4.vcxproj (232)
-against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (196). 138 R4 sources are
+against src/Layers/xrRenderPC_R5/xrRender_R5.vcxproj (197). 138 R4 sources are
 not in R5; the other 94 are compiled by both. R5 compiles shared files
 only where they are API neutral or carry a USE_VK arm.
 
@@ -122,7 +122,7 @@ dx10GpuProfiler.cpp, dx10GpuTimeline.cpp
                            vkConstantTable/Buffer/Ring.cpp,
                            vkR_constants_cache.cpp, vkBufferUtils.cpp,
                            vkState.cpp, vkSamplerCache.cpp, vkSH_RT.cpp,
-                           vkSH_Texture.cpp, vkTexture*.cpp,
+                           vkSH_Texture.cpp, vkTexture*.cpp, vkCubeMips.cpp,
                            vkResourceManager_Resources.cpp,
                            vkGpuProfiler.cpp, vkGpuPhaseTimer.cpp.
 dx10DetailManager_VS.cpp   R5: r5_detail_manager_vs.cpp.

@@ -30,26 +30,6 @@
 #include "../../xrEngine/xr_object.h"
 #include "r5_internal.h"
 
-namespace
-{
-	//	A spatial wholly beyond the full-detail range. A light in HUD mode follows the camera, so it never rejects.
-	bool r5_full_detail_reject_spatial(const R5FullDetail& fd, ISpatial* spatial)
-	{
-		if (!fd.on || !spatial)
-			return false;
-		if (Device.vCameraPosition.distance_to_sqr(spatial->spatial.sphere.P) <=
-		    _sqr(fd.range + spatial->spatial.sphere.R))
-			return false;
-		if (spatial->spatial.type & STYPE_LIGHTSOURCE)
-		{
-			IRender_Light* L = spatial->dcast_Light();
-			if (L && L->get_hud_mode())
-				return false;
-		}
-		return true;
-	}
-}
-
 //	Dynamic objects. The spatial query finds every renderable in the view frustum and each one calls renderable_Render,
 //	which calls back through add_Dynamic with the visual and its world-space transform. Drawing immediately is the same
 //	spirit as render_scene_static: no dsgraph. Skinned visuals upload their bone matrices through the shared SkeletonX
@@ -117,9 +97,7 @@ void CRender::render_scene_dynamic()
 	//	The view entity's light trace, forced once per frame as in R4's normal-phase dynamic collection. It is not
 	//	redundant with apply_object's pump: in first person the actor is never drawn, so nothing would call update_smooth
 	//	on its ROS, and two game-side readers depend on it (GamePersistent.cpp's indoor test, actor hemi < 0.05f, and the
-	//	HUD lamp indicator in UIMainIngameWnd). R4's round-robin over one more visible renderable per frame is not copied:
-	//	smart_update runs a 1-tick cadence until an object's 26 samples are filled, so a newly visible object converges
-	//	without it.
+	//	HUD lamp indicator in UIMainIngameWnd).
 	if (g_pGameLevel)
 		if (CObject* view = g_pGameLevel->CurrentViewEntity())
 			if (!view->getDestroy())
@@ -132,6 +110,15 @@ void CRender::render_scene_dynamic()
 	g_SpatialSpace->q_frustum(m_scene_dyn_renderables, ISpatial_DB::O_ORDERED,
 	                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW,
 	                          ViewBase);
+
+	//	R4's round-robin: one more visible object traced per frame, in turn. A resting object's own schedule is a trace
+	//	every 1000 to 2000 frames, enough for its sky rays, but the share of each baked lamp grows only per trace and its
+	//	sun ray waits for several. R4's list also holds the particles, whose turns trace nothing, so an object's turn comes
+	//	up here at least as often.
+	if (!m_scene_dyn_renderables.empty())
+		if (IRenderable* next = m_scene_dyn_renderables[++m_light_track_turn % m_scene_dyn_renderables.size()]->dcast_Renderable())
+			if (CROS_impl* R = (CROS_impl*)next->renderable_ROS())
+				R->update(next);
 
 	//	Sector-presence + camera-visible-sector + per-sector-frustum + HOM admission refinement, as R4's per-item loop in
 	//	r__dsgraph_render.cpp (after its broad-phase q_frustum). render_scene_dynamic only runs in the normal phase
@@ -150,7 +137,7 @@ void CRender::render_scene_dynamic()
 			continue;
 
 		//	R4 runs this first in its per-item loop, ahead of the sector lookup.
-		if (r5_full_detail_reject_spatial(full_detail, s.get()))
+		if (r5_full_detail_reject_sphere(full_detail, s->spatial.sphere.P, s->spatial.sphere.R))
 		{
 			++dyn_far;
 			continue;
@@ -394,7 +381,7 @@ void CRender::render_scene_particles_gbuffer()
 		if (!r)
 			continue;
 
-		if (r5_full_detail_reject_spatial(full_detail, s.get()))
+		if (r5_full_detail_reject_sphere(full_detail, s->spatial.sphere.P, s->spatial.sphere.R))
 		{
 			++part_far;
 			continue;

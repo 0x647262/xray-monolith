@@ -10,12 +10,14 @@
 #include "vkRenderTarget.h"
 #include "vkLog.h"
 #include "vkTexture_internal.h"
+#include "vkCubeMips.h"
 
 // Content-sniffed PNG payloads decode through Windows Imaging Component directly from the MO2-owned
 // memory buffer; no extracted or converted files are written.
 #include <wincodec.h>
 #include <new>
 #include <atomic>
+#include <mutex>
 #include <algorithm>
 #include <cstring>
 #pragma comment(lib, "windowscodecs.lib")
@@ -831,6 +833,61 @@ static BOOL r5_dds_expand(LPCSTR debug_name, const VK_TextureRegistry::Desc& des
 	return TRUE;
 }
 
+// True the first time a texture is named. An evicted texture is decoded again, on any loader thread.
+static bool r5_first_report_of(LPCSTR texture)
+{
+	static std::mutex guard;
+	static xr_set<shared_str> reported;
+	std::lock_guard<std::mutex> lock(guard);
+	return reported.insert(shared_str(texture)).second;
+}
+
+// Gives a cube map the levels its file leaves out, as D3DX does on R4 (vkCubeMips.h). Only cubes: R4 asks D3DX for
+// exactly the file's levels of a 2D texture. `payload` and `desc` move on to the completed chain in `owned`; the
+// file's own levels stay when the format has no encoder here or memory runs out.
+static void r5_dds_complete_cube(LPCSTR debug_name, VK_TextureRegistry::Desc& desc, const u8*& payload,
+	size_t& payload_size, xr_vector<u8>& owned)
+{
+	u32 full = 1;
+	for (u32 extent = _max(desc.width, desc.height); extent > 1; extent >>= 1)
+		++full;
+	if (desc.mips >= full)
+		return;
+	const u64 stored_bytes = r5_estimated_image_bytes(desc.format, desc.width, desc.height, 1, 1, 1, desc.mips);
+	const u64 full_bytes = r5_estimated_image_bytes(desc.format, desc.width, desc.height, 1, 1, 1, full);
+	// A short payload is the caller's error to report.
+	if (full_bytes > UINT_MAX / desc.layers || stored_bytes * desc.layers > payload_size)
+		return;
+
+	xr_vector<u8> chain;
+	std::atomic<bool> built{r5_cube_mips_supported(desc.format) && r5_try_resize(chain, size_t(full_bytes) * desc.layers)};
+	if (built)
+	{
+		const u32 last_width = _max(desc.width >> (desc.mips - 1), 1u), last_height = _max(desc.height >> (desc.mips - 1), 1u);
+		const size_t last_level = size_t(stored_bytes) - r5_mip_bytes(desc.format, last_width, last_height);
+		xr_parallel_for(0u, desc.layers, [&](u32 layer)
+		{
+			const u8* source = payload + size_t(stored_bytes) * layer;
+			u8* target = chain.data() + size_t(full_bytes) * layer;
+			CopyMemory(target, source, size_t(stored_bytes));
+			if (!r5_cube_mip_tail(desc.format, source + last_level, last_width, last_height, target + size_t(stored_bytes)))
+				built = false;
+		});
+	}
+	if (!built)
+	{
+		if (r5_first_report_of(debug_name))
+			RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+				"VK textures: cube '%s' keeps the %u of %u levels in its file (fmt %u)", debug_name, desc.mips, full,
+				u32(desc.format));
+		return;
+	}
+	owned.swap(chain);
+	payload = owned.data();
+	payload_size = owned.size();
+	desc.mips = full;
+}
+
 static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u32 skip_mips, R5DecodedTexture& out)
 {
 	out = R5DecodedTexture{};
@@ -907,13 +964,17 @@ static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u
 		payload_size = expanded.size();
 	}
 
+	const u32 stored_mips = desc.mips;
+	if (desc.cube)
+		r5_dds_complete_cube(debug_name, desc, payload, payload_size, expanded);
+
 	const u64 image_bytes = r5_estimated_image_bytes(desc.format, desc.width, desc.height,
 		desc.depth, desc.layers, 1, desc.mips);
 	if (image_bytes > SIZE_MAX)
 		return FALSE;
 	out.desc = desc;
 	out.original_mips = top_level_mips;
-	out.skipped_mips = top_level_mips - desc.mips;
+	out.skipped_mips = top_level_mips - stored_mips;
 	if (!expanded.empty())
 	{
 		out.owned_bytes.swap(expanded);

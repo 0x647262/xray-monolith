@@ -41,7 +41,7 @@ struct R5LightConstNames
 {
 	shared_str Ldynamic_pos, Ldynamic_color, Ldynamic_dir, direction;
 	shared_str m_WVP, m_shadow, m_texgen, m_texgen_J, m_P, m_lmap;
-	shared_str screen_res, pos_decompression_params, ssfx_shadow_bias, sss_id;
+	shared_str screen_res, pos_decompression_params, ssfx_shadow_bias, sss_id, m_SMAP_res;
 	shared_str vMinBounds, vMaxBounds, FrustumClipPlane;
 	shared_str c_proj, m_inv_view, ssfx_lightsetup_1, ssfx_florafixes_2, L_sun_color;
 	shared_str m_inv_V, eye_position;
@@ -62,6 +62,7 @@ struct R5LightConstNames
 		pos_decompression_params = "pos_decompression_params";
 		ssfx_shadow_bias = "ssfx_shadow_bias";
 		sss_id = "sss_id";
+		m_SMAP_res = "m_SMAP_res";
 		vMinBounds = "vMinBounds";
 		vMaxBounds = "vMaxBounds";
 		FrustumClipPlane = "FrustumClipPlane";
@@ -921,12 +922,12 @@ public:
 	//	(a different shader name/file), so a corpus that ships the post-process trio but not this
 	//	mesh-material shader still degrades cleanly instead of risking whatever placeholder the generic
 	//	shader-resource fallback substitutes.
-	//	R4's clear of rt_ssfx_temp/rt_ssfx_temp2 to black and its "Save Frame"
-	//	CopyResource(rt_ssfx_water<-rt_ssfx_temp) run once before the build, shared with blur/waves, so
-	//	they live in phase_ssfx_water_ssr and phase_ssfx_water_blur does not repeat them. When
-	//	ssfxwaterssr_ready is FALSE (corpus absent or this shader missing) the clear still runs but the
-	//	geometry draw does not, so rt_ssfx_temp keeps its black seed: an always-off water SSR
-	//	reflection, not a broken one.
+	//	R4 clears rt_ssfx_temp and rt_ssfx_temp2 to black ahead of the build and copies the result into
+	//	rt_ssfx_water after it ("Save Frame"). Here phase_ssfx_water_ssr clears rt_ssfx_temp and makes
+	//	that copy; rt_ssfx_temp2 is phase_ssfx_water_blur's, which clears it for the first blur or
+	//	overwrites it when not blurring. When ssfxwaterssr_ready is FALSE (corpus absent or this shader
+	//	missing) the clear still runs but the geometry draw does not, so rt_ssfx_temp keeps its black
+	//	seed: an always-off water SSR reflection, not a broken one.
 	ref_shader s_ssfx_water_ssr;
 	BOOL ssfxwaterssr_init();
 	BOOL m_ssfxwaterssr_ready = FALSE;

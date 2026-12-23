@@ -95,6 +95,7 @@ static void r5_vol_draw_slices(const Fmatrix& light_vp, const Fmatrix& inv_view,
 	Fmatrix m_shadow;
 	r5_accum_shadow_xform(basis, atlas, tile, m_shadow);
 	RCache.set_c(N.m_shadow, m_shadow);
+	RCache.set_c(N.m_SMAP_res, atlas, 0.f, 0.f, 0.f);
 	Fmatrix m_lmap;
 	r5_accum_lmap_xform(basis, float(RImplementation.o.smapsize), m_lmap);
 	RCache.set_ca(N.m_lmap, 0, m_lmap._11, m_lmap._21, m_lmap._31, m_lmap._41);
@@ -168,6 +169,7 @@ static void r5_vol_lv_draw(const Fmatrix& light_vp, float atlas, const R5SmapRec
 	Fmatrix m_shadow;
 	r5_accum_shadow_xform(light_vp, atlas, tile, m_shadow);
 	RCache.set_c(N.m_shadow, m_shadow);
+	RCache.set_c(N.m_SMAP_res, atlas, 0.f, 0.f, 0.f);
 
 	Fvector dir = axis;
 	dir.normalize_safe();
@@ -742,7 +744,7 @@ static R5VolBudget r5_vol_slice_budget(CLight_R5* L, BOOL is_spot, float intensi
 		slices = int(float(R5_VOLUMETRIC_SLICES) * quality);
 		slices = _max(10, slices);
 		quality = float(slices) / float(R5_VOLUMETRIC_SLICES);
-		L_clr.mul(L->get_volumetric_intensity());
+		L_clr.mul(intensity);
 		L_clr.mul(1.f / quality);
 	}
 	else
@@ -958,7 +960,7 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	//	tens of metres of the wrong distance. These lights carry no spatial node;
 	//	CLight_R5::registration_sphere (r5_light.h) rebuilds the sphere light::spatial_move would have
 	//	registered. The falloff has no is_spot term; it serves both types.
-	float intensity = L->get_volumetric_intensity();
+	float intensity = ps_ssfx_volumetric.y;
 	BOOL volumetric = TRUE;
 	if (ps_ssfx_volumetric.x > 0.f)
 	{

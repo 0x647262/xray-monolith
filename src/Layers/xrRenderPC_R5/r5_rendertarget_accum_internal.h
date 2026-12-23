@@ -5,6 +5,7 @@
 #pragma once
 
 #include "r5_rendertarget_internal.h"
+#include "r5_internal.h" // R5FullDetail
 #include "../xrRenderVK/vkRenderTarget.h" // RenderTargetsVK.FormatOf
 
 class CEnvDescriptorMixer;
@@ -258,6 +259,9 @@ struct R5AccumFrame
 	//	(as UpdateStaticLightFeed's identical guard does): no environment means this gate rejects
 	//	every light this frame, never admits every distance.
 	const CEnvDescriptorMixer* fog_env = nullptr;
+	//	R4's r4_full_detail_distance_scale range for this frame, and the lights it dropped after the fog gate.
+	R5FullDetail full_detail;
+	u32 n_detail_rejected = 0;
 	//	R4's other admission-line term (the sector-visibility half beside the get_LOD() gate in
 	//	r5_accum_admit_light), counted apart from n_lod_dropped and n_fog_rejected: a different
 	//	R4 rejection reason.

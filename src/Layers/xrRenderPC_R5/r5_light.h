@@ -193,16 +193,14 @@ private:
 	shared_str m_texture_name;
 	ref_texture m_texture;
 
-	//	Volumetric cone state. R4's `light` class carries the same four fields (flags.bVolumetric,
-	//	m_volumetric_quality/_intensity/_distance) set by the same IRender_Light virtuals below. Only designated lights (the
-	//	player flashlight, some lamps) get set_volumetric(true) from their config: a per-light opt-in.
+	//	Volumetric cone state, set by the IRender_Light virtuals below. Only designated lights (the player flashlight, some
+	//	lamps) get set_volumetric(true) from their config: a per-light opt-in.
 	//	R4 initialises the distance to 0.1f, where it is the shadow projection's near plane; same default here.
 	float m_virtual_size = 0.1f;
 
 	bool m_volumetric = false;
 	float m_volumetric_quality = 1.f;
-	float m_volumetric_intensity = 1.f;
-	float m_volumetric_distance = 15.f;
+	float m_volumetric_distance = 1.f;
 
 	//	Mirrors R4's player-light flag on `light`. The torch and the flashlight call set_is_playerlight(true);
 	//	phase_accumulate applies the same headlamp intensity dim R4 applies in accum_volumetric.
@@ -380,7 +378,8 @@ public:
 	//	  * set_volumetric: R4 forces b TRUE for every light whenever ps_ssfx_volumetric.x > 0 (shipped at 1.0), so on R4
 	//	    essentially every light is volumetric. Honouring the per-light flag leaves a camp full of lamps with a single
 	//	    volumetric light, the player's torch.
-	//	  * set_volumetric_intensity: R4 ignores the argument and re-reads the global ps_ssfx_volumetric.y.
+	//	  * set_volumetric_intensity: R4 ignores the argument and re-reads the global ps_ssfx_volumetric.y for every shadowed
+	//	    light each frame, so nothing is stored and the volumetric pass reads the global (r5_rendertarget_volumetric.cpp).
 	//	  * set_volumetric_distance: R4 pins 1.0 unconditionally, regardless of the config key.
 	//	Keeping the caller's value while phase_accumulate caps the march at min(range, distance) would collapse the cone to
 	//	one metre against R4's distance*range*0.95 (see the cone-reach note there).
@@ -391,7 +390,7 @@ public:
 		m_volumetric = b;
 	}
 	virtual void set_volumetric_quality(float f) { m_volumetric_quality = f; }
-	virtual void set_volumetric_intensity(float) { m_volumetric_intensity = ps_ssfx_volumetric.y; }
+	virtual void set_volumetric_intensity(float) {}
 	virtual void set_volumetric_distance(float) { m_volumetric_distance = 1.0f; }
 	//	The float is the interface's change-detection epsilon, not a range: callers pass their own eps on every move, and
 	//	treating it as a radius collapses the beam to a centimetre light. Range moves only through set_range.
@@ -515,7 +514,6 @@ public:
 	const xr_vector<Indirect>& gi_resolve_indirect(u32 slot = INDIRECT_WHOLE) const;
 	bool get_volumetric() const { return m_volumetric; }
 	float get_volumetric_quality() const { return m_volumetric_quality; }
-	float get_volumetric_intensity() const { return m_volumetric_intensity; }
 	float get_volumetric_distance() const { return m_volumetric_distance; }
 	virtual bool get_hud_mode() { return m_hud; }
 	//	R4's hud_light_apply/hud_light_restore, called once each by CRender::Render around the whole light walk; the

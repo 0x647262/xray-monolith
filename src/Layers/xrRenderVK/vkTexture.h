@@ -124,11 +124,12 @@ public:
 	// layer, not a cube, not a volume) that does not fit the remaining headroom sheds up to two further
 	// top mips past skip_mips; whatever candidate results is then admitted, never refused, and the
 	// residency controller's over-target demotion brings usage back under the target. Cube/array/volume/
-	// single-mip images are admitted at their one full size. In-flight admitted candidates are charged
-	// against the target until their Create() attempt finishes, so two workers admitted back-to-back
-	// never spend the same headroom twice. A candidate's size is the checked per-mip source-format byte
-	// sum that out_mem_usage and r5_create_image's dedicated-allocation threshold also use, not a
-	// VkMemoryRequirements query, so it is conservative source-content accounting only.
+	// single-mip images are admitted at their one full size. A cube file with an incomplete mip chain gets
+	// the missing levels (vkCubeMips.h), which PeekDDSMips does not count. In-flight admitted candidates
+	// are charged against the target until their Create() attempt finishes, so two workers admitted
+	// back-to-back never spend the same headroom twice. A candidate's size is the checked per-mip
+	// source-format byte sum that out_mem_usage and r5_create_image's dedicated-allocation threshold also
+	// use, not a VkMemoryRequirements query, so it is conservative source-content accounting only.
 	//
 	// EAdmission::Bypass is for explicit residency promotion (r5_load_dds_explicit_skip,
 	// vkSH_Texture.cpp): that caller names the desired skip and remains governed by VMA's raw-budget
@@ -171,16 +172,17 @@ public:
 	// this registry did not create, VK_RenderTargets::SampledViewTypeOf: Create's targets are 2D and
 	// satisfy neither, Create3D's volumes carry a real 3D sampled view and satisfy a 3D slot); a
 	// mismatch substitutes FallbackViewFor(vk_dim) instead of a view Vulkan rejects at submit time.
-	// VK_DIM_2D and R5_VK_DIM_2D_ARRAY reject only a CUBE, CUBE_ARRAY or 3D image
-	// (VUID-vkCmdDrawIndexed-viewType-07752). A registry image whose 2D arrayedness differs from the slot's
-	// is bound through a one-layer view of the slot's type; a 2D render target has no array view, so an
-	// array slot gets the stand-in.
+	// VK_DIM_2D and R5_VK_DIM_2D_ARRAY report a CUBE, CUBE_ARRAY or 3D image and take the stand-in for it
+	// (VUID-vkCmdDrawIndexed-viewType-07752), except that a registry CUBE in a VK_DIM_2D slot is bound through a
+	// view of its first face. A registry image whose 2D arrayedness differs from the slot's is bound through a
+	// one-layer view of the slot's type; a 2D render target has no array view, so an array slot gets the stand-in.
 	// `who` is read only on the mismatch path, where it becomes the record's pass/stage/constant
 	// attribution; null degrades that record to the asset name alone.
 	// `out_type`, when given, receives the VkImageViewType of the view resolved from the registry record
-	// or the target pool, or VK_IMAGE_VIEW_TYPE_MAX_ENUM when the answer is a stand-in (null/unknown
-	// image, dim mismatch), the signal CTexture's view cache uses to never store a fallback. Answers are
-	// otherwise identical with or without it.
+	// or the target pool, or VK_IMAGE_VIEW_TYPE_MAX_ENUM when the answer is a stand-in (null/unknown image)
+	// or answers a dim mismatch (a stand-in or a cube's first face), the signal CTexture's view cache uses to
+	// never store either, so every slot with a mismatch is reported. Answers are otherwise identical with or
+	// without it.
 	VkImageView ViewFor(VkImage image, u16 vk_dim, const VK_ViewSlot* who = nullptr,
 	                    VkImageViewType* out_type = nullptr);
 
@@ -364,7 +366,8 @@ private:
 		// VkImageViewCreateInfo that builds `view`. ViewFor() compares it against the shader's declared
 		// Dim before trusting the view; View() ignores it.
 		VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
-		// The same mips seen with the other 2D arrayedness (one layer), made on first use; see SlotView2D.
+		// The same mips seen with the other 2D arrayedness, or a cube's first face as 2D (one layer), made on
+		// first use; see SlotView2D.
 		VkImageView alt_view = VK_NULL_HANDLE;
 		// The component mapping `view` was created with (Desc::swizzle; identity for Create2D). Every path
 		// that re-creates the view for the same content (DemoteMips) must reuse it, or an
@@ -406,7 +409,8 @@ private:
 	// Fills a contentless image with `color` and makes it legal to sample. FALSE when that could not be
 	// recorded or submitted.
 	BOOL ClearToShaderRead(Record& rec, const VkClearColorValue& color);
-	// A 2D or 2D-array record's view of type `want` (one of those two). Caller holds m_guard.
+	// A 2D or 2D-array record's view of type `want` (one of those two), or a cube's first face, for which
+	// `want` is always 2D: a record keeps one second view. Caller holds m_guard.
 	// VK_NULL_HANDLE when the second view cannot be created.
 	VkImageView SlotView2D(Record& rec, VkImageViewType want);
 	static u64 RecordBytes(const Record& rec);

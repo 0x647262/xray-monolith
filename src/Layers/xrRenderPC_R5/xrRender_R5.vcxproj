@@ -185,6 +185,7 @@
     <ClInclude Include="..\xrRenderVK\vkPipeline.h" />
     <ClInclude Include="..\xrRenderVK\vkTexture.h" />
     <ClInclude Include="..\xrRenderVK\vkTexture_internal.h" />
+    <ClInclude Include="..\xrRenderVK\vkCubeMips.h" />
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h" />
     <ClInclude Include="..\xrRenderVK\vkResidency.h" />
     <ClInclude Include="..\xrRenderVK\vkResidency_internal.h" />
@@ -256,6 +257,7 @@
     <ClCompile Include="..\xrRenderVK\vkPipeline.cpp" />
     <ClCompile Include="..\xrRenderVK\vkTexture.cpp" />
     <ClCompile Include="..\xrRenderVK\vkTextureDDS.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkCubeMips.cpp" />
     <ClCompile Include="..\xrRenderVK\vkTextureVideo.cpp" />
     <ClCompile Include="..\xrRenderVK\vkTextureView.cpp" />
     <ClCompile Include="..\xrRenderVK\vkTextureStats.cpp" />

@@ -655,6 +655,9 @@ public:
 			return;
 		constants.seta_rows(C, start_row, rows, row_count);
 	}
+
+	//	The vertex stage's copy alone (R_constants::set_vertex).
+	ICF void set_c_vertex(R_constant* C, const Fvector4& A) { if (C) constants.set_vertex(C, A); }
 #endif
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 	ICF void set_c(R_constant* C, float A) { if (C) constants.set(C, A); }

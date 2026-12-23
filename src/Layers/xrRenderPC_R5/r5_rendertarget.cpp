@@ -160,12 +160,17 @@ BOOL r5_screen_geom_ensure()
 	return TRUE;
 }
 
-//	Screen_res as the mounted stubs consume it: the extent the CALLER authored
-//	its quad positions in. The stub maps position to clip space through this
-//	value, so the two must agree or the quad lands at the wrong scale.
+//	screen_res for a pass whose quad is authored in `w` x `h`, which is not always the screen. The vertex stub
+//	maps the quad to clip space through it and needs that extent. Every other stage gets the device extent R4's
+//	binder gives it: mounted pixel bodies take the screen's aspect and texel size from it (bloom_*.ps, pp_blur.ps).
 static void r5_stub_screen_res(float w, float h)
 {
-	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
+	R_constant* C = RCache.get_c("screen_res");
+	if (!C)
+		return;
+	const float sw = float(Device.dwWidth), sh = float(Device.dwHeight);
+	RCache.set_c(C, sw, sh, 1.f / sw, 1.f / sh);
+	RCache.set_c_vertex(C, Fvector4().set(w, h, 1.f / w, 1.f / h));
 }
 
 //	R4's four corners in R4's order, which the shared quad index buffer's
@@ -2204,7 +2209,7 @@ static void r5_adapter_vs_shutdown()
 //	rmNormal call is commented out in r4_rendertarget.cpp), so a 64x64 target rasterizes through a
 //	still-screen-sized viewport and a quad spanning pixels 0..64 covers exactly its 64 pixels. R5
 //	derives the viewport from the bound attachment (vkDraw.cpp, RenderScopeVK.Extent), so the quad
-//	must be told the DESTINATION extent: r5_bloom_stream_res uploads (dst_w, dst_h, 1/dst_w,
+//	must be told the DESTINATION extent: r5_stub_screen_res gives the vertex stage (dst_w, dst_h, 1/dst_w,
 //	1/dst_h), placing the quad at NDC [-1 + 1/dst, 1 + 1/dst], the identical span, covered pixels
 //	and interpolants R4 produces, in the destination's units. The half-pixel in `I.P.xy += 0.5` is
 //	R4's own ("Bugs with rasterizer??? Possible float-pixel shift") and is load-bearing: it makes
@@ -2286,23 +2291,6 @@ static void r5_bloom_geom_destroy()
 	g_bloom_filter_geom.destroy();
 	g_bloom_geom_ready = FALSE;
 	g_bloom_geom_tried = FALSE;
-}
-
-//	The screen_res the two mounted stubs transform through; it carries the DESTINATION extent, not
-//	R4's screen (see the vertex-streams block above). Uploaded per draw, after the pass's own
-//	binds, like every table-relative upload in this file.
-//
-//	CAVEAT for whoever changes a mounted body here: screen_res is ONE name in the pass table, and
-//	R_constants::set writes every stage the reflection marked (vkR_constants_cache.h), so a
-//	bloom/luminance PIXEL shader that starts reading screen_res receives this destination extent
-//	instead of the device extent R4's binder would give it. None of the six mounted bodies this
-//	feeds reads screen_res (bloom_build.ps, bloom_filter.ps, bloom_filter_f.ps,
-//	bloom_luminance_1/2/3.ps), so the two meanings cannot collide yet. If one does, the fix is a
-//	separate vertex-only name, not a different value here: the stubs' transform is only correct
-//	against the destination.
-static void r5_bloom_stream_res(float dst_w, float dst_h)
-{
-	RCache.set_c("screen_res", dst_w, dst_h, 1.f / dst_w, 1.f / dst_h);
 }
 
 //	R4's vertex ORDER for both streams, which the shared QuadIB's 0,1,2 / 3,2,1 winding depends on:
@@ -3055,7 +3043,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_PS((ID3DPixelShader*)g_lum_build.ps, "r5_lum_build");
 		RCache.set_Constants(&g_lum_build.table);
 		RCache.set_Textures(g_lum_build.tex[m_lum_cur]);
-		r5_bloom_stream_res(64.f, 64.f);
+		r5_stub_screen_res(64.f, 64.f);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
@@ -3074,7 +3062,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_PS((ID3DPixelShader*)g_lum_mid.ps, "r5_lum_mid");
 		RCache.set_Constants(&g_lum_mid.table);
 		RCache.set_Textures(g_lum_mid.tex[m_lum_cur]);
-		r5_bloom_stream_res(8.f, 8.f);
+		r5_stub_screen_res(8.f, 8.f);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
@@ -3095,7 +3083,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_PS((ID3DPixelShader*)g_lum_final.ps, "r5_lum_final");
 		RCache.set_Constants(&g_lum_final.table);
 		RCache.set_Textures(g_lum_final.tex[m_lum_cur]);
-		r5_bloom_stream_res(1.f, 1.f);
+		r5_stub_screen_res(1.f, 1.f);
 		RCache.set_c("MiddleGray", result.x, result.y, result.z, m_lum_adapt);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
@@ -3882,7 +3870,7 @@ void CRenderTarget::phase_bloom()
 	//	resolution-to-bloom-target ratio, centred half a source texel in. Note
 	//	the ring is in SOURCE (screen) units while the quad is in DESTINATION
 	//	(bloom target) pixels; that asymmetry is R4's, and it is why
-	//	r5_bloom_stream_res takes the destination extent while the ring divides
+	//	r5_stub_screen_res takes the destination extent while the ring divides
 	//	by the device extent.
 	{
 		const float dw = float(Device.dwWidth), dh = float(Device.dwHeight);
@@ -3903,7 +3891,7 @@ void CRenderTarget::phase_bloom()
 		RCache.set_Constants(&g_bloom_build.table);
 		RCache.set_Textures(g_bloom_build.tex);
 		RCache.set_c("b_params", s, s, s, f_bloom_factor);
-		r5_bloom_stream_res(tw, th);
+		r5_stub_screen_res(tw, th);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 
@@ -3963,7 +3951,7 @@ void CRenderTarget::phase_bloom()
 			RCache.set_PS((ID3DPixelShader*)g_bloom_fast.ps, "r5_bloom_fast");
 			RCache.set_Constants(&g_bloom_fast.table);
 			RCache.set_Textures(g_bloom_fast.tex[pass]);
-			r5_bloom_stream_res(bw, bh);
+			r5_stub_screen_res(bw, bh);
 			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 		}
 		return;
@@ -4016,7 +4004,7 @@ void CRenderTarget::phase_bloom()
 		RCache.set_PS((ID3DPixelShader*)g_bloom_filter.ps, "r5_bloom_filter");
 		RCache.set_Constants(&g_bloom_filter.table);
 		RCache.set_Textures(g_bloom_filter.tex[pass]);
-		r5_bloom_stream_res(bw, bh);
+		r5_stub_screen_res(bw, bh);
 		RCache.set_ca("weight", 0, w0);
 		RCache.set_ca("weight", 1, w1);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);

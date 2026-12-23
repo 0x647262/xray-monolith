@@ -411,6 +411,9 @@
     <ClInclude Include="..\xrRenderVK\vkTexture_internal.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkCubeMips.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkSH_Texture.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -597,6 +600,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkTextureDDS.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkCubeMips.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkTextureVideo.cpp">

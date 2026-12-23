@@ -49,6 +49,12 @@ public:
 		if (C->destination & RC_dest_compute) { set(C, C->cs, A, BT_Compute); }
 	}
 
+	//	The vertex stage's copy alone, for a value the stages of one pass must read differently.
+	ICF void set_vertex(R_constant* C, const Fvector4& A)
+	{
+		if (C->destination & RC_dest_vertex) { set(C, C->vs, A, BT_VertexBuffer); }
+	}
+
 	template <typename T>
 	ICF void seta(R_constant* C, u32 e, const T& A)
 	{

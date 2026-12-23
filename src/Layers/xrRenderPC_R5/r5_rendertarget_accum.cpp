@@ -644,6 +644,7 @@ static void r5_accum_frame_begin(R5AccumFrame& af)
 	af.fog_env =
 	    (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
 	    ? g_pGamePersistent->Environment().CurrentEnv : nullptr;
+	af.full_detail = r5_full_detail_latch();
 	//	The five-branch census (r5_sectors.cpp) is frame-scoped like the counters above but lives in
 	//	another translation unit, so it is reset here explicitly.
 	g_sector_admission_trivial = 0;
@@ -654,7 +655,7 @@ static void r5_accum_frame_begin(R5AccumFrame& af)
 }
 
 //	The light-admission gates ahead of any per-light work: R4's progressive-LOD drop, its
-//	sector-visibility term and its fog-distance reject. false drops the light.
+//	sector-visibility term, its fog-distance reject and its full-detail range. false drops the light.
 static bool r5_accum_admit_light(R5AccumFrame& af, CLight_R5* L)
 {
 	//	R4's admission gate (r__dsgraph_render.cpp, `L->get_LOD() > ps_r2_shadow_lod_min &&
@@ -708,6 +709,11 @@ static bool r5_accum_admit_light(R5AccumFrame& af, CLight_R5* L)
 		if (fog_dist_sq > _sqr(af.fog_env->fog_distance))
 		{
 			++af.n_fog_rejected;
+			return false;
+		}
+		if (r5_full_detail_reject_light(af.full_detail, L, fog_sphere_P, fog_sphere_R))
+		{
+			++af.n_detail_rejected;
 			return false;
 		}
 	}
@@ -1404,6 +1410,9 @@ void CRenderTarget::accum_point_faces(R5AccumFrame& af, R5AccumLight& al, CLight
 			r5_accum_shadow_xform(basis, float(rt_point_smap[f]->dwWidth),
 			                      r5_whole_map_tile(rt_point_smap[f]->dwWidth), m_shadow);
 			RCache.set_c(m_const_names.m_shadow, m_shadow);
+			//	The filter's texel. The standard binder uploads the atlas size, right for a spot and for R4,
+			//	whose faces are atlas tiles. This face is a map of its own.
+			RCache.set_c(m_const_names.m_SMAP_res, float(rt_point_smap[f]->dwWidth), 0.f, 0.f, 0.f);
 		}
 		r5_accum_set_volume_xform(volume);
 		r5_accum_draw_volume(pass, R5_LV_SPHERE_PART, marker);
@@ -1627,8 +1636,8 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 			xr_sprintf(fog_cut_txt, sizeof(fog_cut_txt), "%.1fm", af.fog_env->fog_distance);
 		else
 			xr_strcpy(fog_cut_txt, "n/a (no env)");
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK light fog admission: %u dropped of %u candidates (%u null-env) | fog_distance %s | farthest candidate %s",
-		    af.n_fog_rejected, af.n_fog_candidates, af.n_fog_env_null, fog_cut_txt, fog_far_txt);
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK light fog admission: %u dropped of %u candidates (%u null-env) | fog_distance %s | farthest candidate %s | %u beyond full detail",
+		    af.n_fog_rejected, af.n_fog_candidates, af.n_fog_env_null, fog_cut_txt, fog_far_txt, af.n_detail_rejected);
 
 		//	The sector-visibility gate's count (see n_sector_rejected): R4's OTHER AND term on the LOD
 		//	gate's admission line, not the fog gate above. admitted+rejected should sum to the

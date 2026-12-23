@@ -1734,8 +1734,9 @@ ICF void R5_DrawPrep::ResolveSampledImage(const R5_DescDraw& dd, const VK_Sample
 		MarkUsedThisFrame(t); // evaluated for this draw's descriptors - see vkSH_Texture.h
 	fp.surface = t ? (VkImage)t->surface_get_for_bind() : VK_NULL_HANDLE;
 	//	An unbound slot takes the stand-in whose view type matches what the shader declared; a bound one is
-	//	checked the same way: ViewFor substitutes the dim-correct stand-in instead of a real but wrong-typed
-	//	view (VUID-vkCmdDrawIndexed-viewType-07752) and names the pass, stage, constant and slot when it does.
+	//	checked the same way: ViewFor never returns a wrong-typed view (VUID-vkCmdDrawIndexed-viewType-07752).
+	//	It substitutes the dim-correct stand-in, or a cube's first face in a Texture2D slot, and names the pass,
+	//	stage, constant and slot when it does.
 	//	This walk is the only place all four are in hand at once, so the attribution is filled here.
 	//	CTexture's own view cache is tried first, sparing the registry lock and record probe on every rebuilt
 	//	slot. vk_view_try_get is a seqlock read (loader workers invalidate the entry concurrently): it fails on
@@ -1782,9 +1783,9 @@ ICF void R5_DrawPrep::ResolveSampledImage(const R5_DescDraw& dd, const VK_Sample
 		const u32 view_token = fp.surface ? t->vk_view_token() : 0;
 		img.imageView = fp.surface ? TexturesVK.ViewFor(fp.surface, s.dim, &who, &resolved_type)
 		                            : TexturesVK.FallbackViewFor(s.dim);
-		//	Fill only with a real view: resolved_type is MAX_ENUM
-		//	for every stand-in (unknown image, dim mismatch), so
-		//	those keep going through ViewFor and keep logging.
+		//	Fill only with a view that matches the slot: resolved_type
+		//	is MAX_ENUM for an unknown image and for every dim mismatch,
+		//	so those keep going through ViewFor and keep logging.
 		//	publish re-checks loading and pSurface under the seqlock, so a
 		//	Load/Unload/seq repoint that started while the view resolved
 		//	never leaves a fill for the old surface behind.

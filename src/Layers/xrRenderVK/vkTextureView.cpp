@@ -21,7 +21,7 @@ VkImageView VK_TextureRegistry::SlotView2D(Record& rec, VkImageViewType want)
 		return rec.view;
 	if (!rec.alt_view)
 	{
-		//	Layer 0 of an array for a Texture2D slot, or a plain image as a one-layer Texture2DArray.
+		//	Layer 0 of an array or a cube for a Texture2D slot, or a plain image as a one-layer Texture2DArray.
 		VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 		vci.image = rec.image;
 		vci.viewType = want;
@@ -101,6 +101,7 @@ struct R5ViewDimFault
 	VkImage image = VK_NULL_HANDLE;
 	u16 wanted_dim = 0;
 	VkImageViewType actual = VK_IMAGE_VIEW_TYPE_2D;
+	bool first_face = false; // the slot reads the cube's first face, not the stand-in
 };
 
 // Deduped per distinct (image, stage, slot, reflected name) and hard-capped: one asset reaching two
@@ -169,13 +170,22 @@ static void r5_report_view_dim_mismatch(const R5ViewDimFault& fault, const VK_Vi
 	else
 		xr_strcpy(slot, "no slot attribution");
 
+	if (fault.first_face)
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK textures: view-dim mismatch | %s | declares %s | bound '%s' | actual %s %s - reading its first face",
+		    slot, want_name, fault.asset ? fault.asset : "<unnamed>", have_name,
+		    fault.shape ? fault.shape : "shape unavailable");
+		return;
+	}
+
 	RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 	    "VK textures: view-dim mismatch | %s | declares %s | bound '%s' image %p | actual %s %s - "
-	    "substituting the %s stand-in instead of a draw-time "
+	    "substituting a stand-in instead of a draw-time "
 	    "VUID-vkCmdDrawIndexed-viewType-07752 (the bound asset needs re-authoring as a real %s, or "
 	    "the blender must stop binding it into that slot)",
 	    slot, want_name, fault.asset ? fault.asset : "<unnamed>", (void*)fault.image, have_name,
-	    fault.shape ? fault.shape : "shape unavailable", want_name, want_name);
+	    fault.shape ? fault.shape : "shape unavailable", want_name);
 }
 
 //	A 2D or 2D-array slot takes 2D and 2D_ARRAY images. A cube (plain or array) or a volume bound to one
@@ -192,11 +202,13 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 	if (out_type)
 		*out_type = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
 
-	//	2D is the overwhelmingly common case. A 2D or 2D_ARRAY image is viewed as the slot declares it; a
-	//	cube or volume is replaced by the stand-in and reported, never handed to such a slot where Vulkan
-	//	rejects it at draw (VUID-vkCmdDrawIndexed-viewType-07752). The record probe runs on every call
-	//	(View() makes it anyway); out_type only decides whether the type is handed back to a caller that
-	//	caches it.
+	//	2D is the overwhelmingly common case. A 2D or 2D_ARRAY image is viewed as the slot declares it. A cube,
+	//	cube array or volume is reported, and its own view is never handed to such a slot, where Vulkan rejects
+	//	it at draw (VUID-vkCmdDrawIndexed-viewType-07752). The stand-in replaces it, except for a cube in a
+	//	Texture2D slot, which shows its first face: D3D11 does not permit that binding, but on an RX 6950 XT it
+	//	returned a texel of the cube, and the stock radiation effect (grad\grad_actor_radiation, near-uniform
+	//	grey) would blend towards black through the stand-in. The record probe runs on every call (View() makes
+	//	it anyway); out_type only decides whether the type is handed back to a caller that caches it.
 	const bool array_slot = R5_VK_DIM_2D_ARRAY == vk_dim;
 	if (R_constant::VK_DIM_2D == vk_dim || array_slot)
 	{
@@ -209,7 +221,8 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 			if (it != m_records.end())
 			{
 				Record& rec = it->second;
-				if (r5_is_2d_slot_fault(rec.view_type))
+				const bool fits = !r5_is_2d_slot_fault(rec.view_type);
+				if (!fits)
 				{
 					string128 shape;
 					xr_sprintf(shape, "%ux%ux%u, %u mips, %u layers", rec.width, rec.height, rec.depth,
@@ -221,13 +234,15 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 					fault.image = image;
 					fault.wanted_dim = vk_dim;
 					fault.actual = rec.view_type;
+					fault.first_face = VK_IMAGE_VIEW_TYPE_CUBE == rec.view_type && !array_slot;
 					r5_report_view_dim_mismatch(fault, who);
-					return FallbackViewFor(vk_dim);
+					if (!fault.first_face)
+						return FallbackViewFor(vk_dim);
 				}
 				const VkImageView view = SlotView2D(rec, slot_type);
 				if (!view)
 					return FallbackViewFor(vk_dim);
-				if (out_type)
+				if (out_type && fits)
 					*out_type = slot_type;
 				return view;
 			}

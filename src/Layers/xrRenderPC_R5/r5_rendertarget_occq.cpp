@@ -9,10 +9,11 @@
 #include "../xrRenderVK/vkDraw.h" // DrawStatsVK.draws, phase_occq's skipped-draw check
 #include "r5_rendertarget_accum_internal.h"
 
-//	phase_occq's cheap rejects, phase_accumulate's own in its order: sector visibility, fog distance from
-//	the registration sphere, behind the camera, and an empty screen rectangle. LOD is implied by
-//	is_shadowing(), which the caller has already tested.
-static bool r5_occq_light_in_view(CLight_R5* L, const CEnvDescriptorMixer* fog_env, u32 width, u32 height)
+//	phase_occq's cheap rejects, phase_accumulate's own in its order: sector visibility, fog distance and the
+//	full-detail range from the registration sphere, behind the camera, and an empty screen rectangle. LOD is
+//	implied by is_shadowing(), which the caller has already tested.
+static bool r5_occq_light_in_view(CLight_R5* L, const CEnvDescriptorMixer* fog_env, const R5FullDetail& full_detail,
+                                  u32 width, u32 height)
 {
 	if (!RImplementation.light_visible_from_sectors(L))
 		return false;
@@ -22,7 +23,8 @@ static bool r5_occq_light_in_view(CLight_R5* L, const CEnvDescriptorMixer* fog_e
 		Fvector fog_sphere_P;
 		float fog_sphere_R;
 		L->registration_sphere(fog_sphere_P, fog_sphere_R);
-		if (Device.vCameraPosition.distance_to_sqr(fog_sphere_P) > _sqr(fog_env->fog_distance))
+		if (Device.vCameraPosition.distance_to_sqr(fog_sphere_P) > _sqr(fog_env->fog_distance) ||
+		    r5_full_detail_reject_light(full_detail, L, fog_sphere_P, fog_sphere_R))
 			return false;
 	}
 	Fvector posVS;
@@ -104,10 +106,11 @@ static bool r5_occq_open_scope(CRenderTarget& rt, u32 frame, bool occq_dbg)
 //	would-hide count then means 'would hide AFTER the other culls'), with the same rejects in the
 //	same order: active; POINT or SPOT; shadowed as the point/spot branches decide it (m_*_smap_ok &&
 //	is_shadowing(), which already contains the LOD admission gate); light_visible_from_sectors; fog
-//	distance from the registration sphere (fail closed without an environment); behind-camera z; the
-//	off-screen scissor rect; and point_face_camera_culled. That last test uses a box around the hull, so
-//	a face just past the screen edge can be queried with its hull off screen. It then reads hidden, and
-//	its light returns about two frames after the hull comes into view, as on R4, which queries every face.
+//	distance from the registration sphere (fail closed without an environment); the full-detail range from
+//	the same sphere; behind-camera z; the off-screen scissor rect; and point_face_camera_culled. That last
+//	test uses a box around the hull, so a face just past the screen edge can be queried with its hull off
+//	screen. It then reads hidden, and its light returns about two frames after the hull comes into view, as
+//	on R4, which queries every face.
 //	Exempt (always visible, never queried): HUD-mode lights (their position is in HUD space until the
 //	accumulate bracket's hud_to_world_apply, so they are skipped before ANY position-dependent test),
 //	lights whose owner cleared get_occq_mode() (R4's flags.bOccq), and the player torch.
@@ -160,6 +163,7 @@ void CRenderTarget::phase_occq()
 	const CEnvDescriptorMixer* fog_env =
 	    (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
 	    ? g_pGamePersistent->Environment().CurrentEnv : nullptr;
+	const R5FullDetail full_detail = r5_full_detail_latch();
 
 	//	light::vis_prepare's safe_area.
 	float safe_area = VIEWPORT_NEAR;
@@ -222,7 +226,7 @@ void CRenderTarget::phase_occq()
 		if (skip_test)
 			continue;
 
-		if (!r5_occq_light_in_view(L, fog_env, m_width, m_height))
+		if (!r5_occq_light_in_view(L, fog_env, full_detail, m_width, m_height))
 			continue;
 
 		//	Exempt: always visible, never queried.
