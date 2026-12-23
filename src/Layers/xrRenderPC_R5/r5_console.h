@@ -33,5 +33,9 @@ extern int r__vk_fsr_version;
 //	longer than the GPU time of the frame before it. 0 waits after the input was read, where work still queued on the
 //	GPU covers part of that. Read every frame.
 extern int r__vk_low_latency;
+//	1 records the scene's grass draws at once and lets worker threads write the blades until the end of CRender::Render;
+//	0 gathers them before the draws, on worker threads and the main thread. Grass that casts shadows ends the overlap at the first shadow
+//	map that draws it. Read every frame.
+extern int r__vk_detail_async;
 //	1 draws FSR's own motion vectors and history weight over the upscaled image. Not saved.
 extern int r__vk_fsr_debug_view;

@@ -348,3 +348,6 @@ u32 r5_staged_color_count();
 //	Cam-attached visuals deferred to the HUD block, and their drain (r5_scene_forward.cpp).
 extern xr_vector<CRender::ForwardEntry> g_r5_cam_deferred;
 void r5_render_cam_deferred();
+//	r5_detail_manager_vs.cpp: waits for the blades r__vk_detail_async still has workers write. Does nothing when there are
+//	none. Has to run before the frame is submitted and before anything changes the grass slots.
+void r5_detail_async_join();

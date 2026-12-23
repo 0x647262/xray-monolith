@@ -1080,7 +1080,8 @@ void CRender::render_frame_end(const R5RenderFrame& ctx)
 {
 	//	r4_R_render.cpp, after the composite. Drops the fade distance and, when grass shadows kept the
 	//	visible lists alive across the frame, frees them. Must run after the last pass that reads
-	//	m_visibles.
+	//	m_visibles. The join ahead of it is for r__vk_detail_async: render_gbuffer_geometry always gets here.
+	r5_detail_async_join();
 	if (Details)
 		Details->details_clear();
 
