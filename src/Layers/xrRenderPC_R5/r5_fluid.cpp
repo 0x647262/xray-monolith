@@ -31,12 +31,12 @@
 // detected (a unit box [-0.5,-0.5,-0.5]..[0.5,0.5,0.5] transformed by the volume's own transform) and its
 // ID stored on the volume. That ID is half of the draw/sim gating contract: r5_fluid_visible() admits a
 // volume only when its world-space bounding sphere passes ViewBase AND its sector is reachable from the
-// camera's sector this frame, and both the sim loop and r5_fluid_draw() honour the same per-frame answer.
+// camera's sector this frame, and both the sim loop and r5_fluid_sorted() honour the same per-frame answer.
 
 #include "stdafx.h"
 #include "r5.h" // RImplementation (detectSector/translateSector, o.volumetricfog), RenderDebug::Enabled()
 #include "r5_fluid.h"
-#include "r5_rendertarget.h" // CRenderTarget (rt_Position/rt_scene) - r5_fluid_draw below
+#include "r5_rendertarget.h" // CRenderTarget (rt_Position) - r5_fluid_draw below
 #include "r5_engine_interface.h" // r5_build_shader_defines - r5_fluid_draw's corpus compile helper
 #include "r5_corpus_shader.h" // r5_attach_standard_binders - fluid's own merged-table binder attach
 
@@ -270,7 +270,7 @@ const xr_vector<R5FluidVolume>& r5_fluid_volumes()
 //
 // DEGRADE: every compiled unit (the geometry pair, the jitter texture, each of the eight techniques
 // below) latches tried/ready once; a first-time failure logs exactly one line and every later
-// r5_fluid_draw() call skips the affected volume/pass silently: no retry storm, no partial draw.
+// r5_fluid_draw(index) call skips the affected volume/pass silently: no retry storm, no partial draw.
 // r5_fluid_sim_view's FALSE return (sim not ready, or its 3D volume build failed) is the same per-volume
 // skip one level up.
 //
@@ -847,7 +847,7 @@ namespace
 namespace
 {
 	// Per-frame cache for r5_fluid_visible() (r5_fluid.h), shared between the sim loop (CRender::Render in
-	// r5_scene.cpp, ahead of the draw call in frame order) and r5_fluid_draw(), so both gate on an
+	// r5_scene.cpp, ahead of the draws in frame order) and r5_fluid_sorted(), so both gate on an
 	// identical per-volume answer without walking TraverseSectors twice a frame. Keyed on Device.dwFrame.
 	u32 s_visible_frame = ~0u;
 	xr_vector<u8> s_visible_flags; // index-aligned with r5_fluid_volumes()
@@ -856,7 +856,7 @@ namespace
 
 	// R4's reached-by-visible-walk test, R5-native: world-space bounding sphere vs RImplementation.ViewBase,
 	// AND volume.sector_id reachable from RImplementation.pLastSector this frame (TraverseSectors). Shared
-	// by the sim loop and the draw loop (see r5_fluid_visible in r5_fluid.h for the R4 semantics).
+	// by the sim loop and the draws (see r5_fluid_visible in r5_fluid.h for the R4 semantics).
 	void fluid_recompute_visibility()
 	{
 		const xr_vector<R5FluidVolume>& volumes = r5_fluid_volumes();
@@ -911,14 +911,83 @@ bool r5_fluid_visible(u32 index)
 	return index < s_visible_flags.size() && s_visible_flags[index] != 0;
 }
 
-void r5_fluid_draw()
+namespace
 {
+	//	FireLUT capture gate. The census counts the volumetric draws that reach the raycast/composite pair in a
+	//	frame, split by simulation type, and records whether the fire transfer function reached the descriptor
+	//	set: the load-time "VK fluid: %u volumes" line proves only that a level declares fluid volumes, and the
+	//	texture existing in the archive proves less.
+	struct FluidCensus
+	{
+		u32 fire_draws = 0;
+		u32 fog_draws = 0;
+		bool lut_declared = false;
+		bool lut_loaded = false;
+	};
+	FluidCensus s_census; // the draws since the last r5_fluid_sorted()
+
+	//	On-change only, rate-limited to 1 Hz: a level with a steady fire volume says this once, and a level that
+	//	never draws fire reports fire_draws=0 rather than staying silent.
+	void fluid_report_census()
+	{
+		static u32 s_fire_draws = u32(-1);
+		static u32 s_fog_draws = u32(-1);
+		static int s_lut_declared = -1;
+		static int s_lut_loaded = -1;
+		static u32 s_fire_last = 0;
+		const bool changed = s_census.fire_draws != s_fire_draws || s_census.fog_draws != s_fog_draws ||
+			int(s_census.lut_declared) != s_lut_declared || int(s_census.lut_loaded) != s_lut_loaded;
+		if (changed && RenderDebug::Throttled(s_fire_last, 1000))
+		{
+			s_fire_draws = s_census.fire_draws;
+			s_fog_draws = s_census.fog_draws;
+			s_lut_declared = int(s_census.lut_declared);
+			s_lut_loaded = int(s_census.lut_loaded);
+			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+			    "VK fluid fire: fire_draws=%u fog_draws=%u lut=\"%s\" lut_declared=%d"
+			    " lut_loaded=%d raycast_ps=\"%s\" composite_ps=\"%s\"",
+			    s_census.fire_draws, s_census.fog_draws, "internal\\internal_firetransferfunction",
+			    s_census.lut_declared ? 1 : 0, s_census.lut_loaded ? 1 : 0,
+			    s_census.fire_draws ? "fluid_raycast_quad_fire" : "fluid_raycast_quad",
+			    s_census.fire_draws ? "fluid_raycastcopy_quad_fire" : "fluid_raycastcopy_quad");
+		}
+	}
+} // namespace
+
+void r5_fluid_sorted(xr_vector<R5FluidDraw>& out)
+{
+	out.clear();
 	if (!RImplementation.o.volumetricfog)
 		return;
 	const xr_vector<R5FluidVolume>& volumes = r5_fluid_volumes();
 	if (volumes.empty())
 		return;
-	if (!RImplementation.Target || !RImplementation.Target->rt_Position || !RImplementation.Target->rt_scene)
+	if (RenderDebug::Enabled())
+		fluid_report_census();
+	s_census = {};
+
+	for (u32 vi = 0, vn = u32(volumes.size()); vi < vn; ++vi)
+	{
+		if (!r5_fluid_visible(vi))
+			continue;
+		Fvector center, half_extent;
+		float radius;
+		fluid_world_bounds(volumes[vi].transform, center, radius, half_extent);
+		out.push_back({center.distance_to_sqr(Device.vCameraPosition), vi});
+	}
+	std::sort(out.begin(), out.end(),
+	          [](const R5FluidDraw& a, const R5FluidDraw& b) { return a.dist_sq > b.dist_sq; });
+}
+
+void r5_fluid_draw(u32 index)
+{
+	if (!RImplementation.Target || !RImplementation.Target->rt_Position)
+		return;
+	ID3DRenderTargetView* const target = RCache.get_RT(0);
+	const R5FluidVolume& volume = r5_fluid_volumes()[index];
+	ref_texture color_tex;
+	Fmatrix world_to_fluid;
+	if (!r5_fluid_sim_view(index, color_tex, world_to_fluid))
 		return;
 
 	if (!fluid_ensure_geom())
@@ -939,227 +1008,174 @@ void r5_fluid_draw()
 	                             ? g_pGamePersistent->Environment().CurrentEnv->far_plane
 	                             : 400.f;
 
-	//	FireLUT capture gate. The census below counts the volumetric draws that reach the raycast/composite
-	//	pair this frame, split by simulation type, and records whether the fire transfer function reached
-	//	the descriptor set: the load-time "VK fluid: %u volumes" line proves only that a level declares
-	//	fluid volumes, and the texture existing in the archive proves less.
-	u32 fire_draws = 0;
-	u32 fog_draws = 0;
-	bool lut_declared = false;
-	bool lut_loaded = false;
+	Fvector center, half_extent;
+	float radius;
+	fluid_world_bounds(volume.transform, center, radius, half_extent);
 
-	for (u32 vi = 0, vn = u32(volumes.size()); vi < vn; ++vi)
+	const bool is_fire = (R5FluidSettings::Fire == volume.settings.sim_type);
+	FluidTech& t_cast = is_fire ? s_t_raycast_fire : s_t_raycast_fog;
+	FluidTech& t_copy = is_fire ? s_t_raycastcopy_fire : s_t_raycastcopy_fog;
+
+	// CBlender_fluid_raydata::Compile case 0/1: back faces opaque (no blend, cull CW; dx10's own
+	// "Front" comment, kept literal). Front faces subtractive with the PER-CHANNEL split R4's comment
+	// spells out ("One Zero for color / One One for alpha, so patch dest color"): color ONE/ZERO, alpha
+	// ONE/ONE, BOTH ops REVSUBTRACT. Alpha MUST keep dst_alpha == ONE: it carries the dst-src
+	// back-minus-front ray interval, and a ZERO there degrades it to -src.
+	if (!fluid_tech_ready(s_t_raydata_back, "fluid_raydata_back", s_vs_raydata_back, s_vs_raydata_back_table,
+	                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE,
+	                       D3DCULL_CW, "r5_fluid_raydata_back", D3DBLEND_ZERO))
+		return;
+	if (!fluid_tech_ready(s_t_raydata_front, "fluid_raydata_front", s_vs_raydata_front, s_vs_raydata_front_table,
+	                       FALSE, FALSE, TRUE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_REVSUBTRACT,
+	                       D3DBLENDOP_REVSUBTRACT, TRUE, D3DCULL_CCW, "r5_fluid_raydata_front", D3DBLEND_ONE))
+		return;
+	// CBlender_fluid_raydata::Compile case 2: downsample, no blend,
+	// cull CCW.
+	if (!fluid_tech_ready(s_t_raydatacopy, "fluid_raydatacopy_quad", s_vs_raycast_quad, s_vs_raycast_quad_table,
+	                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE,
+	                       D3DCULL_CCW, "r5_fluid_raydatacopy", D3DBLEND_ZERO))
+		return;
+	// CBlender_fluid_raycast::Compile case 0: edge detect, no blend,
+	// cull NONE.
+	if (!fluid_tech_ready(s_t_edge, "fluid_edge_detect", s_vs_edge_detect, s_vs_edge_detect_table, FALSE, FALSE,
+	                       FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE, D3DCULL_NONE,
+	                       "r5_fluid_edge_detect", D3DBLEND_ZERO))
+		return;
+	// CBlender_fluid_raycast::Compile case 1/3: the raw raycast into
+	// its own offscreen target, no blend, cull CCW.
+	if (!fluid_tech_ready(t_cast, is_fire ? "fluid_raycast_quad_fire" : "fluid_raycast_quad", s_vs_raycast_quad,
+	                       s_vs_raycast_quad_table, FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO,
+	                       D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE, D3DCULL_CCW,
+	                       is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog", D3DBLEND_ZERO))
+		return;
+	// CBlender_fluid_raycast::Compile case 2/4: the scene composite, SRCALPHA/INVSRCALPHA, ztest and
+	// zwrite both false, colour write RGB only, cull CCW. dx10 reattaches the real depth buffer here
+	// only to keep its RT group valid and never tests against it, so this pass binds no depth at all.
+	if (!fluid_tech_ready(t_copy, is_fire ? "fluid_raycastcopy_quad_fire" : "fluid_raycastcopy_quad",
+	                       s_vs_raycast_quad, s_vs_raycast_quad_table, FALSE, FALSE, TRUE, D3DBLEND_SRCALPHA,
+	                       D3DBLEND_INVSRCALPHA, D3DBLENDOP_ADD, D3DBLENDOP_ADD, FALSE, D3DCULL_CCW,
+	                       is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog", D3DBLEND_INVSRCALPHA))
+		return;
+
+	Fmatrix wvp, inv_wvp;
+	float grid_scale;
+	Fvector4 eye_on_grid;
+	fluid_prepare_render_config(volume, wvp, inv_wvp, grid_scale, eye_on_grid);
+
+	Fvector4 diffuse_light;
+	fluid_calculate_lighting(volume, center, half_extent, diffuse_light);
+
+	auto push_cbuffer = [&](u32 rtw, u32 rth)
 	{
-		const R5FluidVolume& volume = volumes[vi];
+		RCache.set_c("RTWidth", float(rtw));
+		RCache.set_c("RTHeight", float(rth));
+		RCache.set_c("DiffuseLight", diffuse_light);
+		RCache.set_c("WorldViewProjection", wvp);
+		RCache.set_c("InvWorldViewProjection", inv_wvp);
+		RCache.set_c("ZNear", VIEWPORT_NEAR);
+		RCache.set_c("ZFar", far_plane);
+		RCache.set_c("gridDim", R5_FLUID_RENDER_DIM, R5_FLUID_RENDER_DIM, R5_FLUID_RENDER_DIM, 0.f);
+		RCache.set_c("recGridDim", 1.f / R5_FLUID_RENDER_DIM, 1.f / R5_FLUID_RENDER_DIM,
+		             1.f / R5_FLUID_RENDER_DIM, 0.f);
+		RCache.set_c("maxGridDim", R5_FLUID_RENDER_DIM);
+		RCache.set_c("gridScaleFactor", grid_scale);
+		RCache.set_c("eyeOnGrid", eye_on_grid);
+	};
 
-		ref_texture color_tex;
-		Fmatrix world_to_fluid;
-		if (!r5_fluid_sim_view(vi, color_tex, world_to_fluid))
-			continue;
+	// --- ComputeRayData: back faces, then front faces on top --------
+	fluid_set_rt(s_rt_raydata->pRT);
+	RenderScopeVK.ClearNextOpen("fluid raydata", 0.f);
+	RCache.set_VS(s_vs_raydata_back);
+	RCache.set_States(s_t_raydata_back.state);
+	RCache.set_PS((ID3DPixelShader*)s_t_raydata_back.ps, "r5_fluid_raydata_back");
+	RCache.set_Constants(&s_t_raydata_back.combined);
+	fluid_bind(s_t_raydata_back, {{"sceneDepthTex", scene_depth}});
+	RCache.set_Textures(s_t_raydata_back.tex);
+	push_cbuffer(w, h);
+	RCache.set_Geometry(s_box_geom);
+	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 12);
 
-		Fvector center, half_extent;
-		float radius;
-		fluid_world_bounds(volume.transform, center, radius, half_extent);
+	fluid_set_rt(s_rt_raydata->pRT);
+	RCache.set_VS(s_vs_raydata_front);
+	RCache.set_States(s_t_raydata_front.state);
+	RCache.set_PS((ID3DPixelShader*)s_t_raydata_front.ps, "r5_fluid_raydata_front");
+	RCache.set_Constants(&s_t_raydata_front.combined);
+	fluid_bind(s_t_raydata_front, {{"sceneDepthTex", scene_depth}});
+	RCache.set_Textures(s_t_raydata_front.tex);
+	push_cbuffer(w, h);
+	RCache.set_Geometry(s_box_geom);
+	RCache.Render(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 12);
 
-		// The same gate the sim loop applied before this volume's sim state advanced this frame
-		// (CRender::Render in r5_scene.cpp); see r5_fluid_visible in r5_fluid.h for the shared,
-		// per-frame-cached sphere+sector contract.
-		if (!r5_fluid_visible(vi))
-			continue;
+	// --- ComputeEdgeTexture: downsample, then Sobel edge detect -----
+	fluid_set_rt(s_rt_raydata_small->pRT);
+	RCache.set_VS(s_vs_raycast_quad);
+	RCache.set_States(s_t_raydatacopy.state);
+	RCache.set_PS((ID3DPixelShader*)s_t_raydatacopy.ps, "r5_fluid_raydatacopy");
+	RCache.set_Constants(&s_t_raydatacopy.combined);
+	fluid_bind(s_t_raydatacopy, {{"rayDataTex", s_rt_raydata->pTexture}});
+	RCache.set_Textures(s_t_raydatacopy.tex);
+	push_cbuffer(s_small_w, s_small_h);
+	RCache.set_Geometry(s_quad_geom);
+	RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
 
-		const bool is_fire = (R5FluidSettings::Fire == volume.settings.sim_type);
-		FluidTech& t_cast = is_fire ? s_t_raycast_fire : s_t_raycast_fog;
-		FluidTech& t_copy = is_fire ? s_t_raycastcopy_fire : s_t_raycastcopy_fog;
+	fluid_set_rt(s_rt_edge->pRT);
+	RCache.set_VS(s_vs_edge_detect);
+	RCache.set_States(s_t_edge.state);
+	RCache.set_PS((ID3DPixelShader*)s_t_edge.ps, "r5_fluid_edge_detect");
+	RCache.set_Constants(&s_t_edge.combined);
+	fluid_bind(s_t_edge, {{"rayDataTexSmall", s_rt_raydata_small->pTexture}});
+	RCache.set_Textures(s_t_edge.tex);
+	push_cbuffer(s_small_w, s_small_h);
+	RCache.set_Geometry(s_quad_geom);
+	RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
 
-		// CBlender_fluid_raydata::Compile case 0/1: back faces opaque (no blend, cull CW; dx10's own
-		// "Front" comment, kept literal). Front faces subtractive with the PER-CHANNEL split R4's comment
-		// spells out ("One Zero for color / One One for alpha, so patch dest color"): color ONE/ZERO, alpha
-		// ONE/ONE, BOTH ops REVSUBTRACT. Alpha MUST keep dst_alpha == ONE: it carries the dst-src
-		// back-minus-front ray interval, and a ZERO there degrades it to -src.
-		if (!fluid_tech_ready(s_t_raydata_back, "fluid_raydata_back", s_vs_raydata_back, s_vs_raydata_back_table,
-		                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE,
-		                       D3DCULL_CW, "r5_fluid_raydata_back", D3DBLEND_ZERO))
-			continue;
-		if (!fluid_tech_ready(s_t_raydata_front, "fluid_raydata_front", s_vs_raydata_front, s_vs_raydata_front_table,
-		                       FALSE, FALSE, TRUE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_REVSUBTRACT,
-		                       D3DBLENDOP_REVSUBTRACT, TRUE, D3DCULL_CCW, "r5_fluid_raydata_front", D3DBLEND_ONE))
-			continue;
-		// CBlender_fluid_raydata::Compile case 2: downsample, no blend,
-		// cull CCW.
-		if (!fluid_tech_ready(s_t_raydatacopy, "fluid_raydatacopy_quad", s_vs_raycast_quad, s_vs_raycast_quad_table,
-		                       FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE,
-		                       D3DCULL_CCW, "r5_fluid_raydatacopy", D3DBLEND_ZERO))
-			continue;
-		// CBlender_fluid_raycast::Compile case 0: edge detect, no blend,
-		// cull NONE.
-		if (!fluid_tech_ready(s_t_edge, "fluid_edge_detect", s_vs_edge_detect, s_vs_edge_detect_table, FALSE, FALSE,
-		                       FALSE, D3DBLEND_ONE, D3DBLEND_ZERO, D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE, D3DCULL_NONE,
-		                       "r5_fluid_edge_detect", D3DBLEND_ZERO))
-			continue;
-		// CBlender_fluid_raycast::Compile case 1/3: the raw raycast into
-		// its own offscreen target, no blend, cull CCW.
-		if (!fluid_tech_ready(t_cast, is_fire ? "fluid_raycast_quad_fire" : "fluid_raycast_quad", s_vs_raycast_quad,
-		                       s_vs_raycast_quad_table, FALSE, FALSE, FALSE, D3DBLEND_ONE, D3DBLEND_ZERO,
-		                       D3DBLENDOP_ADD, D3DBLENDOP_ADD, TRUE, D3DCULL_CCW,
-		                       is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog", D3DBLEND_ZERO))
-			continue;
-		// CBlender_fluid_raycast::Compile case 2/4: the scene composite, SRCALPHA/INVSRCALPHA, ztest and
-		// zwrite both false, colour write RGB only, cull CCW. dx10 reattaches the real depth buffer here
-		// only to keep its RT group valid and never tests against it, so this pass binds no depth at all.
-		if (!fluid_tech_ready(t_copy, is_fire ? "fluid_raycastcopy_quad_fire" : "fluid_raycastcopy_quad",
-		                       s_vs_raycast_quad, s_vs_raycast_quad_table, FALSE, FALSE, TRUE, D3DBLEND_SRCALPHA,
-		                       D3DBLEND_INVSRCALPHA, D3DBLENDOP_ADD, D3DBLENDOP_ADD, FALSE, D3DCULL_CCW,
-		                       is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog", D3DBLEND_INVSRCALPHA))
-			continue;
-
-		Fmatrix wvp, inv_wvp;
-		float grid_scale;
-		Fvector4 eye_on_grid;
-		fluid_prepare_render_config(volume, wvp, inv_wvp, grid_scale, eye_on_grid);
-
-		Fvector4 diffuse_light;
-		fluid_calculate_lighting(volume, center, half_extent, diffuse_light);
-
-		auto push_cbuffer = [&](u32 rtw, u32 rth)
-		{
-			RCache.set_c("RTWidth", float(rtw));
-			RCache.set_c("RTHeight", float(rth));
-			RCache.set_c("DiffuseLight", diffuse_light);
-			RCache.set_c("WorldViewProjection", wvp);
-			RCache.set_c("InvWorldViewProjection", inv_wvp);
-			RCache.set_c("ZNear", VIEWPORT_NEAR);
-			RCache.set_c("ZFar", far_plane);
-			RCache.set_c("gridDim", R5_FLUID_RENDER_DIM, R5_FLUID_RENDER_DIM, R5_FLUID_RENDER_DIM, 0.f);
-			RCache.set_c("recGridDim", 1.f / R5_FLUID_RENDER_DIM, 1.f / R5_FLUID_RENDER_DIM,
-			             1.f / R5_FLUID_RENDER_DIM, 0.f);
-			RCache.set_c("maxGridDim", R5_FLUID_RENDER_DIM);
-			RCache.set_c("gridScaleFactor", grid_scale);
-			RCache.set_c("eyeOnGrid", eye_on_grid);
-		};
-
-		// --- ComputeRayData: back faces, then front faces on top --------
-		fluid_set_rt(s_rt_raydata->pRT);
-		RenderScopeVK.ClearNextOpen("fluid raydata", 0.f);
-		RCache.set_VS(s_vs_raydata_back);
-		RCache.set_States(s_t_raydata_back.state);
-		RCache.set_PS((ID3DPixelShader*)s_t_raydata_back.ps, "r5_fluid_raydata_back");
-		RCache.set_Constants(&s_t_raydata_back.combined);
-		fluid_bind(s_t_raydata_back, {{"sceneDepthTex", scene_depth}});
-		RCache.set_Textures(s_t_raydata_back.tex);
-		push_cbuffer(w, h);
-		RCache.set_Geometry(s_box_geom);
-		RCache.Render(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 12);
-
-		fluid_set_rt(s_rt_raydata->pRT);
-		RCache.set_VS(s_vs_raydata_front);
-		RCache.set_States(s_t_raydata_front.state);
-		RCache.set_PS((ID3DPixelShader*)s_t_raydata_front.ps, "r5_fluid_raydata_front");
-		RCache.set_Constants(&s_t_raydata_front.combined);
-		fluid_bind(s_t_raydata_front, {{"sceneDepthTex", scene_depth}});
-		RCache.set_Textures(s_t_raydata_front.tex);
-		push_cbuffer(w, h);
-		RCache.set_Geometry(s_box_geom);
-		RCache.Render(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 12);
-
-		// --- ComputeEdgeTexture: downsample, then Sobel edge detect -----
-		fluid_set_rt(s_rt_raydata_small->pRT);
-		RCache.set_VS(s_vs_raycast_quad);
-		RCache.set_States(s_t_raydatacopy.state);
-		RCache.set_PS((ID3DPixelShader*)s_t_raydatacopy.ps, "r5_fluid_raydatacopy");
-		RCache.set_Constants(&s_t_raydatacopy.combined);
-		fluid_bind(s_t_raydatacopy, {{"rayDataTex", s_rt_raydata->pTexture}});
-		RCache.set_Textures(s_t_raydatacopy.tex);
-		push_cbuffer(s_small_w, s_small_h);
-		RCache.set_Geometry(s_quad_geom);
-		RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
-
-		fluid_set_rt(s_rt_edge->pRT);
-		RCache.set_VS(s_vs_edge_detect);
-		RCache.set_States(s_t_edge.state);
-		RCache.set_PS((ID3DPixelShader*)s_t_edge.ps, "r5_fluid_edge_detect");
-		RCache.set_Constants(&s_t_edge.combined);
-		fluid_bind(s_t_edge, {{"rayDataTexSmall", s_rt_raydata_small->pTexture}});
-		RCache.set_Textures(s_t_edge.tex);
-		push_cbuffer(s_small_w, s_small_h);
-		RCache.set_Geometry(s_quad_geom);
-		RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
-
-		// --- Draw: raycast into the offscreen target, then composite ----
-		FluidBinds binds = {
-			{"rayDataTex", s_rt_raydata->pTexture}, {"colorTex", color_tex}, {"jitterTex", s_jitter},
-		};
-		ref_texture fire_lut;
-		if (is_fire)
-		{
-			//	fluid_bind drops any name the compiled raycast shader does not declare, so "declared" is the
-			//	reflection answer and "loaded" is the live image behind the ref_texture. Both must hold for
-			//	the descriptor to carry the real transfer function; otherwise the fire raycast samples the
-			//	registry stand-in.
-			fire_lut = fluid_fire_lut();
-			binds.add("fireTransferFunction", fire_lut);
-			lut_declared = t_cast.combined.get("fireTransferFunction") != nullptr;
-			++fire_draws;
-		}
-		else
-			++fog_draws;
-
-		fluid_set_rt(s_rt_raycast->pRT);
-		RenderScopeVK.ClearNextOpen("fluid raycast", 0.f);
-		RCache.set_VS(s_vs_raycast_quad);
-		RCache.set_States(t_cast.state);
-		RCache.set_PS((ID3DPixelShader*)t_cast.ps, is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog");
-		RCache.set_Constants(&t_cast.combined);
-		fluid_bind(t_cast, binds);
-		RCache.set_Textures(t_cast.tex);
-		push_cbuffer(s_small_w, s_small_h);
-		RCache.set_Geometry(s_quad_geom);
-		RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
-		if (is_fire)
-			lut_loaded = fire_lut && fire_lut->surface_get_raw() != nullptr;
-
-		//	The copy pass reads everything the raycast did plus its two results.
-		binds.add("rayCastTex", s_rt_raycast->pTexture);
-		binds.add("edgeTex", s_rt_edge->pTexture);
-
-		fluid_set_rt(RImplementation.Target->rt_scene->pRT);
-		RCache.set_VS(s_vs_raycast_quad);
-		RCache.set_States(t_copy.state);
-		RCache.set_PS((ID3DPixelShader*)t_copy.ps, is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog");
-		RCache.set_Constants(&t_copy.combined);
-		fluid_bind(t_copy, binds);
-		RCache.set_Textures(t_copy.tex);
-		push_cbuffer(w, h);
-		RCache.set_Geometry(s_quad_geom);
-		RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
-	}
-
-	//	FireLUT capture gate, census line. On-change only, rate-limited to 1 Hz: a level with a steady fire
-	//	volume says this once, and a level that never draws fire reports fire_draws=0 rather than staying
-	//	silent.
-	if (RenderDebug::Enabled())
+	// --- Draw: raycast into the offscreen target, then composite ----
+	FluidBinds binds = {
+		{"rayDataTex", s_rt_raydata->pTexture}, {"colorTex", color_tex}, {"jitterTex", s_jitter},
+	};
+	ref_texture fire_lut;
+	if (is_fire)
 	{
-		static u32 s_fire_draws = u32(-1);
-		static u32 s_fog_draws = u32(-1);
-		static int s_lut_declared = -1;
-		static int s_lut_loaded = -1;
-		static u32 s_fire_last = 0;
-		const bool changed = fire_draws != s_fire_draws || fog_draws != s_fog_draws ||
-			int(lut_declared) != s_lut_declared || int(lut_loaded) != s_lut_loaded;
-		if (changed && RenderDebug::Throttled(s_fire_last, 1000))
-		{
-			s_fire_draws = fire_draws;
-			s_fog_draws = fog_draws;
-			s_lut_declared = int(lut_declared);
-			s_lut_loaded = int(lut_loaded);
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			    "VK fluid fire: fire_draws=%u fog_draws=%u lut=\"%s\" lut_declared=%d"
-			    " lut_loaded=%d raycast_ps=\"%s\" composite_ps=\"%s\"",
-			    fire_draws, fog_draws, "internal\\internal_firetransferfunction",
-			    lut_declared ? 1 : 0, lut_loaded ? 1 : 0,
-			    fire_draws ? "fluid_raycast_quad_fire" : "fluid_raycast_quad",
-			    fire_draws ? "fluid_raycastcopy_quad_fire" : "fluid_raycastcopy_quad");
-		}
+		//	fluid_bind drops any name the compiled raycast shader does not declare, so "declared" is the
+		//	reflection answer and "loaded" is the live image behind the ref_texture. Both must hold for
+		//	the descriptor to carry the real transfer function; otherwise the fire raycast samples the
+		//	registry stand-in.
+		fire_lut = fluid_fire_lut();
+		binds.add("fireTransferFunction", fire_lut);
+		s_census.lut_declared = t_cast.combined.get("fireTransferFunction") != nullptr;
+		++s_census.fire_draws;
 	}
+	else
+		++s_census.fog_draws;
+
+	fluid_set_rt(s_rt_raycast->pRT);
+	RenderScopeVK.ClearNextOpen("fluid raycast", 0.f);
+	RCache.set_VS(s_vs_raycast_quad);
+	RCache.set_States(t_cast.state);
+	RCache.set_PS((ID3DPixelShader*)t_cast.ps, is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog");
+	RCache.set_Constants(&t_cast.combined);
+	fluid_bind(t_cast, binds);
+	RCache.set_Textures(t_cast.tex);
+	push_cbuffer(s_small_w, s_small_h);
+	RCache.set_Geometry(s_quad_geom);
+	RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
+	if (is_fire)
+		s_census.lut_loaded = fire_lut && fire_lut->surface_get_raw() != nullptr;
+
+	//	The copy pass reads everything the raycast did plus its two results.
+	binds.add("rayCastTex", s_rt_raycast->pTexture);
+	binds.add("edgeTex", s_rt_edge->pTexture);
+
+	fluid_set_rt(target);
+	RCache.set_VS(s_vs_raycast_quad);
+	RCache.set_States(t_copy.state);
+	RCache.set_PS((ID3DPixelShader*)t_copy.ps, is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog");
+	RCache.set_Constants(&t_copy.combined);
+	fluid_bind(t_copy, binds);
+	RCache.set_Textures(t_copy.tex);
+	push_cbuffer(w, h);
+	RCache.set_Geometry(s_quad_geom);
+	RCache.Render(D3DPT_TRIANGLESTRIP, 0, 2);
 }
 
 void r5_fluid_draw_shutdown()

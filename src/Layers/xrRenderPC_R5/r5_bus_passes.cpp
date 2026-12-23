@@ -411,7 +411,7 @@ void bus_pass_time(bus_pass_run& r, Fvector4& t, bool note = true)
 // frame has none. At the scene stage it is rt_scene, the combined scene before the bloom. At the
 // post stage it is rt_pp, the image after the final combine and the lens flares that the actor
 // post-process presents: it holds that image only on a frame that routed the final combine
-// through rt_pp (CRenderTarget::pp_begin, which r5_bus_post_needs_image asks for).
+// through rt_pp (CRenderTarget::pp_begin).
 CRT* bus_scene(u32 stage)
 {
 	CRenderTarget* T = RImplementation.Target;
@@ -566,15 +566,6 @@ BOOL bus_geom_ensure()
 	return TRUE;
 }
 } // namespace
-
-bool r5_bus_post_needs_image()
-{
-	const bool svp = Device.m_SecondViewport.IsSVPFrame();
-	for (const bus_pass_run& r : g_runs[ShaderBus::stage_post])
-		if (r.spec.enabled && (!svp || r.spec.svp) && (r.reads_image || r.engine == engine_scene))
-			return true;
-	return false;
-}
 
 void r5_bus_passes_release()
 {

@@ -357,6 +357,11 @@ void CRender::add_SkeletonWallmark(const Fmatrix* xf, IKinematics* obj, IWallMar
 		                                        start, dir, size, ttl, ignore_opt);
 }
 
+void CRender::add_SkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm)
+{
+	m_wallmarks_engine->AddSkeletonWallmark(std::move(wm));
+}
+
 void CRender::remove_SkeletonWallmarksFromObject(IKinematics* obj)
 {
 	m_wallmarks_engine->RemoveSkeletonWallmarksFromObject(static_cast<CKinematics*>(obj));
@@ -392,7 +397,7 @@ void CRender::reset_begin()
 void CRender::reset_end()
 {
 	//	The reset bracket's CreateSwapchain re-decided HDR10 (it re-reads r4_hdr10_on on a full rebuild), so re-derive
-	//	o.dx11_hdr10 before the new CRenderTarget reads it: every target format, the hdr10 targets and the pp_begin claim key on it.
+	//	o.dx11_hdr10 before the new CRenderTarget reads it: every target format and the hdr10 targets key on it.
 	r5_refresh_hdr10_option();
 	//	Two-step as in create(): Create() reads the post-reset Device.dwWidth/dwHeight.
 	r5_refuse_upscaler_without_sss();

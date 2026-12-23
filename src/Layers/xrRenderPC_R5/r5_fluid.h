@@ -123,8 +123,8 @@ const xr_vector<R5FluidVolume>& r5_fluid_volumes();
 //
 // The R5-native match is a per-volume test: world-space bounding sphere vs RImplementation.ViewBase, AND
 // volume.sector_id reachable from RImplementation.pLastSector via TraverseSectors. It is shared so the
-// sim loop (CRender::Render in r5_scene.cpp, ahead of the draw call in frame order) gates identically to
-// the draw call. Cached per Device.dwFrame: the first caller each frame (always the sim loop) pays the
+// sim loop (CRender::Render in r5_scene.cpp, ahead of the draws in frame order) gates identically to
+// r5_fluid_sorted(). Cached per Device.dwFrame: the first caller each frame (always the sim loop) pays the
 // TraverseSectors walk once; every later call is a flag lookup. Also tallies this frame's visible/culled
 // counts for the RenderDebug::Enabled() fluid summary.
 bool r5_fluid_visible(u32 index);
@@ -178,22 +178,28 @@ void r5_fluid_sim_shutdown();
 // one on every r5_fluid_update() call.
 BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color, Fmatrix& out_world_to_fluid);
 
-// The raycast draw entry point, ported from xrRenderDX10/3DFluid's dx103DFluidRenderer (Draw/
-// ComputeRayData/ComputeEdgeTexture/CalculateLighting/PrepareCBuffer) with the pass/state table from that
-// layer's fluid raydata and raycast blenders. Iterates r5_fluid_volumes() (index-aligned with
-// r5_fluid_sim_view above); gated on RImplementation.o.volumetricfog, a non-empty volume list, and per
-// volume: r5_fluid_sim_view returning ready, ViewBase frustum containment, and the volume's sector_id
-// reachable from the camera's current sector this frame. Called from
-// CRenderTarget::phase_volumetric_spot (r5_rendertarget_accum.cpp), the forward/blended stage after
-// opaque that matches R4's dx103DFluidVolume::Render() timing, unconditionally and ahead of that
-// function's own m_vol_spot_ready gate, so a volumetric-spot-disabled frame does not also silence fog
-// volumes.
-void r5_fluid_draw();
+// One volume to composite: its index in r5_fluid_volumes() and the squared camera distance to the centre of its
+// world-space bounds.
+struct R5FluidDraw
+{
+	float dist_sq;
+	u32 index;
+};
+
+// This frame's drawable volumes (r5_fluid_visible, under RImplementation.o.volumetricfog), farthest first: the
+// order R4's strict-sorted list draws them in.
+void r5_fluid_sorted(xr_vector<R5FluidDraw>& out);
+
+// Composites volume `index` into the colour target bound at slot 0, ported from xrRenderDX10/3DFluid's
+// dx103DFluidRenderer (Draw/ComputeRayData/ComputeEdgeTexture/CalculateLighting/PrepareCBuffer) with the
+// pass/state table from that layer's fluid raydata and raycast blenders. A volume whose r5_fluid_sim_view is
+// not ready draws nothing. Leaves its own targets and states bound: the caller rebinds. Called from
+// CRender::render_scene_forward among the strict-sorted entries.
+void r5_fluid_draw(u32 index);
 
 // Process-lifetime teardown for r5_fluid.cpp's own static draw-pipeline objects (shader modules, states,
 // geometry, render targets, jitter texture). Called from r5_fluid_sim_shutdown() above rather than its
-// own CRenderTarget::Destroy() site: this file pair reaches r5_rendertarget_accum.cpp only through the
-// phase_volumetric_spot draw call.
+// own CRenderTarget::Destroy() site.
 void r5_fluid_draw_shutdown();
 
 // One compile path for every mounted shader this file pair draws with, defined in r5_fluid.cpp and shared

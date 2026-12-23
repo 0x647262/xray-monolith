@@ -500,7 +500,7 @@ public:
 
 	//	The actor post-process hand-off buffer, R4's rt_Color in its PP_Complex arm
 	//	(r4_rendertarget_phase_combine.cpp: `if (PP_Complex) u_setrt(rt_Color, 0, 0, HW.pBaseZB)`).
-	//	Bound only on frames where an effector is live; see CRenderTarget::pp_begin. Dedicated rather
+	//	Written on every frame pp_begin claims. Dedicated rather
 	//	than borrowed, like rt_rain_patch: the obvious donor, rt_bloom_src, is dead by combine_2 time
 	//	only as long as nothing later in the chain reuses it.
 	ref_rt rt_pp;
@@ -746,7 +746,7 @@ public:
 	void phase_combine_final();
 
 	//	Asked by phase_combine_final, at the one point where it decides which
-	//	image it is writing into. TRUE means an effector is live AND the pass
+	//	image it is writing into. TRUE means the pass
 	//	below is compiled, so combine_2's output must go to rt_pp instead of the
 	//	swapchain. Answering here rather than inside phase_pp is what makes the
 	//	redirect safe: a shader that failed to compile can never leave the frame
@@ -757,8 +757,7 @@ public:
 	//	process - duality, blur, gray, noise, colour base/gray/add - read off
 	//	rt_pp and written to the swapchain. R4's slot exactly: AFTER combine_2
 	//	and after the lens flares, so everything that draws into the LDR frame
-	//	is affected. No-ops unless pp_begin claimed the frame, so an idle
-	//	effector list costs nothing - not a pass, not a target bind.
+	//	is affected. No-ops unless pp_begin claimed the frame.
 	void phase_pp();
 
 	//	R4 runs seven separate phase functions between bloom and SMAA; R5 collapses them to one call
@@ -1227,9 +1226,8 @@ private:
 	BOOL m_pp_ready = FALSE;
 	BOOL m_pp_failed = FALSE;
 	//	Set by pp_begin on frames it redirected combine_2, cleared by phase_pp
-	//	once it has drawn. A latch, not a re-evaluated predicate: the effector
-	//	state can change between the two calls (the engine writes it from the
-	//	camera update), and the two must never disagree about where the frame is.
+	//	once it has drawn. A latch, not a re-evaluated predicate: the two calls
+	//	must never disagree about where the frame is.
 	BOOL m_pp_active = FALSE;
 
 	//	Target-availability latch: the blur/pp-bloom targets exist (decided at Create), as

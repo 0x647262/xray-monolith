@@ -365,9 +365,10 @@ void CRender::render_scene_distort()
 			apply_lmaterial();
 			//	DistortEntry carries distSQ (every push site sets it from the same ssa-discard distance the
 			//	collecting walk already computed), converted to ssa here like every other call site.
-			r5_vk_demand_touch_element0(d->e, d->v->vis.sphere.R * d->v->vis.sphere.R / (d->distSQ + EPS),
+			const float ssa = d->v->vis.sphere.R * d->v->vis.sphere.R / (d->distSQ + EPS);
+			r5_vk_demand_touch_element0(d->e, ssa,
 			    r5_vk_demand_flags_for(d->v, d->e) | (hud_phase ? vkDemandHUD : 0), EVkDemandPath::Distort);
-			d->v->Render(1.f);
+			d->v->Render(calcLOD(ssa, d->v->vis.sphere.R));
 		}
 		if (hud_phase)
 			rmNormal();
@@ -430,11 +431,9 @@ void CRender::render_scene_water(bool ice)
 		if (Target->s_ssfx_water._get())
 			ssfx_e = &*Target->s_ssfx_water->E[0];
 	}
-	//	R4 sorts mapWater ascending by its distSQ key before the drain; the ice draw here is that drain (and
-	//	clears the list). The ordinary water path stays unsorted.
-	if (ice)
-		std::sort(m_water.begin(), m_water.end(),
-		    [](const WaterEntry& a, const WaterEntry& b) { return a.distSQ < b.distSQ; });
+	//	R4 sorts mapWater ascending by its distSQ key before either drain.
+	std::sort(m_water.begin(), m_water.end(),
+	    [](const WaterEntry& a, const WaterEntry& b) { return a.distSQ < b.distSQ; });
 	for (const WaterEntry& w : m_water)
 	{
 		//	Fallback is the per-visual element: neither renderer fills this list with o.ssfx_water clear, so the only way here
@@ -449,9 +448,9 @@ void CRender::render_scene_water(bool ice)
 		//	Stamped for the element actually BOUND: the demand controller is a "these textures are being
 		//	sampled" signal, and the override samples a different set from the per-visual element it
 		//	replaces.
-		r5_vk_demand_touch_element0(e, w.v->vis.sphere.R * w.v->vis.sphere.R / (w.distSQ + EPS),
-		    r5_vk_demand_flags_for(w.v, e), EVkDemandPath::Water);
-		w.v->Render(1.f);
+		const float ssa = w.v->vis.sphere.R * w.v->vis.sphere.R / (w.distSQ + EPS);
+		r5_vk_demand_touch_element0(e, ssa, r5_vk_demand_flags_for(w.v, e), EVkDemandPath::Water);
+		w.v->Render(calcLOD(ssa, w.v->vis.sphere.R));
 	}
 	//	R4's drain ends with mapWater.clear(): after the Part-0 ice draw nothing is left for the water SSR,
 	//	the water blur/waves passes or the forward water slot.
@@ -460,9 +459,10 @@ void CRender::render_scene_water(bool ice)
 	RCache.set_xform_world(Fidentity);
 }
 
-//	Self-illuminated elements drawn into the light accumulator, mirroring R4's DEFER_SELF_ILLUM block (r4_R_render.cpp):
-//	the E[4] elements add their colour on top of the dynamic lights phase_accumulate just wrote, and the composite reads
-//	the sum in the same frame. The elements carry their own blend state (additive), so set_Element is all the pass needs.
+//	Self-illuminated elements drawn into the light accumulator at R4's DEFER_SELF_ILLUM slot (r4_R_render.cpp): after the
+//	sun and ahead of the local lights. The E[4] elements carry their own blend state, which is opaque unless the script
+//	sets one, so local light reaches a self-lit surface only when it is accumulated afterwards. Runs once a frame:
+//	phase_accumulate draws it in that slot, and render_lighting calls again for a frame whose accumulate did not run.
 //	R4 also calls set_Stencil(ALWAYS/REPLACE, ref 0x01) at this site, but the REPLACE never executes: set_Stencil only
 //	mutates dx10StateManager's pending depth-stencil DESC, and SetDepthStencilState clears m_bDSSChanged before its
 //	pointer compare, so the first emissive element's set_Element drops it; only the stencil REFERENCE survives. R5
@@ -474,6 +474,10 @@ void CRender::render_scene_water(bool ice)
 //	render_scene_distort.
 void CRender::render_scene_emissive()
 {
+	if (m_emissive_frame == Device.dwFrame)
+		return;
+	m_emissive_frame = Device.dwFrame;
+	R5_PHASE(R5P_emissive);
 	m_emissive_drawn = 0;
 	m_emissive_collected = (u32)m_emissive.size();
 	//	R4's second r_dsgraph_render_emissive call (into rt_ssfx_bloom_emissive) runs under `if (o.ssfx_bloom)` alone and
@@ -527,7 +531,7 @@ void CRender::render_scene_emissive()
 				//	computed (see EmissiveEntry).
 				r5_vk_demand_touch_element0(em.e, em.ssa,
 				    r5_vk_demand_flags_for(em.v, em.e) | vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
-				em.v->Render(1.f);
+				em.v->Render(calcLOD(em.ssa, em.v->vis.sphere.R));
 			}
 			if (hud_pass)
 				rmNormal();
@@ -563,9 +567,8 @@ void CRender::render_scene_emissive()
 	RCache.set_xform_world(Fidentity);
 	//	World entries first under the world projection, then HUD entries under theirs, as in render_scene_distort. R4's
 	//	r_dsgraph_render_emissive drains three independently sorted lists (static, dynamic, mapHUDSorted.Emissive) rather
-	//	than this single insertion-order pass. Deliberate non-port: every element writes through the SAME additive blend
-	//	state into rt_Accumulator, and additive blending is commutative, so no draw order changes a pixel (unlike Distort,
-	//	where overlapping non-blended writes overwrite, and Wmark, which has its own phase).
+	//	than this single insertion-order pass. Deliberate non-port: only the surface that owns a pixel's depth passes the
+	//	depth test, so the order between entries does not change it.
 	//	em.cam entries are EXCLUDED from both passes below: R4's cam-attached emissive bucket (mapCamAttachedSorted.
 	//	Emissive) is filled but has no consumer. The entries still land in m_emissive and count toward
 	//	m_emissive_collected, so the collected/drawn gap shows in the scene report, but neither hud_pass draws them.
@@ -600,7 +603,7 @@ void CRender::render_scene_emissive()
 			//	computed.
 			r5_vk_demand_touch_element0(em.e, em.ssa,
 			    r5_vk_demand_flags_for(em.v, em.e) | vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
-			em.v->Render(1.f);
+			em.v->Render(calcLOD(em.ssa, em.v->vis.sphere.R));
 			++m_emissive_drawn;
 		}
 		if (hud_pass)
@@ -663,9 +666,30 @@ void CRender::render_scene_forward()
 		fade_portals_render();
 		render_renderable_ui();
 	};
+	const auto dist_sq = [](const ForwardEntry& f)
+	{
+		Fvector c;
+		f.xform.transform_tiny(c, f.v->vis.sphere.P);
+		return c.distance_to_sqr(Device.vCameraPosition);
+	};
+	//	R4's fluid volume is a strict-sorted static visual (shader "fluid3d_stub", sorting(2, true)), so it draws back to
+	//	front among the static strict entries and ahead of every dynamic one. A volume draw changes targets, so the
+	//	forward set is rebound after each.
+	static xr_vector<R5FluidDraw> s_fluids;
+	r5_fluid_sorted(s_fluids);
+	size_t fluid_next = 0;
+	const auto draw_fluids = [&](float min_dist_sq)
+	{
+		for (; fluid_next < s_fluids.size() && s_fluids[fluid_next].dist_sq >= min_dist_sq; ++fluid_next)
+		{
+			r5_fluid_draw(s_fluids[fluid_next].index);
+			Target->phase_forward_begin(TRUE);
+		}
+	};
 	if (m_forward.empty())
 	{
 		between_queue1_and_sorted();
+		draw_fluids(0.f);
 		//	No forward geometry, so no hud_pass==1 walk to hang the HUD UI on: draw it here, its only call on
 		//	this path.
 		r5_render_hud_ui3d();
@@ -680,18 +704,17 @@ void CRender::render_scene_forward()
 	//	and is not stable there either) that differs only where two non-strict blended elements overlap. Non-strict then
 	//	strict is R4's order. Back to front for the strict tail is what bStrictB2F means: these elements test depth but do
 	//	not write it, so draw order alone resolves two blended layers (unsorted, a weapon lens and its reticle can land in
-	//	either order). Distance is to the visual's bounding-sphere centre in world space.
+	//	either order). Distance is to the visual's bounding-sphere centre in world space. R4 drains its static strict list,
+	//	then its dynamic one (r_dsgraph_render_sorted); only the static walk files entries without an object.
 	const auto strict_begin =
 		std::stable_partition(m_forward.begin(), m_forward.end(),
 		                      [](const ForwardEntry& f) { return !f.e->flags.bStrictB2F; });
 	std::sort(strict_begin, m_forward.end(),
-	          [](const ForwardEntry& a, const ForwardEntry& b)
+	          [&](const ForwardEntry& a, const ForwardEntry& b)
 	          {
-		          Fvector ca, cb;
-		          a.xform.transform_tiny(ca, a.v->vis.sphere.P);
-		          b.xform.transform_tiny(cb, b.v->vis.sphere.P);
-		          return ca.distance_to_sqr(Device.vCameraPosition) >
-		                 cb.distance_to_sqr(Device.vCameraPosition);
+		          if (!a.robj != !b.robj)
+			          return !a.robj;
+		          return dist_sq(a) > dist_sq(b);
 	          });
 
 	//	Census: fade_portals_render() below clears m_faded_portals the moment it drains it, so the count is
@@ -712,7 +735,10 @@ void CRender::render_scene_forward()
 			//	Still run the queue-1 to sorted span at its R4 slot even when this hud_pass has nothing else
 			//	to draw (see the m_forward.empty() early return above).
 			if (hud_pass == 0)
+			{
 				between_queue1_and_sorted();
+				draw_fluids(0.f);
+			}
 			continue;
 		}
 		CHudInitializer hud_xform(hud_pass != 0);
@@ -736,7 +762,7 @@ void CRender::render_scene_forward()
 			apply_lmaterial();
 			//	Forward stash drain. f.ssa is the admission ssa the collecting walk already computed.
 			r5_vk_demand_touch_element0(f.e, f.ssa, r5_vk_demand_flags_for(f.v, f.e) | (f.hud ? vkDemandHUD : 0), EVkDemandPath::Forward);
-			f.v->Render(1.f);
+			f.v->Render(calcLOD(f.ssa, f.v->vis.sphere.R));
 		};
 		for (auto it = m_forward.begin(); it != strict_begin; ++it)
 		{
@@ -752,74 +778,32 @@ void CRender::render_scene_forward()
 			const ForwardEntry& f = *it;
 			if (BOOL(hud_pass) != f.hud || f.cam)
 				continue;
+			//	Every volume precedes the first dynamic entry
+			if (!hud_pass)
+				draw_fluids(f.robj ? 0.f : dist_sq(f));
 			draw_entry(f);
 		}
 		if (hud_pass)
 			rmNormal();
+		else
+			draw_fluids(0.f);
 	}
 
-	//	Third bucket: non-strict-B2F eSA_CamAttached visuals whose element is forward class (iPriority/2 != 0). R4 draws
-	//	every non-strict cam-attached visual in the G-buffer HUD pass, but a forward-class pixel shader writes one output
-	//	and cannot draw into the four-attachment G-buffer scope, so these draw in this LDR pass under the CAM projection
-	//	(add_Dynamic runs under HUD's). Deferred ones (iPriority/2 == 0) take r5_render_cam_deferred. A nested
-	//	CHudInitializer(2) equals R4's SetCamMode flip: set() snapshots the caller's matrices at construction and
-	//	SetDefaultMode() restores them.
-	//	R4's mapCamAttached drain sorts ascending on sortKey = distSQ, so front-to-back, the opposite of the fourth bucket;
-	//	sorted over a scratch pointer list so the strict-B2F partition above stays untouched. Single pass: R4 calls
-	//	set_Element with its default pass 0 too, so a multi-pass cam-attached shader shows only its first pass there as well.
-	{
-		static xr_vector<const ForwardEntry*> s_cam_plain;
-		s_cam_plain.clear();
-		for (const ForwardEntry& f : m_forward)
-			if (f.cam && !f.e->flags.bStrictB2F)
-				s_cam_plain.push_back(&f);
-		if (!s_cam_plain.empty())
-		{
-			std::sort(s_cam_plain.begin(), s_cam_plain.end(),
-			          [](const ForwardEntry* a, const ForwardEntry* b)
-			          {
-				          Fvector ca, cb;
-				          a->xform.transform_tiny(ca, a->v->vis.sphere.P);
-				          b->xform.transform_tiny(cb, b->v->vis.sphere.P);
-				          return ca.distance_to_sqr(Device.vCameraPosition) <
-				                 cb.distance_to_sqr(Device.vCameraPosition);
-			          });
-			CHudInitializer cam_plain_xform(2);
-			rmNear();
-			for (const ForwardEntry* f : s_cam_plain)
-			{
-				//	Own field of view; the cam bracket already holds the near range.
-				CCustomFOVInitializer fov_projection(f->fov);
-				RCache.set_xform_world(f->xform);
-				RCache.set_Element(f->e);
-				apply_object(f->robj);
-				apply_lmaterial();
-				//	Cam-attached forward bucket. f->ssa is the admission ssa the collecting walk already
-				//	computed. Flagged HUD like the plain forward drain's f.hud entries: CHudInitializer(2) is the
-				//	CAM projection, HUD-adjacent (weapon-attached script effects).
-				r5_vk_demand_touch_element0(f->e, f->ssa, r5_vk_demand_flags_for(f->v, f->e) | vkDemandHUD, EVkDemandPath::Forward);
-				f->v->Render(1.f);
-			}
-			rmNormal();
-		}
-	}
-
-	//	Fourth bucket: eSA_CamAttached attachments whose element IS strict-B2F (R4's mapCamAttachedSorted.Sorted slot, the
-	//	tail of r_dsgraph_render_sorted after the sorted HUD). They carry hud==TRUE too (RenderCamAttached holds
-	//	set_HUD(TRUE)) but need the CAM projection, so they are excluded from the hud pass above and drawn under
-	//	CHudInitializer(2) (the int overload, which alone reaches SetCamMode). bStrictB2F is checked alongside cam because
-	//	the bucket above shares the cam flag for its non-strict entries; without it every plain cam entry would draw twice.
+	//	Third bucket: eSA_CamAttached attachments, all strict-B2F here (R4's mapCamAttachedSorted.Sorted slot, the tail of
+	//	r_dsgraph_render_sorted after the sorted HUD; the non-strict ones draw in r5_render_cam_deferred). They carry
+	//	hud==TRUE too (RenderCamAttached holds set_HUD(TRUE)) but need the CAM projection, so they are excluded from the hud
+	//	pass above and drawn under CHudInitializer(2) (the int overload, which alone reaches SetCamMode).
 	{
 		bool any_cam = false;
 		for (const ForwardEntry& f : m_forward)
-			if (f.cam && f.e->flags.bStrictB2F) { any_cam = true; break; }
+			if (f.cam) { any_cam = true; break; }
 		if (any_cam)
 		{
 			CHudInitializer cam_xform(2);
 			rmNear();
 			for (const ForwardEntry& f : m_forward)
 			{
-				if (!f.cam || !f.e->flags.bStrictB2F)
+				if (!f.cam)
 					continue;
 				//	Own field of view; the cam bracket already holds the near range.
 				CCustomFOVInitializer fov_projection(f.fov);
@@ -827,10 +811,10 @@ void CRender::render_scene_forward()
 				RCache.set_Element(f.e);
 				apply_object(f.robj);
 				apply_lmaterial();
-				//	Cam-attached strict-B2F forward bucket. f.ssa, HUD-flagged as in the plain cam bucket
-				//	above.
+				//	Cam-attached forward bucket. f.ssa is the admission ssa the collecting walk already computed.
+				//	Flagged HUD: CHudInitializer(2) is the CAM projection, HUD-adjacent.
 				r5_vk_demand_touch_element0(f.e, f.ssa, r5_vk_demand_flags_for(f.v, f.e) | vkDemandHUD, EVkDemandPath::Forward);
-				f.v->Render(1.f);
+				f.v->Render(calcLOD(f.ssa, f.v->vis.sphere.R));
 			}
 			rmNormal();
 		}
@@ -843,7 +827,7 @@ void CRender::render_scene_forward()
 	static u32 s_fwd_last = 0;
 	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_fwd_last, 10000))
 	{
-		u32 world = 0, hud = 0, cam_imm = 0, cam_sorted = 0, water_drawn = 0;
+		u32 world = 0, hud = 0, cam = 0, water_drawn = 0;
 		//	Count unique water visuals (entries with distinct v pointers). Small fixed-size table because
 		//	this runs inside a wall-clock gate and the list is bounded per frame. Unique ~ total means
 		//	distinct tiles; unique << total means repeated draws.
@@ -852,10 +836,9 @@ void CRender::render_scene_forward()
 		for (const ForwardEntry& f : m_forward)
 		{
 			//	Cam is checked first: cam entries carry hud==TRUE too (see ForwardEntry), so this must stay an if/else-if chain or a
-			//	cam entry counts in both buckets. Immediate (non-strict-B2F) and sorted (strict-B2F tail) draw at different frame
-			//	positions, hence separate counts.
+			//	cam entry counts in both buckets.
 			if (f.cam)
-				f.e->flags.bStrictB2F ? ++cam_sorted : ++cam_imm;
+				++cam;
 			else if (f.hud)
 				++hud;
 			else
@@ -871,10 +854,10 @@ void CRender::render_scene_forward()
 			}
 		}
 		const Fvector4& hp = g_pGamePersistent->m_pGShaderConstants->hud_params;
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK forward: %u world, %u hud, %u cam (%u imm, %u sorted) | water %u drawn (%u unique visuals) | "
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK forward: %u world, %u hud, %u cam | water %u drawn (%u unique visuals) | "
 		    "screen_res %ux%u | hud_params %.4f %.4f %.4f %.4f | "
 		    "heap-pressure mip skip %u | fade portals %u",
-		    world, hud, cam_imm + cam_sorted, cam_imm, cam_sorted, water_drawn, water_unique,
+		    world, hud, cam, water_drawn, water_unique,
 		    Device.dwWidth, Device.dwHeight, hp.x, hp.y, hp.z, hp.w,
 		    HWVK.HeapPressureSkip(), fade_portals_drained);
 
@@ -908,7 +891,7 @@ void CRender::render_scene_forward()
 	}
 	//	Shader bus object masks, forward and sorted world meshes into the coverage targets, then forward HUD
 	//	meshes under the HUD projection (R4's r_dsgraph_render_bus_forward; the HUD part extends it to the
-	//	HUD entries R5 keeps in this list). Cam-attached entries redrew above.
+	//	strict HUD entries R5 keeps in this list). Cam-attached entries redrew above.
 	if (g_r5_bus_forward)
 	{
 		bool hud_any = false;
@@ -916,8 +899,8 @@ void CRender::render_scene_forward()
 			if (!f.cam && r5_bus_mask_wants_forward(f.bus_tag))
 			{
 				hud_any = hud_any || f.hud;
-				r5_bus_mask_capture(f.hud ? R5_BUSMASK_FORWARD_HUD : R5_BUSMASK_FORWARD, f.v, f.e, f.xform, f.robj, 1.f,
-				                    f.fov, f.bus_tag);
+				r5_bus_mask_capture(f.hud ? R5_BUSMASK_FORWARD_HUD : R5_BUSMASK_FORWARD, f.v, f.e, f.xform, f.robj,
+				                    calcLOD(f.ssa, f.v->vis.sphere.R), f.fov, f.bus_tag);
 			}
 		if (hud_any)
 		{
@@ -964,7 +947,7 @@ static void r5_render_cam_deferred()
 		RImplementation.apply_object(f.robj);
 		RImplementation.apply_lmaterial();
 		r5_vk_demand_touch_element0(f.e, f.ssa, r5_vk_demand_flags_for(f.v, f.e) | vkDemandHUD, EVkDemandPath::Dynamic);
-		f.v->Render(1.f);
+		f.v->Render(calcLOD(f.ssa, f.v->vis.sphere.R));
 	}
 	//	Shader bus object mask: the same draws into the mask target under this projection, first pass only
 	//	like the colour draw above (R4's r_dsgraph_render_hud_mask over mapCamAttached).
@@ -972,7 +955,8 @@ static void r5_render_cam_deferred()
 	{
 		for (const CRender::ForwardEntry& f : s_cam_deferred)
 			if (f.bus_tag)
-				r5_bus_mask_capture(R5_BUSMASK_CAM, f.v, f.e, f.xform, f.robj, 1.f, f.fov, f.bus_tag);
+				r5_bus_mask_capture(R5_BUSMASK_CAM, f.v, f.e, f.xform, f.robj, calcLOD(f.ssa, f.v->vis.sphere.R), f.fov,
+				                    f.bus_tag);
 		r5_bus_mask_replay_cam();
 	}
 	RImplementation.rmNormal();
@@ -1205,7 +1189,7 @@ void CRender::render_afterupscaling()
 //	Scope/shader output-layout guard. An element whose pixel shader declares more SV_Target outputs than the open render
 //	scope has attachments silently drops the extras (deffer_particle in a 1-attachment scope lost the colour target).
 //	N > M is the actionable direction; N < M is legal unless the caller proved the element is forward-class
-//	(non-particle, iPriority/2 != 0) and its pass declares exactly one output, which can only mean a forward shader
+//	(world non-particle, iPriority/2 != 0) and its pass declares exactly one output, which can only mean a forward shader
 //	inside the deferred scope. Callers that have not proven the class pass forward_class=false.
 //	Wall-clock throttled, deduped per shader name per window; the dedup set resets on the tick a line prints, or a cap
 //	filled during the loading screen would go permanently silent.
@@ -2335,10 +2319,10 @@ void CRender::render_scene_static()
 //	dynamic drawing removes NPCs/props/viewmodel as well as dynamic shadows/particles.
 //
 //	hom_dynamic_visible: see m_hom_dyn_cache (r5.h). Always probes, as R4's per-spatial HOM test in its normal-phase
-//	dynamic walk does; RFLAG_HOM_DYNAMIC gates only R4's separate world-box probe in r_dsgraph_insert_dynamic, which
-//	has no counterpart here. Mirrors CHOM::visible(vis_data&): a never-seen key always tests, a hit that comes back
-//	visible schedules the next test 10-25 frames out, and a hit that comes back hidden schedules the next test for next
-//	frame (an occluder disappearing must be noticed promptly, as in the static path).
+//	dynamic walk does; RFLAG_HOM_DYNAMIC gates only the separate world-box probe in add_Dynamic (r5_hom_box_hidden).
+//	Mirrors CHOM::visible(vis_data&): a never-seen key always tests, a hit that comes back visible schedules the next
+//	test 10-25 frames out, and a hit that comes back hidden schedules the next test for next frame (an occluder
+//	disappearing must be noticed promptly, as in the static path).
 bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u32& rasters)
 {
 	++tests;
@@ -2541,6 +2525,19 @@ void CRender::render_scene_particles()
 
 	m_particles_forward.clear();
 
+}
+
+static bool r5_ssa_discard_dynamic(dxRender_Visual* V, float distSQ);
+
+//	r__hom_dynamic: the probe of the visual's world box that R4's r_dsgraph_insert_dynamic adds to the spatial one in
+//	the normal phase. Render thread; the frame's occluders are rasterized before the walks (render_frame_prepare).
+static bool r5_hom_box_hidden(const dxRender_Visual* V, const Fmatrix& xform)
+{
+	if (!ps_r__common_flags.test(RFLAG_HOM_DYNAMIC))
+		return false;
+	Fbox world_bb;
+	world_bb.xform(V->vis.box, xform);
+	return !RImplementation.HOM.visible(world_bb);
 }
 
 //	The visual's drawable distortion element (E[4] with bDistort and a built first pass), or null. A shader
@@ -2924,6 +2921,12 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	}
 	if (V->shader && !r5_ssa_discard_dynamic(V, distSQ))
 	{
+		//	R4's second HOM probe, normal phase only, with its exemption for a mask-layer object's meshes.
+		if (!smap && r5_hom_box_hidden(V, *xform) &&
+		    !(g_r5_bus_layer &&
+		      ((val_busTag & g_r5_bus_layer) || (val_pObject && r5_bus_mask_layer_bypass(val_pObject))) &&
+		      !V->dcast_ParticleCustom()))
+			return;
 		ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
 		const float ssa = V->vis.sphere.R * V->vis.sphere.R / distSQ;
 		//	An object the game does not draw goes to the shader bus object mask alone (R4's bus_mask_only
@@ -2935,6 +2938,10 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				                       val_busTag);
 			return;
 		}
+		//	R4's shadow graphs admit priority 0 alone (i_mask in r_sun_cascades.h and light.h), and its insert rejects the
+		//	rest ahead of any routing
+		if (smap && E && E->flags.iPriority / 2 != 0)
+			return;
 		//	3DSS (3D Shader Scopes) routing: R4's switch on SH->flags.iScopeLense, reached right after R4 selects `sh` and
 		//	BEFORE distortion/emissive/wallmark/priority/strict-B2F routing; a nonzero case returns immediately in R4 and must
 		//	never reach m_forward here. R5-local queues (ScopeLenseEntry in r5.h) stand in for R4's mapHUD/mapScopeHUD/
@@ -3041,25 +3048,13 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 					m_smap_tsh.push_back({V, E, *xform, distSQ, val_pObject});
 			}
 		}
-		else if (E && !is_particle && (E->flags.iPriority / 2 != 0))
+		else if (E && !is_particle && !m_in_hud && (E->flags.iPriority / 2 != 0))
 		{
-			//	Non-strict forward-priority element (e.g. water, compiled sorting(2, false)): R4's insert gate
+			//	Non-strict forward-priority element (e.g. water, compiled sorting(2, false)): for world geometry R4
 			//	keys the deferred-vs-forward split on iPriority/2 before it looks at bStrictB2F, so this class
-			//	defers to the post-composite forward pass like a strict one. Both R4 tsh phases drain graph(1)
-			//	(this priority bucket) and the strict-sorted bucket TOGETHER under the same translucent draw
-			//	state, so under a shadow capture this class shares the strict branch's m_smap_tsh stand-in
-			//	(same payload, same sort) rather than a separate bucket.
-			if (!smap)
-			{
-				m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
-			}
-			//	Same two halves as the strict-B2F branch above, for this non-strict forward-priority class.
-			else
-			{
-				m_smap_dyn_forward_seen = true;
-				if (m_smap_tsh_collect)
-					m_smap_tsh.push_back({V, E, *xform, distSQ, val_pObject});
-			}
+			//	defers to the post-composite forward pass like a strict one. Its HUD branch returns first, into
+			//	mapHUD/mapCamAttached and HUDMask whatever the priority, so HUD entries take the arm below.
+			m_forward.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
 		}
 		else if (E)
 		{
@@ -3072,11 +3067,10 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			{
 				m_wmarks.push_back({V, E, *xform, TRUE, distSQ});
 			}
-			//	A deferred (iPriority/2 == 0) non-strict-B2F cam-attached visual is filed for r5_render_cam_deferred and drawn
-			//	there, in the G-buffer HUD pass, not here: drawing it here would run under the HUD projection (inside
+			//	A non-strict-B2F cam-attached visual, of either priority, is filed for r5_render_cam_deferred and drawn there,
+			//	in the G-buffer HUD pass, not here: drawing it here would run under the HUD projection (inside
 			//	g_hud->Render_Last's CHudInitializer(true) bracket) while R4 draws it from mapCamAttached under the CAM
-			//	projection, and its G-buffer shader would not fit the LDR forward pass. Forward-class ones never reach this arm
-			//	(the priority branch above sends them to m_forward). `!smap`: cam-attached is a HUD-time-only draw.
+			//	projection. `!smap`: cam-attached is a HUD-time-only draw.
 			else if (!smap && is_cam)
 			{
 				s_cam_deferred.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
@@ -3108,10 +3102,11 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 				}
 				else
 				{
-					//	Reached only by priority-0 content and by particles (exempt above): forward_class stays
-					//	false here under correct routing; it is a live regression check on the split above, not
-					//	an expected true outcome. See r5_report_scope_mismatch.
-					const bool forward_class = !is_particle && (E->flags.iPriority / 2 != 0);
+					//	World content here is priority 0 or a particle (exempt above): forward_class stays false
+					//	under correct routing; it is a live regression check on the split above, not an expected
+					//	true outcome. HUD content draws here whatever its priority, as in R4. See
+					//	r5_report_scope_mismatch.
+					const bool forward_class = !is_particle && !m_in_hud && (E->flags.iPriority / 2 != 0);
 					//	Shader bus object mask: a tagged opaque draw is recorded for the replay into the mask
 					//	targets (r5_bus_mask.h); a HUD draw replays inside the HUD bracket. Not under a shadow
 					//	capture; a forward-class particle drains after the replay site.
@@ -3657,7 +3652,7 @@ void CRender::render_gbuffer_geometry()
 	//	it (only reached sectors/nodes, only leaves passing the per-object frustum test). An off-screen volume's sim state
 	//	therefore freezes until the walk reaches it again. r5_fluid_visible() (r5_fluid.h) is the R5-native equivalent
 	//	(world-space bounding sphere vs ViewBase AND sector_id reachable via TraverseSectors), the identical gate
-	//	r5_fluid_draw() applies later this frame, cached per Device.dwFrame so both agree. Gated like R4's FluidManager
+	//	r5_fluid_sorted() applies later this frame, cached per Device.dwFrame so both agree. Gated like R4's FluidManager
 	//	Initialize/Update (o.volumetricfog).
 	{
 		R5_PHASE(R5P_fluid);
@@ -3976,15 +3971,9 @@ void CRender::render_lighting()
 			L->hud_to_world_restore();
 	}
 
-	//	Self-illuminated elements add on top of the accumulated lights while phase_accumulate's accumulator scope is still
-	//	current; the luminance meter and composite below see the sum. Ahead of the volumetric blur, as in R4. R4 draws them
-	//	ahead of its render_lights calls, but R4's sun accumulation has already run by then while R5 folds sun accumulation
-	//	INTO phase_accumulate, whose colour clear and no-blend sun element would erase anything drawn before it. So only
-	//	the emissive-versus-volumetric-blur order is R4-matched.
-	{
-		R5_PHASE(R5P_emissive);
-		render_scene_emissive();
-	}
+	//	Self-illumination belongs between the sun and the local lights (R4's DEFER_SELF_ILLUM), so phase_accumulate draws
+	//	it there; this call covers a frame whose accumulate did not get that far and is a no-op otherwise.
+	render_scene_emissive();
 
 	//	R4's phase_ssfx_volumetric_blur (`if (o.ssfx_volumetric)`), at R4's position: after the per-light loop and the
 	//	emissive block, well before phase_volumetric_spot()'s combine-time slot. It reads rt_vol_spot/rt_ssfx_volumetric and
@@ -4396,7 +4385,7 @@ void CRender::render_combine_final()
 		//	HDR10 half-res bloom, then lens flare, R4's slot (r4_rendertarget_phase_combine.cpp): straight
 		//	after combine_2, before the lens-flare sprites, the bus 'post' stage and phase_pp, so they work on
 		//	the unencoded image and phase_pp's HDR10_ToDisplay_World() encodes the result. On R5 the image is
-		//	in rt_pp (pp_begin claims every frame under o.dx11_hdr10), not R4's rt_Color. Counted in the
+		//	in rt_pp (pp_begin claims every frame), not R4's rt_Color. Counted in the
 		//	combine2 census slot. Both no-op when ps_r4_hdr10_{bloom,flare}_on is 0 or the frame was not
 		//	claimed.
 		if (RImplementation.o.dx11_hdr10)
@@ -4418,8 +4407,8 @@ void CRender::render_combine_final()
 	}
 
 	//	Shader bus stage 'post', R4's slot: after combine_2 and the lens flares, immediately before
-	//	phase_pp. The image is rt_pp; the final combine wrote it there because pp_begin() asks
-	//	r5_bus_post_needs_image() (see r5_bus_passes.h).
+	//	phase_pp. The image is rt_pp, which the final combine wrote whenever pp_begin() claimed the frame
+	//	(see r5_bus_passes.h).
 	r5_bus_phase(ShaderBus::stage_post);
 
 	//	The actor/camera post-process, R4's slot (r4_rendertarget_phase_combine.cpp): after combine_2 AND
@@ -4427,9 +4416,8 @@ void CRender::render_combine_final()
 	//	the same offscreen LDR image combine_2 wrote, which is what phase_pp reads). Before the HUD 3D-UI,
 	//	which R4 also draws after phase_combine returns.
 	//
-	//	Self-gating: no-op unless CRenderTarget::pp_begin claimed the frame back in phase_combine_final,
-	//	which it only does when an effector is live. With none, combine_2 owns the swapchain and this costs
-	//	one branch.
+	//	Self-gating: no-op unless CRenderTarget::pp_begin claimed the frame in phase_combine_final; otherwise
+	//	combine_2 wrote the swapchain itself.
 	{
 		R5_PHASE(R5P_pp);
 		Target->phase_pp();

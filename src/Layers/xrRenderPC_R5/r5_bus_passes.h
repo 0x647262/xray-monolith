@@ -44,8 +44,8 @@
 //  lighting  after the volumetric blur, before the SSAO/AO/IL passes and the combine
 //  scene     after forward draws and volumetrics, before the bloom
 //  post      after the final combine and the lens flares, before the actor post-process
-//            (R4's slot). The image is rt_pp: a frame with a post pass that reads s_image or
-//            writes "scene" routes the final combine through rt_pp (CRenderTarget::pp_begin).
+//            (R4's slot). The image is rt_pp, where the final combine wrote it
+//            (CRenderTarget::pp_begin).
 #pragma once
 
 // Once per frame from CRenderDeviceRenderR5::Begin(), after r5_bus_targets_update: rebuilds
@@ -56,10 +56,6 @@ void r5_bus_passes_update();
 // Drops every pass shader and the scene scratch, so none outlives a reset or the device. The
 // next Begin rebuilds them.
 void r5_bus_passes_release();
-
-// True when an enabled post-stage pass needs the post image (reads s_image or writes "scene"),
-// so the final combine must write rt_pp this frame. Valid after r5_bus_passes_update.
-bool r5_bus_post_needs_image();
 
 // Runs the enabled passes of one ShaderBus::pass_stage into their targets, then puts the
 // render-target binding back as it found it. A stage with no pass costs one empty-vector test.

@@ -11,7 +11,6 @@
 #include "r5_rendertarget.h"
 #include "r5_rt_ops.h"
 #include "r5_console.h"
-#include "r5_bus_passes.h" // r5_bus_post_needs_image
 #include "r5_hdr10.h"
 #include "r5_ssfx_scope.h"
 #include "r5_upscaler.h" // R5RenderSizeScope
@@ -2202,11 +2201,11 @@ void CRenderTarget::phase_combine_final()
 	const bool use_aa = r2_aa_requested && m_final_aa_ready;
 
 	const BOOL dbg = r__vkdebug_gbuffer ? TRUE : FALSE;
-	//	PP hand-off, R4's PP_Complex fork: with an effector live this pass writes an offscreen LDR image instead of the
-	//	swapchain, and phase_pp carries it the rest of the way. pp_begin answers FALSE unless it can guarantee that
-	//	hand-off, so this is the ordinary swapchain path on every frame with no effector. Both arms draw one opaque
-	//	fullscreen quad (no blend, depth, stencil or discard) that never samples its own target, so the destination's old
-	//	contents are dead. The swapchain latch is armed only for full coverage and always dropped right after, so it
+	//	PP hand-off, R4's path: this pass writes an offscreen LDR image and phase_pp carries it to the swapchain.
+	//	pp_begin answers FALSE when it cannot guarantee that hand-off (no rt_pp, failed setup, the visualiser), and
+	//	then this pass writes the swapchain itself. Both arms draw one opaque fullscreen quad (no blend, depth, stencil
+	//	or discard) that never samples its own target, so the destination's old contents are dead. The swapchain latch
+	//	is armed only for full coverage and always dropped right after, so it
 	//	cannot outlive a set_RT_present that opened nothing.
 	if (pp_begin())
 	{
@@ -2579,29 +2578,6 @@ static float g_pp_noise_time = 0.f;
 static u32 g_pp_noise_shift_w = 0;
 static u32 g_pp_noise_shift_h = 0;
 
-
-static bool r5_pp_needed()
-{
-	if (r5_pp.blur > 0.001f || r5_pp.gray > 0.001f || r5_pp.noise > 0.001f)
-		return true;
-	if (r5_pp.duality_h > 0.001f || r5_pp.duality_v > 0.001f)
-		return true;
-	//	Color_base away from neutral grey. R4 compares each channel against 0x7f with a tolerance of 2, which keeps
-	//	pp_identity's 0x80 from counting as a live effector.
-	if (_abs(int(color_get_R(r5_pp.color_base)) - 0x7f) > 2 ||
-	    _abs(int(color_get_G(r5_pp.color_base)) - 0x7f) > 2 ||
-	    _abs(int(color_get_B(r5_pp.color_base)) - 0x7f) > 2)
-		return true;
-	//	Color_add, R4's absolute 8-bit test on the float triple.
-	if (_abs(int(r5_pp.color_add.x * 255)) > 2 || _abs(int(r5_pp.color_add.y * 255)) > 2 ||
-	    _abs(int(r5_pp.color_add.z * 255)) > 2)
-		return true;
-	//	U_need_CM, same threshold: influence alone arms the pass even when nothing else moved.
-	if (r5_pp.cm_influence > 0.001f)
-		return true;
-	return false;
-}
-
 BOOL CRenderTarget::pp_init()
 {
 	if (!ShaderCompilerVK.IsLoaded() && !ShaderCompilerVK.Initialize())
@@ -2724,15 +2700,11 @@ BOOL CRenderTarget::pp_init()
 BOOL CRenderTarget::pp_begin()
 {
 	m_pp_active = FALSE;
+	//	R4 sends every frame through phase_pp (PP_Complex is forced TRUE), identity parameters included: the pass rescales
+	//	by 256/255, carries whatever always-on term a mounted postprocess.ps adds and is the only place HDR10 is PQ-encoded.
 	//	Suppressed under the visualiser, as every grading pass is: an instrument frame must reach the screen as buffer
-	//	values. A shader bus post pass that reads s_image or writes "scene" needs the final combine's image in a readable
-	//	target, so it also claims the frame; R4 does the same for a screenshot (PP_Complex |= m_bMakeAsyncSS), running
-	//	phase_pp with whatever identity values are set. HDR10: combine_2 leaves extended-gamma HDR and does not encode PQ;
-	//	HDR10_ToDisplay_World() runs only in postprocess.ps / postprocess_cm.ps (R4 reaches them through PP_Complex |=
-	//	o.dx11_hdr10). So with o.dx11_hdr10 phase_pp must run on every frame, and the hdr10 bloom / lens flare need the image
-	//	in rt_pp as well.
-	if (!rt_pp || r__vkdebug_gbuffer ||
-	    !(r5_pp_needed() || r5_bus_post_needs_image() || RImplementation.o.dx11_hdr10))
+	//	values.
+	if (!rt_pp || r__vkdebug_gbuffer)
 		return FALSE;
 	if (!r5_stage_ensure(m_pp_ready, m_pp_failed, [&] { return pp_init(); },
 		[&]
@@ -2815,7 +2787,7 @@ void CRenderTarget::phase_pp()
 	//	R4's draw order: the presented target and the fixed-function state first, then the vertex stream, then the
 	//	declaration-bearing binds.
 
-	//	Pick R4's E[4] element only when armed (its u_need_CM threshold, matching r5_pp_needed's gate) and refresh its two
+	//	Pick R4's E[4] element only when armed (its u_need_CM threshold) and refresh its two
 	//	grad entries from whatever cm_tex0/cm_tex1 currently resolve to: ping-ponging the pointer is what makes
 	//	CBackend::set_Textures see a real change (see g_ppcm_tex). A null g_ppcm_ps means the element never compiled, so
 	//	the plain arm runs and the colour map is absent.
@@ -2997,7 +2969,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	const VkFormat pp_format = r5_pp_prewarm_format(rt.rt_pp);
 
 	//	Actor post-process: phase_pp draws into the presented target through the mounted post-process stub and R4's
-	//	TL_2c3uv quad. pp_begin inits it on the first frame an effector (or the shader bus, or HDR10) claims the frame.
+	//	TL_2c3uv quad. pp_begin inits it on the first frame.
 	if (rt.rt_pp)
 		r5_stage_ensure_unlatched(rt.m_pp_ready, rt.m_pp_failed, [&] { return rt.pp_init(); });
 	if (rt.m_pp_ready)
@@ -3011,9 +2983,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	}
 
 	//	Final combine. phase_combine_final picks edge-AA or not from the r2_aa flag, plain or distorted from
-	//	m_distort_active, and the destination from pp_begin: rt_pp while an effector (or HDR10) holds the frame, the
-	//	swapchain otherwise. With HDR10 on and rt_pp present pp_begin claims every frame, so the swapchain arm is
-	//	unreachable there.
+	//	m_distort_active, and the destination from pp_begin: rt_pp, or the swapchain when the post-process is
+	//	unavailable. Under HDR10 a failed post-process rebuilds as SDR, so the swapchain arm is unreachable there.
 	if (rt.m_bloom_ok && rt.rt_Distort && rt.rt_Position)
 	{
 		r5_stage_ensure_unlatched(rt.m_final_ready, rt.m_final_failed, [&] { return rt.final_init(); });

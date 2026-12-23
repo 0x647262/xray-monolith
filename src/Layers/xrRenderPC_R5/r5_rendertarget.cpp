@@ -41,7 +41,6 @@
 #include "../xrRender/FBasicVisual.h"
 #include "r5_rendertarget.h"
 #include "r5_rt_ops.h"
-#include "r5_bus_passes.h" // r5_bus_post_needs_image
 #include "r5_hdr10.h" // r5_hdr10_create_targets/_destroy_targets - HDR10 bloom/flare targets
 #include "r5_ssfx_scope.h"
 #include "r5_ssfx_special_pos.h"
@@ -77,6 +76,7 @@
 #include "../xrRender/du_sphere_part.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
 #include "r5_rendertarget_internal.h"
+#include "r5_internal.h" // calcLOD
 
 //	Per-walk census counters the shadow passes publish (r5_smap.cpp); declared here because this
 //	translation unit only reads them.
@@ -1213,9 +1213,7 @@ BOOL CRenderTarget::Create()
 
 	//	The post-process hand-off buffer. Same shape as rt_scene, because it
 	//	holds the same thing - the graded LDR frame - one pass later. Created
-	//	unconditionally: which frames use it is an effector's decision, made
-	//	per frame in pp_begin, and a target allocated on demand mid-frame is
-	//	not something the VK layer supports. Its absence costs the actor
+	//	unconditionally: pp_begin claims it every frame. Its absence costs the actor
 	//	post-process alone; combine_2 keeps the swapchain.
 	rt_pp.create("$user$pp", m_out_width, m_out_height, fmt_hdr_f16);
 	if (!rt_pp)
@@ -2629,9 +2627,8 @@ void CRenderTarget::phase_wallmarks_level()
 		return;
 
 	//	One draw per collected visual, the shape render_scene_water uses for its per-visual list.
-	//	m_wmarks is partitioned into static/dynamic pointer scratch lists (the shape
-	//	render_scene_forward's s_cam_plain uses) rather than reordered itself; each half is sorted
-	//	ascending by distSQ and drawn in R4's static-first order.
+	//	m_wmarks is partitioned into static/dynamic pointer scratch lists rather than reordered itself;
+	//	each half is sorted ascending by distSQ and drawn in R4's static-first order.
 	static xr_vector<const CRender::WmarkEntry*> s_static_wmarks;
 	static xr_vector<const CRender::WmarkEntry*> s_dynamic_wmarks;
 	s_static_wmarks.clear();
@@ -2650,7 +2647,8 @@ void CRenderTarget::phase_wallmarks_level()
 		{
 			RCache.set_xform_world(w->xform);
 			RCache.set_Element(w->e);
-			w->v->Render(1.f);
+			const float R = w->v->vis.sphere.R;
+			w->v->Render(calcLOD(R * R / (w->distSQ + EPS), R));
 		}
 	}
 	RCache.set_xform_world(Fidentity);
@@ -3754,9 +3752,13 @@ void CRenderTarget::phase_forward_begin(BOOL with_heat)
 	//	The LDR image the composite just wrote: rt_scene when the bloom set is alive (R4 binds
 	//	rt_Generic_0 here and its bloom source never sees render_forward), this frame's active target
 	//	otherwise. FrameLoopVK.ActiveColorView() rather than a raw HWVK.swapchain_views[image_index],
-	//	so a presentation-suppressed frame (m_bloom_ok false, e.g. the SVP/PDA scope-camera path)
-	//	forwards into the offscreen final-frame target it opened its scope on, not into a swapchain
-	//	image it never acquired.
+	//	so a presentation-suppressed frame forwards into the offscreen final-frame target it opened
+	//	its scope on, not into a swapchain image it never acquired.
+	//	Without the bloom set and under borderless render scale that target is larger than rt_Depth.
+	//	The backend clamps the render area to the depth, so the forward draws land scaled into the
+	//	top-left render-size region. No depth of the target's size exists to attach instead, and
+	//	without depth they would draw through walls. An upscaler adds no case of its own: it is
+	//	refused when the composite cannot go through the bloom set.
 	ID3DRenderTargetView* const rt0 = m_bloom_ok
 	                     ? rt_scene->pRT
 	                     : (ID3DRenderTargetView*)FrameLoopVK.ActiveColorView();

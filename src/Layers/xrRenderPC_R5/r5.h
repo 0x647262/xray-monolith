@@ -1497,6 +1497,8 @@ public:
 	//	offset. R4 makes the same cast where the skeleton header is included.
 	virtual void add_SkeletonWallmark(const Fmatrix* xf, IKinematics* obj, IWallMarkArray* pArray,
 	                                  const Fvector& start, const Fvector& dir, float size, float ttl, bool ignore_opt);
+	//	CKinematics::CalculateWallmarks hands each built mark to the engine, which draws it from then on.
+	virtual void add_SkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm);
 	virtual void remove_SkeletonWallmarksFromObject(IKinematics* obj);
 	virtual void update_Wallmarks() { m_wallmarks_engine->UpdateWallmarks(); }
 	virtual IRender_Light* light_create()
@@ -1560,14 +1562,12 @@ public:
 		m_lmat_k_mat = shared_str();
 	}
 
-	//	The texture bound at the CURRENT table's s_base sampler, or null.
-	CTexture* lmat_base_texture()
+	//	The CURRENT table's s_base sampler, or null: a table without one gets no material step, as in R4.
+	R_constant* lmat_base_sampler()
 	{
 		if (!m_lmat_k_base)
 			lmat_keys_init();
-		if (R_constant* C = RCache.get_c(m_lmat_k_base))
-			return RCache.get_ActiveTexture(u32(C->samp.index));
-		return nullptr;
+		return RCache.get_c(m_lmat_k_base);
 	}
 
 	//	L_material.w carries the surface's material id, remapped as R4 does so the shader's lookup lands on the same row.
@@ -1624,7 +1624,10 @@ public:
 		RCache.bus_object.apply_static();
 		const bool hotness_own = o_hotness_own;
 		o_hotness_own = false;
-		CTexture* T = lmat_base_texture();
+		R_constant* C = lmat_base_sampler();
+		if (!C)
+			return;
+		CTexture* T = RCache.get_ActiveTexture(u32(C->samp.index));
 		const float mtl = T ? T->m_material : 0.f;
 		lmat_write(lmat_mtl_w(mtl), hotness_own || (T && T->m_is_hot), T && T->m_is_glowing);
 		if (RenderDebug::Enabled())
@@ -1634,7 +1637,8 @@ public:
 	//	apply_lmaterial for a sorted run loop: skips the writes when the run keeps the previous run's table and resolves to the
 	//	same (mtl_w, hot, glow). `ct` MUST be the table the run's set_Element just bound, and `last` MUST be fresh
 	//	(valid == false) at loop start and be the only apply path used between its runs. The resolve itself (one s_base lookup
-	//	plus the texture's three fields) still runs per run: it is the input. Returns TRUE if it wrote.
+	//	plus the texture's three fields) still runs per run: it is the input. A table without s_base is not written and
+	//	invalidates `last`. Returns TRUE if it wrote.
 	bool apply_lmaterial_tracked(const void* ct, LmatTrack& last)
 	{
 		//	Shader Bus: not covered by the elision below. The bus write is per material step and depends on R_bus_object's own
@@ -1644,7 +1648,13 @@ public:
 		RCache.bus_object.apply_static();
 		const bool hotness_own = o_hotness_own;
 		o_hotness_own = false;
-		CTexture* T = lmat_base_texture();
+		R_constant* C = lmat_base_sampler();
+		if (!C)
+		{
+			last.valid = false;
+			return false;
+		}
+		CTexture* T = RCache.get_ActiveTexture(u32(C->samp.index));
 		const float mtl = T ? T->m_material : 0.f;
 		const float mtl_w = lmat_mtl_w(mtl);
 		const bool hot = hotness_own || (T && T->m_is_hot);
@@ -1768,8 +1778,8 @@ public:
 	//	Water surfaces held back for the forward pass into rt_Color. Collected during the static walk because drawing them into
 	//	the G-buffer writes the distortion offset into position data, which the composite reads as a dark artifact. The
 	//	forward pass draws them alpha-blended into rt_Color, depth test on and write off, like R4's combine-side water pass.
-	//	distSQ is R4's water sort key, captured at push time as DistortEntry/WmarkEntry do: the SSR water pass needs R4's exact
-	//	ascending order. Unused by render_scene_water's own unsorted drain.
+	//	distSQ is R4's water sort key, captured at push time as DistortEntry/WmarkEntry do: the SSR water pass and
+	//	render_scene_water drain in R4's ascending order.
 	struct WaterEntry
 	{
 		dxRender_Visual* v;
@@ -1803,8 +1813,8 @@ public:
 		float fov;
 	};
 	//	Self-illuminated elements (lamps, screens, anomaly glows), held back for the accumulator pass: the walk collects the
-	//	E[4] element of every visual whose selected element is flagged emissive, and render_scene_emissive adds their colour
-	//	into rt_Accumulator on top of the dynamic lights, as R4's DEFER_SELF_ILLUM block does. The composite consumes the
+	//	E[4] element of every visual whose selected element is flagged emissive, and render_scene_emissive draws them into
+	//	rt_Accumulator ahead of the local lights, as R4's DEFER_SELF_ILLUM block does. The composite consumes the
 	//	accumulator in the same frame. HUD entries carry the flag for the reason DistortEntry does: the HUD projection is
 	//	re-applied at draw time, as in R4's emissive drain for its HUD-sorted bucket.
 	struct EmissiveEntry
@@ -1830,6 +1840,8 @@ public:
 	//	a brightness change caused by emissive from one caused by the exposure loop.
 	u32 m_emissive_drawn = 0;
 	u32 m_emissive_collected = 0;
+	//	Device.dwFrame of the last render_scene_emissive, which runs once a frame
+	u32 m_emissive_frame = u32(-1);
 	xr_vector<WaterEntry> m_water;
 	xr_vector<DistortEntry> m_distort;
 	xr_vector<ForwardEntry> m_forward;
@@ -1989,8 +2001,7 @@ public:
 
 	//	hom_dynamic_visible: cached counterpart of HOM.visible(Fsphere&) for render_scene_dynamic/render_scene_particles_gbuffer;
 	//	see m_hom_dyn_cache for the algorithm. Always probes: R4's per-spatial HOM test in its normal-phase dynamic walk is
-	//	unconditional. RFLAG_HOM_DYNAMIC gates only R4's separate world-box probe inside r_dsgraph_insert_dynamic, which this
-	//	renderer does not have.
+	//	unconditional. RFLAG_HOM_DYNAMIC gates only the separate world-box probe, which add_Dynamic makes on top of this one.
 	//	`tests`/`rasters` are the caller's per-frame census counters: `tests` counts every call, `rasters` only the calls that
 	//	reach CHOM::visible instead of returning the cached verdict.
 	bool hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u32& rasters);

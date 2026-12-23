@@ -36,7 +36,6 @@
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../xrRenderPC_R4/SMAP_Allocator.h" // R4's first-fit atlas packer, used verbatim for the spot atlas
-#include "r5_fluid.h"
 #include "r5_engine_interface.h" // r5_build_shader_defines
 #include "r5_corpus_shader.h"
 #include "r5_clamp.h" // r5_clamp_finite - NaN-safe scale clamps (AO / IL / SSR build)
@@ -5717,6 +5716,13 @@ void CRenderTarget::phase_accumulate()
 	//	replaces what it finds, so every local light below must come after it.
 	sun_accum();
 
+	//	Self-illumination after the sun and ahead of every local light (R4's DEFER_SELF_ILLUM slot): it
+	//	replaces what it covers too. It leaves its own target or a read-only depth bound, so the
+	//	accumulator scope is reopened, loading.
+	RImplementation.render_scene_emissive();
+	r5_set_single_RT(rt_Accumulator->pRT, rt_Depth->pZRT, true);
+	RCache.set_RT_apply();
+
 	R5AccumFrame af;
 	r5_accum_frame_begin(af);
 
@@ -5809,8 +5815,7 @@ void CRenderTarget::phase_accumulate()
 		accum_light_finish(af, al, entry.L);
 	}
 
-	//	Leave scissoring off: the emissive pass re-attaches depth and draws into this same scope and
-	//	the UI path sets its own rect, so a stale light rect would clip whichever ran next.
+	//	Leave scissoring off: a stale light rect would clip whichever pass ran next.
 	RCache.set_Scissor(nullptr, "r5_light_scissor(loop end)");
 	//	R4's SSFX combine runs only when at least one local volumetric light produced a cone this
 	//	frame; sun-only frames skip it.
@@ -6830,11 +6835,6 @@ void CRenderTarget::phase_volumetric_spot()
 	if (!Valid() || r__vkdebug_gbuffer)
 		return;
 
-	//	The fluid raycast draw call site, the one place this file issues it. Unconditional ahead of
-	//	the accumulator gate below, which names a DIFFERENT feature: gating fluid on it would silence
-	//	every fog volume wherever volumetric lighting happens to be unavailable. r5_fluid_draw() carries
-	//	its own o.volumetricfog / volume-count / sim-ready gates and checks rt_scene itself.
-	r5_fluid_draw();
 	const bool mounted_combine =
 	    m_ssfxvolcombine_ready && m_ssfxvol_active_frame == Device.dwFrame;
 	if (mounted_combine)

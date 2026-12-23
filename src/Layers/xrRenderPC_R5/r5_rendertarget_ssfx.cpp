@@ -46,6 +46,7 @@
 #include "../xrRender/du_sphere_part.h"
 #include "../xrRenderDX10/dx10BufferUtils.h"
 #include "r5_rendertarget_internal.h"
+#include "r5_internal.h" // calcLOD
 
 #include "../xrRenderVK/vkGpuProfiler.h" // R5_GPU_SUBZONE
 extern Fvector4 ps_ssfx_ao_setup1;
@@ -3050,7 +3051,8 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 				m_previous_wssr.mul(RImplementation.m_prev_full, Device.mInvView);
 				RCache.set_c("m_previous", m_previous_wssr);
 			}
-			N.v->Render(1.f);
+			const float R = N.v->vis.sphere.R;
+			N.v->Render(calcLOD(R * R / (N.distSQ + EPS), R));
 		}
 		RCache.reset_ViewportSizeOverride();
 	}

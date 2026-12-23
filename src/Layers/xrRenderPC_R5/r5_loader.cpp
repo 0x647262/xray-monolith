@@ -832,7 +832,8 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 			warm(E, decl, s.post_hud);
 			continue;
 		}
-		if (E->flags.iPriority / 2 != 0 || E->flags.bStrictB2F)
+		//	add_Dynamic keeps a non-strict HUD element in the G-buffer whatever its priority
+		if (E->flags.bStrictB2F || (E->flags.iPriority / 2 != 0 && !(V->hud || r5_element_is_hud(E))))
 		{
 			warm(E, decl, s.fwd);
 			continue;
