@@ -1505,6 +1505,11 @@ BOOL CRenderTarget::ssfxssr_init()
 	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_motion_vectors", rt_MotionVectors);
 	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_prev_pos", rt_ssfx_prevPos);
 	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_gloss_data", rt_ssfx_temp3);
+	//	R4's blender does not name s_diffuse here, but DX11 still feeds it when this shader reads it, as Glossy Puddles'
+	//	reflection include does: the gloss pass before it binds the albedo, FXC puts s_diffuse on t1 in both, and R4's
+	//	set_Textures leaves a skipped register below the list's highest as it was. R5 clears such a slot, so it is bound by
+	//	name. The mod finds the puddles on non-PBR terrain by the albedo's alpha.
+	r5_bind_rt(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "s_diffuse", rt_Color);
 	if (g_ssfxssr_blue_noise)
 		r5_bind_tex(*g_ssfxssr_build.tex, g_ssfxssr_build.table, "blue_noise", g_ssfxssr_blue_noise);
 		//	The sky cubes the BUILD pass declares (also bound on the gloss table below). Unbound,
