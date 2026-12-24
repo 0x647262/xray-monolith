@@ -50,6 +50,10 @@ static R5VolPass g_vol_spot;
 //	The projected cookie the cone is modulated by: the pass's own fixed texture, not the
 //	per-light one the surface pass takes (the volumetric shader is created with a single cookie).
 static ref_texture g_vol_spot_lmap;
+//	The cone's drifting grain, bound only when the mounted accum_volumetric.ps reads s_noise (the
+//	base game's does, SSS's does not). The name fx\fx_noise is the one the base-game
+//	accum_volumetric.s binds.
+static ref_texture g_vol_spot_noise;
 //	The pass has two lists, alternated per draw: a list is rebound only when its POINTER changes,
 //	so one mutated in place between consecutive draws leaves the second on the first's binding.
 //	Every draw that repoints the shadow image (each sub-volume of a point light) needs a
@@ -379,8 +383,9 @@ void r5_vol_spot_shutdown()
 	//	inheriting the old device's verdict.
 	g_vol_combine_ready = FALSE;
 	g_vol_combine_failed = FALSE;
-	//	The texture lists that held it are already released, so this drops the last ref.
+	//	The texture lists that held them are already released, so this drops the last refs.
 	g_vol_spot_lmap.destroy();
+	g_vol_spot_noise.destroy();
 }
 
 //	Retires the accum_volumetric_lv pass and resets its per-draw selectors. Also the failure path of
@@ -593,6 +598,14 @@ BOOL CRenderTarget::vol_spot_init()
 	if (!g_vol_spot_lmap)
 		g_vol_spot_lmap.create("lights\\lights_spot01");
 	r5_bind_pair(g_vol_spot.tex, g_vol_spot.table, "s_lmap", g_vol_spot_lmap);
+	//	Unbound, both reads of the noise return black and the noise factor is a flat 0.5: no grain, and
+	//	dimmer cones than DX11's. A body that does not read it (SSS) loads and binds nothing.
+	if (g_vol_spot.table.get("s_noise"))
+	{
+		if (!g_vol_spot_noise)
+			g_vol_spot_noise.create("fx\\fx_noise");
+		r5_bind_pair(g_vol_spot.tex, g_vol_spot.table, "s_noise", g_vol_spot_noise);
+	}
 	//	Required: the shadow image the per-draw m_shadow matrix is built against. Its slot is kept
 	//	because the draw site repoints it (spot map, or the map of the sub-volume being drawn).
 	{
