@@ -238,8 +238,8 @@ struct VK_StageReflection
     // the shader bus object mask can sample the base texture with it (R4's SVS::bus_uv_first)
     bool uv_first = false;
     u32 cbuffer_size = 0;   // size of $Globals (0 if the shader has none)
-        // pixel stage only: how many SV_Target outputs the PS declares (0 for other stages). The draw path compares
-        // it with the scope's attachment count to catch a shader whose outputs do not match the scope.
+        // pixel stage only: highest SV_Target slot + 1 (0 for other stages). r5_report_scope_mismatch compares it with
+        // the number of staged targets to catch a shader whose outputs do not match the scope.
     u32 output_count = 0;
 };
 

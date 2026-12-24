@@ -878,12 +878,12 @@ public:
 	//	reticles, PDA overlay). Not drawn by the G-buffer or forward passes; CRenderTarget::phase_ssfx_afterupscaling draws them
 	//	after TAA, without jitter, into the scene with the HUD depth. key is EPS (R4 sorts them by it).
 	xr_vector<ScopeLenseEntry> m_after_upscaling;
-	//	Particles whose selected element is a single-output forward shader, collected by the G-buffer-section particle pass and
-	//	drawn by render_scene_particles in the forward section. G-buffer-class particles (multi-output deffer shaders) are drawn
-	//	immediately inside the G-buffer scope, as in R4, keyed on the shader's actual output count. Cleared with the other walk
-	//	lists, so a frame that never reaches the forward pass cannot carry pointers into freed visuals.
+	//	Particles of the forward section, collected by the G-buffer-section particle pass and drawn by
+	//	render_scene_particles. The others go to add_Dynamic inside the G-buffer scope (r5_particle_in_scene_phase,
+	//	r5_internal.h). Cleared with the other walk lists, so a frame that never reaches the forward pass cannot carry
+	//	pointers into freed visuals.
 	//	Per item, not per object: a particle group owns no shader, its items do, and a group can mix SET with forward blend modes,
-	//	so each item must land in the scope its own element fits.
+	//	so each item must land in the pass its own element names.
 	struct ParticleForwardEntry
 	{
 		ISpatialShared ref;     // keeps the renderable alive until the drain
@@ -1446,17 +1446,17 @@ public:
 	xr_vector<ISpatialShared> m_scene_dyn_renderables;
 	//	Whose turn the light-trace round-robin over that list is; R4's uLastLTRACK.
 	u32 m_light_track_turn = 0;
-	//	G-buffer-section particle pass: draws multi-output (G-buffer class) particles immediately in the G-buffer scope and
-	//	stashes the single-output forward class for render_scene_particles. Called inside the scene phase right after the dynamic
-	//	walk, where R4 renders its equivalent priority bucket.
+	//	G-buffer-section particle pass: hands the scene-phase particles to add_Dynamic inside the G-buffer scope and
+	//	stashes the rest for render_scene_particles. Called inside the scene phase right after the dynamic walk, where R4
+	//	renders its equivalent priority bucket.
 	void render_scene_particles_gbuffer();
 	//	Retained scratch for render_scene_particles_gbuffer's q_frustum result (not m_particles_forward, which is a cross-call
 	//	stash drained by render_scene_particles). Same empty-outside-the-call contract as m_smap_dyn_casters.
 	xr_vector<ISpatialShared> m_scene_particles_scratch;
 	//	Forward-section particle pass: drains m_particles_forward.
 	void render_scene_particles();
-	//	Classifies one particle visual (or one group item) by its element's PS
-	//	output count; G-buffer class draws now, forward class is stashed.
+	//	Routes one particle visual (or one group item) by its element: the scene phase
+	//	takes it now, or it is stashed for the forward section.
 	void r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, const ISpatialShared& ref);
 	// IDSGraphManager stubs for the immediate-mode draw path the dynamic walk uses instead of the dsgraph. add_Dynamic draws now
 	// rather than enqueuing; add_Static is a no-op because render_scene_static walks statics itself.

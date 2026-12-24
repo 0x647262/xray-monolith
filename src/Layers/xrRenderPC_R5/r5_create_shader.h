@@ -60,9 +60,9 @@ inline HRESULT create_shader_vk(
 			sps->ps = HWVK.CreateShaderModule(spv, spv_size, file_name);
 			if (!sps->ps)
 				return E_FAIL;
-			//	The reflection module dies inside parse_vk, so the output count
-			//	has to come back out alongside the constants: it is what decides
-			//	which scope a multi-output G-buffer shader belongs in.
+			//	The reflection module dies inside parse_vk, so the highest output
+			//	slot has to come back out alongside the constants: the scope mismatch
+			//	report compares it with the number of staged targets.
 			VK_StageReflection stage;
 			if (!sps->constants.parse_vk(spv, spv_size, RC_dest_pixel, &stage))
 			{

@@ -175,8 +175,8 @@ void CRender::render_scene_lods()
 	}
 }
 
-//	Scope/shader output-layout guard. An element whose pixel shader declares more SV_Target outputs than the open render
-//	scope has attachments silently drops the extras (deffer_particle in a 1-attachment scope lost the colour target).
+//	Scope/shader output-layout guard. An element whose pixel shader writes an SV_Target slot past the staged targets
+//	silently drops that output (deffer_particle in a 1-attachment scope lost the colour target).
 //	N > M is the actionable direction; N < M is legal unless the caller proved the element is forward-class
 //	(world non-particle, iPriority/2 != 0) and its pass declares exactly one output, which can only mean a forward shader
 //	inside the deferred scope. Callers that have not proven the class pass forward_class=false.

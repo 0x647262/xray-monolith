@@ -817,8 +817,8 @@ void VK_ConstantTable::ParseOutputs(SpvReflectShaderModule& module, VK_StageRefl
 
     // Colour attachments the shader needs: highest SV_Target slot + 1, not the number of outputs. A PS writing
         // SV_Target0 and SV_Target3 needs four attachments (the scope's attachment index is the location); counting
-        // two would route it into a scope with no attachment 3. Built-ins (SV_Coverage and friends) are
-        // driver-fed, not attachments, the same filter ParseInputs applies.
+        // two would pass the scope mismatch report in a scope with no attachment 3. Built-ins (SV_Coverage and
+        // friends) are driver-fed, not attachments, the same filter ParseInputs applies.
     u32 attachments = 0;
     for (u32 i = 0; i < count; ++i)
     {

@@ -321,7 +321,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
 		//	R4's shadow graphs admit priority 0 alone (see r5_smap_static_cull's pass contract)
-		if (!E || E->flags.iPriority / 2 != 0)
+		if (!E || !r5_deferred_priority(*E))
 		{
 			if (is_flora)
 				++W.n.flora_no_element;

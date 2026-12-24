@@ -88,6 +88,14 @@ static inline bool r5_ssa_discard_static(dxRender_Visual* V, float ssa)
 	return false;
 }
 
+//	The priority half picks the bucket: 0 is drawn into the G-buffer, 1 after lighting. R4's dsgraph inserts admit an
+//	element by i_mask[iPriority / 2] and file it into the pass list of that index (r_dsgraph_insert_static and
+//	r_dsgraph_insert_dynamic, r__dsgraph_build.cpp).
+ICF bool r5_deferred_priority(const ShaderElement& E)
+{
+	return E.flags.iPriority / 2 == 0;
+}
+
 //	Where a leaf goes by its selected element, past the 3DSS lens switch and (static walk) the water override, which the
 //	callers test themselves. No R5_ROUTE_FORWARD and no R5_ROUTE_WMARK means the G-buffer.
 enum : u32
@@ -99,8 +107,9 @@ enum : u32
 };
 
 //	The one place for that decision: the static walk, add_Dynamic and the pipeline warm-up all call it, and the particle
-//	router asks it for the emissive bit. The static walk is the hud == false, particle == false, after_upscaling == false
-//	case. `after_upscaling` is whether the caller has an afterupscaling queue to file into.
+//	router asks it for the emissive, wallmark and after-upscale bits. The static walk is the hud == false,
+//	particle == false, after_upscaling == false case. `after_upscaling` is whether the caller has an afterupscaling
+//	queue to file into.
 ICF u32 r5_element_route(const ShaderElement& E, bool hud, bool particle, bool after_upscaling)
 {
 	if (after_upscaling && E.flags.afterUpscaling)
@@ -109,10 +118,21 @@ ICF u32 r5_element_route(const ShaderElement& E, bool hud, bool particle, bool a
 	const u32 emissive = E.flags.bEmissive && (hud || particle || !E.flags.bStrictB2F) ? R5_ROUTE_EMISSIVE : 0u;
 	//	A strict element goes forward, a world particle excepted. Otherwise the priority half decides, for world meshes
 	//	only: a HUD element stays in the G-buffer whatever its priority.
-	if (E.flags.bStrictB2F ? (hud || !particle) : (!hud && !particle && E.flags.iPriority / 2 != 0))
+	if (E.flags.bStrictB2F ? (hud || !particle) : (!hud && !particle && !r5_deferred_priority(E)))
 		return emissive | R5_ROUTE_FORWARD;
 	//	HUD geometry is never a wallmark
 	return !hud && E.flags.bWmark ? emissive | R5_ROUTE_WMARK : emissive;
+}
+
+//	Whether the particle walk hands a particle's element to add_Dynamic inside the scene phase; the rest waits in
+//	m_particles_forward. R4's r_dsgraph_insert_dynamic (r__dsgraph_build.cpp) files an afterupscaling or a wallmark
+//	element into a list of its own and returns, and any other by its priority half; strict sorting does not apply to a
+//	particle. The forward section runs after the wallmark pass and files nothing into the after-upscale queue, so both
+//	are taken here whatever their priority.
+ICF bool r5_particle_in_scene_phase(const ShaderElement& E, bool after_upscaling)
+{
+	return r5_deferred_priority(E) ||
+		(r5_element_route(E, false, true, after_upscaling) & (R5_ROUTE_AFTER_UPSCALING | R5_ROUTE_WMARK));
 }
 
 inline constexpr u32 R5_FULLY_MASK = u32(-1);

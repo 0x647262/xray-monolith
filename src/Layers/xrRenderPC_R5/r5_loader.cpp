@@ -224,9 +224,9 @@ void CRender::HemiGrid::query(const Fvector& p, float reach, xr_vector<u32>& out
 // hundred particle effects on one blender) calls GetGraphics once.
 //
 // World models are also warmed as 3D UI icons, and, while the shader bus object mask runs, their elements
-// are warmed into its targets. A G-buffer-class particle with an afterupscaling element is warmed into the
-// resolved scene instead of the G-buffer. HUD particles need nothing of their own: they draw with the world
-// particles' keys.
+// are warmed into its targets. With o.ssfx_core a particle with an afterupscaling element is warmed into the
+// resolved scene; one with a wallmark element is warmed into the wallmark pass. HUD particles need nothing of
+// their own: they draw with the world particles' keys.
 //
 // Not warmed, deliberately: the UI apart from the 3D icons; the ssfx water override until its first draw
 // resolves it, because Target->s_ssfx_water is created lazily; the object mask of a model loaded before a
@@ -917,7 +917,7 @@ static void r5_route_dynamic_leaf(dxRender_Visual* V, const R5WarmScopes& s, War
 	}
 	//	The shadow walks admit priority 0 alone.
 	ShaderElement* Es = V->shader->E[SE_R2_SHADOW]._get();
-	if (Es && Es->flags.iPriority / 2 == 0)
+	if (Es && r5_deferred_priority(*Es))
 		warm(Es, decl, s.shadow);
 }
 
@@ -1222,7 +1222,7 @@ struct R5LevelWarm
 				}
 				//	The shadow walk admits priority 0 alone.
 				ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
-				if (E && E->flags.iPriority / 2 == 0)
+				if (E && r5_deferred_priority(*E))
 					for (u32 p = 0; p < E->passes.size(); ++p)
 					{
 						if (!E->passes[p])
@@ -1374,9 +1374,8 @@ struct R5LevelWarm
 
 	//	Pass 4b - particle effects. CParticleEffect draws with the F_LIT quad
 	//	layout; each library effect's cached shader is created with the library
-	//	(PSLibrary.OnCreate), long before this point. A pixel shader with more
-	//	than one output is the G-buffer (SET blend) class, everything else draws
-	//	in the forward scope - the same split r5_route_particle_item makes.
+	//	(PSLibrary.OnCreate), long before this point. Each element is warmed into
+	//	the scope r5_route_particle_item and add_Dynamic draw it in.
 	void WarmParticles(ref_geom& particle_geom)
 	{
 		const R5WarmScope& gbuf = scopes.gbuf;
@@ -1402,7 +1401,6 @@ struct R5LevelWarm
 					ShaderElement* E = def->m_CachedShader->E[id]._get();
 					if (!E || E->passes.empty() || !E->passes[0])
 						continue;
-					const SPS* ps = E->passes[0]->ps._get();
 					//	Names the effect behind a vertex-input gap (the F_LIT quad
 					//	declaration has POSITION, not the POSITIONT a *_notransform
 					//	screen VS reads - what a missing particle shader's
@@ -1422,15 +1420,15 @@ struct R5LevelWarm
 					}
 					//	A HUD particle draws with the same keys: its projection and depth range are not pipeline state.
 					const u32 route = r5_element_route(*E, false, true, !!R.o.ssfx_core);
-					//	A G-buffer-class particle with an afterupscaling element never reaches the G-buffer: add_Dynamic
-					//	queues it, and phase_ssfx_afterupscaling draws its first pass into the resolved scene. A
-					//	forward-class one draws with the forward set whatever the flag says.
-					if (!(ps && ps->ps_outputs > 1))
+					//	Of what the scene phase takes, add_Dynamic queues an afterupscaling element for
+					//	phase_ssfx_afterupscaling (first pass, into the resolved scene) and files a wallmark one for the
+					//	wallmark pass.
+					if (!r5_particle_in_scene_phase(*E, !!R.o.ssfx_core))
 						warm_element(E, pdecl, fwd, R5W_PARTICLES);
 					else if (route & R5_ROUTE_AFTER_UPSCALING)
 						warm_element(E, pdecl, scopes.post_hud, R5W_PARTICLES, 1);
 					else
-						warm_element(E, pdecl, gbuf, R5W_PARTICLES);
+						warm_element(E, pdecl, (route & R5_ROUTE_WMARK) ? scopes.wmark : gbuf, R5W_PARTICLES);
 					//	An emissive particle also draws E[4], strict-sorted or not (r5_route_particle_item, add_Dynamic).
 					if (route & R5_ROUTE_EMISSIVE)
 					{

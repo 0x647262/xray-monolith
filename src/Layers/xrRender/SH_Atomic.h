@@ -64,9 +64,9 @@ struct ECORE_API SPS : public xr_resource_named
 	u8 bus_base_t = 0;
 	u8 bus_base_s = 0;
 #if defined(USE_VK)
-	//	Number of SV_Target outputs the pixel shader declares, captured from
-	//	SPIR-V reflection at load. The walk routes a multi-output G-buffer
-	//	shader into the scope that has those attachments.
+	//	Colour attachments the pixel shader needs (highest SV_Target slot + 1),
+	//	captured from SPIR-V reflection at load. r5_report_scope_mismatch compares
+	//	it with the number of staged targets.
 	u32 ps_outputs = 0;
 	//	Set when the pixel shader was rejected by the compiler. Not fatal: the
 	//	module is left null, which PrepareDrawVK would otherwise read as a VS-only

@@ -113,7 +113,7 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 			continue;
 		}
 		ShaderElement* E = V->shader->E[SE_R2_SHADOW]._get();
-		if (!E || E->flags.iPriority / 2 != 0)
+		if (!E || !r5_deferred_priority(*E))
 			continue;
 		if (E->flags.bStrictB2F)
 			forward_seen = true;

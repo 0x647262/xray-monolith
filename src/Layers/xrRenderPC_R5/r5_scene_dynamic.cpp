@@ -204,18 +204,12 @@ void CRender::render_scene_dynamic()
 	m_scene_dyn_renderables.clear();
 }
 
-//	Particles, drawn in the scope that matches their element's output layout. The particle blender is shared and
-//	byte-identical on both renderers: for the SET blend mode it emits the deffer_particle pass, a full G-buffer shader
-//	whose PS declares two SV_Target outputs (position, then color/gloss). R4 files that element into
-//	mapDynamicPasses[0], the priority-0 bucket rendered inside phase_scene_begin, so its outputs land in rt_Position
-//	and rt_Color. Drawing every particle in the forward section (slot 0 = rt_Color, slots 1-3 null) would put the
-//	packed position into the colour target and drop the colour output.
-//	The two passes split on the selected element's output count: one output (the particle VS/PS the other blend modes
-//	use) is forward-class, collected into m_particles_forward and drawn by render_scene_forward in the rt_Color scope
-//	it fits; more than one (deffer_particle) is G-buffer-class, drawn immediately in render_scene_particles_gbuffer
-//	inside the scene phase. Both route per item, mirroring add_Dynamic's MT_PARTICLE_GROUP unwrap, because a group owns
-//	no shader of its own and can mix SET with forward blend modes; routing it as a unit would put the minority class in
-//	the wrong scope.
+//	Particles, split between the scene phase and the forward section by r5_particle_in_scene_phase:
+//	render_scene_particles_gbuffer hands the scene-phase items to add_Dynamic inside the G-buffer scope (the SET blend
+//	mode's deffer_particle writes position and colour there) and collects the rest into m_particles_forward, which
+//	render_scene_forward draws through render_scene_particles. The split is per item, mirroring add_Dynamic's
+//	MT_PARTICLE_GROUP unwrap, because a group owns no shader of its own and can mix SET with forward blend modes;
+//	routing it as a unit would put the minority in the wrong pass.
 
 void CRender::render_scene_particles()
 {
@@ -276,10 +270,9 @@ static ShaderElement* r5_drawable_distort_element(const dxRender_Visual* V)
 	return (Ed && Ed->flags.bDistort && !Ed->passes.empty() && Ed->passes[0]) ? Ed : nullptr;
 }
 
-//	Routes one particle visual (or one group item) to the scope its element fits. G-buffer class draws
-//	immediately (the caller runs inside the scene phase, so the G-buffer scope is open). Forward class is
-//	stashed for render_scene_particles. Mirrors add_dynamic_particle_group's unwrap exactly, so the per-item
-//	decision matches the per-item draw.
+//	Routes one particle visual (or one group item): add_Dynamic now, inside the open G-buffer scope, when
+//	r5_particle_in_scene_phase takes its element, else stashed for render_scene_particles. Unwraps a group as
+//	add_dynamic_particle_group does, so the per-item decision matches the per-item draw.
 void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, const ISpatialShared& ref)
 {
 	if (!V)
@@ -312,18 +305,16 @@ void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, c
 	xform.transform_tiny(center, V->vis.sphere.P);
 	const float distSQ = Device.vCameraPosition.distance_to_sqr(center) + EPS;
 	ShaderElement* E = rimp_select_sh_dynamic(V, distSQ);
-	const SPS* ps = E && !E->passes.empty() && E->passes[0] ? E->passes[0]->ps._get() : nullptr;
 	IRenderable* r = ref->dcast_Renderable();
-	if (ps && ps->ps_outputs > 1)
+	if (E && r5_particle_in_scene_phase(*E, !!o.ssfx_core))
 	{
-		//	Multi-output G-buffer shader: draw now, in the G-buffer scope.
 		set_Object(r);
 		add_Dynamic(V, (Fmatrix*)&xform);
 		set_Object();
 		return;
 	}
 
-	//	Forward class: the colour draw waits for render_scene_particles, which runs after the distortion and emissive
+	//	Forward section: the colour draw waits for render_scene_particles, which runs after the distortion and emissive
 	//	lists have drained, so both E[4] draws are filed here, behind add_Dynamic's gates. The add_Dynamic arm above
 	//	files its own.
 	m_particles_forward.push_back({ref, V, xform});
@@ -345,17 +336,14 @@ void CRender::r5_route_particle_item(dxRender_Visual* V, const Fmatrix& xform, c
 			m_emissive.push_back({V, Ee, xform, FALSE, FALSE, r, V->vis.sphere.R * V->vis.sphere.R / distSQ});
 }
 
-//	The G-buffer half of the particle split, called inside the scene phase right after the dynamic walk
-//	(see render_scene_particles for why the split exists). Classifies each particle's selected element by
-//	its pixel shader's reflected output count; multi-output (G-buffer class) particles draw here, where the
-//	G-buffer scope is open, and single-output (forward class) particles are stashed for
-//	render_scene_particles.
+//	The scene-phase half of the particle split, called right after the dynamic walk (see render_scene_particles
+//	for why the split exists). r5_route_particle_item draws each effect item here or stashes it.
 void CRender::render_scene_particles_gbuffer()
 {
 	if (!g_SpatialSpace || !psDeviceFlags.test(rsDrawDynamic))
 		return;
 
-	//	Same join as the forward walk: particle geometry is built on a worker and the G-buffer-class
+	//	Same join as the forward walk: particle geometry is built on a worker and the scene-phase
 	//	particles draw now.
 	CParticlesAsync::Wait();
 
@@ -367,7 +355,7 @@ void CRender::render_scene_particles_gbuffer()
 	g_SpatialSpace->q_frustum(m_scene_particles_scratch, ISpatial_DB::O_ORDERED, STYPE_PARTICLE, ViewBase);
 
 	//	Same admission refinement as render_scene_dynamic, applied once here before routing (r5_route_particle_item) so both
-	//	the immediate G-buffer draw and the forward stash only see admitted particles. R4 files STYPE_PARTICLE through the
+	//	the immediate scene-phase draw and the forward stash only see admitted particles. R4 files STYPE_PARTICLE through the
 	//	same r__dsgraph_render.cpp per-item loop as STYPE_RENDERABLE. One spatial entry per particle EFFECT object (this
 	//	loop's `s`), never per individual particle. Same cheap-first order (sector-null, reached-sector lookup, frustum
 	//	loop, then the cached HOM probe): a rain/water-splash burst can put thousands of STYPE_PARTICLE spatials through
@@ -620,7 +608,7 @@ bool CRender::gate_dynamic_leaf(R5DynamicLeaf& leaf)
 	}
 	//	R4's shadow graphs admit priority 0 alone (i_mask in r_sun_cascades.h and light.h), and its insert rejects the
 	//	rest ahead of any routing
-	if (smap && E && E->flags.iPriority / 2 != 0)
+	if (smap && E && !r5_deferred_priority(*E))
 		return false;
 	return true;
 }
@@ -828,7 +816,7 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 		//	under correct routing; it is a live regression check on the forward split, not an expected
 		//	true outcome. HUD content draws here whatever its priority, as in R4. See
 		//	r5_report_scope_mismatch.
-		const bool forward_class = !is_particle && !m_in_hud && (E->flags.iPriority / 2 != 0);
+		const bool forward_class = !is_particle && !m_in_hud && !r5_deferred_priority(*E);
 		//	Shader bus object mask: a tagged opaque draw is recorded for the replay into the mask
 		//	targets (r5_bus_mask.h); a HUD draw replays inside the HUD bracket. Not under a shadow
 		//	capture; a forward-class particle drains after the replay site.

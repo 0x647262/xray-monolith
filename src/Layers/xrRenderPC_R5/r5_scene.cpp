@@ -335,9 +335,9 @@ void CRender::render_gbuffer_geometry()
 		const R5StatScope calc_scope(Device.Statistic->RenderCALC);
 		render_scene_dynamic();
 	}
-	//	Particles whose element is a multi-output G-buffer shader (the SET blend mode's deffer_particle
-	//	pass) draw here, inside the G-buffer scope, where R4's priority-0 bucket renders them. The
-	//	forward-class particles are stashed and drawn in the forward section below.
+	//	Particles that r5_particle_in_scene_phase takes (the SET blend mode's deffer_particle among them) go to
+	//	add_Dynamic here, inside the G-buffer scope, where R4 renders its priority-0 bucket. The rest are stashed and
+	//	drawn in the forward section below.
 	{
 		R5_PHASE(R5P_part_gb);
 		render_scene_particles_gbuffer();
