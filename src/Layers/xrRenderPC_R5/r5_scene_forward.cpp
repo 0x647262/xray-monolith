@@ -136,9 +136,9 @@ void CRender::render_scene_water(bool ice)
 	const float WindDir = g_pGamePersistent->Environment().CurrentEnv->wind_direction;
 	const float WindVel = g_pGamePersistent->Environment().CurrentEnv->wind_velocity;
 	//	Resolved on first use, once per render-target generation, and only under R4's own activation
-	//	condition (see s_ssfx_water in r5_rendertarget.h for why the constructor cannot do it and why a
-	//	failed resolve must latch instead of retrying). m_water is only populated while o.ssfx_water is set
-	//	(the collecting walk's own gate), so an install without the module never reaches the loop.
+	//	condition. A failed resolve latches (m_ssfxwater_final_tried). m_water is only populated while
+	//	o.ssfx_water is set (the collecting walk's own gate), so an install without the module never
+	//	reaches the loop.
 	ShaderElement* ssfx_e = nullptr;
 	if (ice)
 	{

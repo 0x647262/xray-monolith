@@ -166,10 +166,9 @@ public:
 	ref_rt rt_ssfx_3dssmask;
 	//	R4's s_ssfx_3dss_mask / s_ssfx_3dss_edge ("ssfx_3dss_mask", "ssfx_3dss_border"): mask-only and
 	//	border draws of the reticle meshes (CRender::render_scope_fix). Resolved lazily on the first
-	//	scope frame, like s_ssfx_water (the constant-setup list is registered after Create()), and only
-	//	when both the .s file and the loaded script library carry them (a missing name resolves to
-	//	stub_default). A failed resolve latches and leaves both null: the reticle then draws without
-	//	the gap fix.
+	//	scope frame, like s_ssfx_water, and only when both the .s file and the loaded script library
+	//	carry them (a missing name resolves to stub_default). A failed resolve latches and leaves both
+	//	null: the reticle then draws without the gap fix.
 	ref_shader s_ssfx_3dss_mask;
 	ref_shader s_ssfx_3dss_edge;
 	BOOL ssfx_3dss_fix_init();
@@ -938,11 +937,7 @@ public:
 	//	R4's global final-water override: one shader bound for every node of the on-screen water drain
 	//	(r4_rendertarget.cpp `s_ssfx_water.create("ssfx_water")`, bound in r__dsgraph_render.cpp's
 	//	mapWater loop under `if (o.ssfx_water)`), replacing each visual's own element rather than
-	//	merging with it. Resolved lazily on the first water draw (render_scene_water), not in the
-	//	constructor: the mounted ssfx_water pixel shader reads pos_decompression_params, whose handler
-	//	comes from the per-renderer constant-setup list, and on R5 CRender::create registers that list
-	//	AFTER Target->Create(); an element compiled earlier would carry a null handler and reconstruct
-	//	view-space position from whatever the previous draw left in the constant ring. Resolved once,
+	//	merging with it. Resolved lazily on the first water draw (render_scene_water). Resolved once,
 	//	reported once, and guarded on both artefacts: ssfxwater_final_init() requires r3\ssfx_water.s
 	//	on disk AND the name "ssfx_water" in the loaded shader script library, because
 	//	CResourceManager::Create (ResourceManager.cpp) substitutes stub_default for a name the library
@@ -957,10 +952,10 @@ public:
 
 	//	R4's s_ssfx_ice (r4_rendertarget.cpp: `if (o.ssfx_ice) s_ssfx_ice.create("ssfx_ice")`): the
 	//	Winter pack's ice material, bound for every node of the Part-0 water drain in place of
-	//	s_ssfx_water. Resolved lazily like s_ssfx_water (same constant-setup-list timing, same two
-	//	probes: r3\ssfx_ice.s on disk AND "ssfx_ice" in the loaded script library), by CRender::Render
-	//	before the scene walk, which needs the answer to route water. Null when either probe fails;
-	//	CRender::ssfx_ice_on() then reads FALSE.
+	//	s_ssfx_water. Resolved lazily like s_ssfx_water (same two probes: r3\ssfx_ice.s on disk AND
+	//	"ssfx_ice" in the loaded script library), by CRender::Render before the scene walk, which
+	//	needs the answer to route water. Null when either probe fails; CRender::ssfx_ice_on() then
+	//	reads FALSE.
 	ref_shader s_ssfx_ice;
 	BOOL ssfx_ice_init();
 	BOOL m_ssfx_ice_tried = FALSE;
@@ -975,8 +970,7 @@ public:
 
 	//	R4's s_ui_icons[skinning + 1] (r4_rendertarget.cpp): the "ui_icons" material built once per
 	//	skinning mode, because the vertex shader is compiled per mode. Resolved on first use, like
-	//	s_ssfx_water (the constant-handler list is registered after Create()). A failed resolve
-	//	latches and leaves ui_icons_shader() null.
+	//	s_ssfx_water. A failed resolve latches and leaves ui_icons_shader() null.
 	ref_shader s_ui_icons[6];
 	BOOL m_ui_icons_tried = FALSE;
 	BOOL m_ui_icons_ready = FALSE;

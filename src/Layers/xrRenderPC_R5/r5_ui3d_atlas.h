@@ -17,8 +17,7 @@
 //
 // Lifetime: create/destroy run with CRenderTarget::Create/Destroy, so a device reset or
 // vid_restart rebuilds the targets through them. Nothing here records at create/destroy; the
-// postprocess shader is resolved on first use because the constant-setup list is registered
-// after Target->Create().
+// postprocess shader is resolved on first use.
 //
 // Frame use, from the CRender overrides (r5_scene_dynamic.cpp):
 //   BeginUI3DIconAtlas  -> r5_ui3d_atlas_begin   (decide; queue starts to fill)

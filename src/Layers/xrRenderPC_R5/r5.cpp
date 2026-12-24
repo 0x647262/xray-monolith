@@ -279,6 +279,21 @@ void CRender::create()
 	//	glass) reports unavailable. The function resets the struct first, so running it twice is harmless.
 	r5_setup_shader_options();
 	r5_fill_halton_jitter();
+
+	//	Shader-constant registrations, as r4.cpp. The resource manager (r5_resources()) was created with the device render in
+	//	r5_device_render.cpp, before ::Render->create(), so it is alive here. A constant gets its binder when its shader is
+	//	compiled, so these come before anything below that compiles one: PSLibrary.OnCreate builds every particle shader, and
+	//	Target->Create() can compile SSFX passes. A shader compiled earlier would never have these constants set.
+	CResourceManager* RM = r5_resources();
+	RM->RegisterConstantSetup("parallax", &binder_parallax);
+	RM->RegisterConstantSetup("water_intensity", &binder_water_intensity);
+	RM->RegisterConstantSetup("sun_shafts_intensity", &binder_sun_shafts_intensity);
+	RM->RegisterConstantSetup("m_AlphaRef", &binder_alpha_ref);
+	RM->RegisterConstantSetup("pos_decompression_params", &binder_pos_decompress_params);
+	RM->RegisterConstantSetup("pos_decompression_params2", &binder_pos_decompress_params2);
+	RM->RegisterConstantSetup("triLOD", &binder_LOD);
+	RM->RegisterConstantSetup("hmodel_stuff", &binder_meatchunks_stuff);
+
 	Models = xr_new<CModelPool>();
 	//	Right after the model pool, as in r4.cpp's component order, so RImplementation.Details is never null: MT_CALC dereferences
 	//	it from a worker thread. level_Load (r5_loader.cpp) replaces it with a fresh instance before every Load, as R4 builds one
@@ -302,20 +317,6 @@ void CRender::create()
 	Device.ModelDefferClear = xr_make_delegate(Models, &CModelPool::DeleteQueuedDeffer);
 	//	Same registration and priority as r4.cpp. Without it OnFrame never fires and ModelsToDelete never drains.
 	Device.seqFrame.Add(this, REG_PRIORITY_HIGH + 0x12345678);
-
-	//	Shader-constant registrations, as r4.cpp. The resource manager (r5_resources()) was created with the device render in
-	//	r5_device_render.cpp, before ::Render->create(), so it is alive here. Without these binders every shader that names one
-	//	of these constants reads whatever the previous draw left in the constant ring.
-	CResourceManager* RM = r5_resources();
-	RM->RegisterConstantSetup("parallax", &binder_parallax);
-	RM->RegisterConstantSetup("water_intensity", &binder_water_intensity);
-	RM->RegisterConstantSetup("sun_shafts_intensity", &binder_sun_shafts_intensity);
-	RM->RegisterConstantSetup("m_AlphaRef", &binder_alpha_ref);
-	RM->RegisterConstantSetup("pos_decompression_params", &binder_pos_decompress_params);
-	RM->RegisterConstantSetup("pos_decompression_params2", &binder_pos_decompress_params2);
-	RM->RegisterConstantSetup("triLOD", &binder_LOD);
-	RM->RegisterConstantSetup("hmodel_stuff", &binder_meatchunks_stuff);
-
 }
 
 //	r5_loader.cpp: forgets the per-model pipeline warm memo.

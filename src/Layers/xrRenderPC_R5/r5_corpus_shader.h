@@ -124,8 +124,7 @@ void r5_attach_standard_binders(R_constant_table& table);
 // r5_attach_standard_binders is per-stage, so checking from inside it would re-report the
 // same name on every merge.
 //
-// m_inv_V and screen_res are in the static registry, so a reflected one is always required.
-// pos_decompression_params comes from the per-renderer list (CRender::create registers it)
-// and is only required once that list carries it; a table reflected earlier is reported
-// without being counted a violation.
+// m_inv_V and screen_res are in the static registry; pos_decompression_params is in the
+// per-renderer list, which CRender::create fills before it compiles any shader. So a
+// reflected one is always required.
 u32 r5_verify_standard_binders(R_constant_table& table, LPCSTR who);

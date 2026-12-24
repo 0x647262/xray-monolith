@@ -8,9 +8,6 @@
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkDebugGate.h" // RenderDebug::Enabled
 #include "../xrRenderVK/vkConstantTable.h"
-// DEV: the standard-binder attach below consults the same per-renderer setup list
-// CBlender_Compile::SetMapping walks.
-#include "../xrRender/dxRenderDeviceRender.h"
 
 //////////////////////////////////////////////////////////////////////////
 // Standard constant binders for a REFLECTED table. Contract in r5_corpus_shader.h.
@@ -19,19 +16,6 @@
 // it has handler == nullptr and CBackend::set_Constants has nothing to call. Routing
 // through CBlender_Compile::ApplyStandardMapping reuses the engine's one name->handler
 // registry (the static list plus DEV's per-renderer setup list) instead of growing a second.
-
-// TRUE when the per-renderer setup list carries `name`. The list is registered by
-// CRender::create, which runs after device Create(), so a table reflected before then
-// legitimately has no binder for anything on it yet.
-static bool r5_binder_registered(LPCSTR name)
-{
-	if (!DEV)
-		return false;
-	for (const auto& cs : DEV->v_constant_setup)
-		if (0 == xr_strcmp(cs.first.c_str(), name))
-			return true;
-	return false;
-}
 
 // RenderDebug::Enabled() invariant, declared in r5_corpus_shader.h: a reflected name the
 // standard mapping owns must carry a handler by the time its table is complete. A null
@@ -46,10 +30,10 @@ u32 r5_verify_standard_binders(R_constant_table& table, LPCSTR who)
 	if (!RenderDebug::Enabled())
 		return 0;
 
-	static const LPCSTR always_registered[] = {"m_inv_V", "screen_res"};
+	static const LPCSTR required[] = {"m_inv_V", "screen_res", "pos_decompression_params"};
 	u32 violations = 0;
 
-	for (LPCSTR name : always_registered)
+	for (LPCSTR name : required)
 	{
 		const R_constant* C = table.get(name);
 		if (!C || C->handler)
@@ -57,22 +41,6 @@ u32 r5_verify_standard_binders(R_constant_table& table, LPCSTR who)
 		++violations;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "  ! %s: reflected %s has no binder - it will read the previous draw's value", who, name);
-	}
-
-	const LPCSTR pos_decompress = "pos_decompression_params";
-	const R_constant* C = table.get(pos_decompress);
-	if (C && !C->handler)
-	{
-		if (r5_binder_registered(pos_decompress))
-		{
-			++violations;
-			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "  ! %s: reflected %s has no binder - view-space position reconstruction will collapse",
-			    who, pos_decompress);
-		}
-		else
-			RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			    "  ~ %s: %s reflected before its binder is registered", who, pos_decompress);
 	}
 
 	return violations;

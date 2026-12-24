@@ -2442,10 +2442,9 @@ BOOL CRenderTarget::ssfxwaterssr_init()
 	return TRUE;
 }
 
-//	See s_ssfx_water's declaration (r5_rendertarget.h) for R4's citation and why this cannot
-//	run from the constructor as r4_rendertarget.cpp creates it. Probes the shader SCRIPT,
-//	not the pixel shader: o.ssfx_water already answers for r3\ssfx_water.ps at the call
-//	site, and the .s decides whether the name "ssfx_water" resolves.
+//	See s_ssfx_water's declaration (r5_rendertarget.h) for R4's citation. Probes the shader
+//	SCRIPT, not the pixel shader: o.ssfx_water already answers for r3\ssfx_water.ps at the
+//	call site, and the .s decides whether the name "ssfx_water" resolves.
 //
 //	A miss must not reach create(): the resource manager substitutes stub_default for an
 //	unknown name under USE_VK as under USE_DX10/USE_DX11, so an unprobed miss would silently
