@@ -381,6 +381,9 @@
     <ClInclude Include="..\xrRenderVK\vkSpvSetRemap.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkSpvTablePad.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkCommonTypes.h">
       <Filter>Vulkan</Filter>
     </ClInclude>

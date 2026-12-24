@@ -206,6 +206,9 @@ public:
 	// is vendor-specific (NVIDIA, Intel), so it is only shown raw. Sized for
 	// VK_MAX_DRIVER_NAME_SIZE + VK_MAX_DRIVER_INFO_SIZE (256 each) plus the suffix.
 	char driver_desc[544] = {};
+	// The driver compiles shaders with AMD's LLPC, which can mix up constant tables when it merges cached stages
+	// (vkSpvTablePad.h).
+	bool pad_small_tables = false;
 
 	u32 queue_family_graphics = u32(-1);
 	VkQueue queue_graphics = VK_NULL_HANDLE;

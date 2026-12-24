@@ -1,6 +1,6 @@
 // r5_selftest.cpp : --selftest for the offline validator.
 //
-// Nine groups:
+// Ten groups:
 //   1. CShaderShimVK::Apply, text in / text out - the eight rules, with the
 //      traps each one has to survive (commented-out code, string literals,
 //      Texture2DMS.Load, [unroll(4)], an unused duplicate TEXCOORD0, the
@@ -24,6 +24,8 @@
 //   8. Depth layout plan (vkDepthLayoutPlan.h): which layout the scene depth takes for each use, with and
 //      without the read-only rest layout.
 //   9. Graphics descriptor-set remap (vkSpvSetRemap.h): canonical samplers in set 0, everything else in the per-draw set.
+//  10. Constant tables (vkSpvTablePad.h), in hand-built modules and compiled shaders: small ones padded past 32 bytes,
+//      longer integer ones that end in their only zero given another, everything else left alone.
 
 #include "r5_validator.h"
 #include "vkShaderShim.h"
@@ -31,6 +33,7 @@
 #include "vkInterfaceFill.h"
 #include "vkDepthLayoutPlan.h" // pure layout planner of the scene depth, shared with the renderer
 #include "vkSpvSetRemap.h"     // graphics descriptor-set numbering and module remap, shared with the renderer
+#include "vkSpvTablePad.h"     // small constant tables, shared with the renderer
 #include "../../Layers/xrRenderPC_R5/r5_hdr10_screenshot.h" // pure-CPU HDR10 PNG + PQ->SDR, compiled into this project
 
 #include <spirv_reflect.h>
@@ -1932,7 +1935,247 @@ void RunSetRemapCases(Checker& c)
              "set remap: a stream without the SPIR-V magic is refused");
 }
 
-// The same decisions on real compiler output.
+// ---------------------------------------------------------------------------
+// 10. Constant tables (vkSpvTablePad.h).
+// ---------------------------------------------------------------------------
+
+// The constants every function-local array is filled with, as raw words. A vector member gives the ids of its components
+// looked up the same way, so a table reads as the plain list of its values. A store counts only when what it writes has
+// the variable's type and as many members as that type declares.
+std::vector<std::vector<uint32_t>> StoredTables(const std::vector<uint32_t>& w)
+{
+    std::map<uint32_t, std::vector<uint32_t>> values;
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> composites; // id -> type, members
+    std::map<uint32_t, uint32_t> lengths;                         // array type -> the id of its length
+    std::map<uint32_t, uint32_t> pointees;                        // pointer type or local -> what it points to
+    std::vector<std::vector<uint32_t>> found;
+    for (size_t i = 5; i < w.size() && (w[i] >> 16); i += w[i] >> 16)
+    {
+        const uint32_t op = w[i] & 0xFFFFu, n = w[i] >> 16;
+        if (43 == op) // OpConstant
+            values[w[i + 2]] = {w[i + 3]};
+        else if (46 == op) // OpConstantNull
+            values[w[i + 2]] = {0u};
+        else if (28 == op) // OpTypeArray
+            lengths[w[i + 1]] = w[i + 3];
+        else if (32 == op) // OpTypePointer
+            pointees[w[i + 1]] = w[i + 3];
+        else if (44 == op) // OpConstantComposite
+        {
+            composites[w[i + 2]] = {w[i + 1], n - 3};
+            std::vector<uint32_t> all;
+            for (uint32_t k = 3; k < n; ++k)
+                all.insert(all.end(), values[w[i + k]].begin(), values[w[i + k]].end());
+            values[w[i + 2]] = all;
+        }
+        else if (59 == op && 7 == w[i + 3]) // OpVariable, Function
+            pointees[w[i + 2]] = pointees[w[i + 1]];
+        else if (62 == op && pointees.count(w[i + 1]) && composites.count(w[i + 2])) // OpStore
+        {
+            const uint32_t type = pointees[w[i + 1]];
+            const std::pair<uint32_t, uint32_t> stored = composites[w[i + 2]];
+            if (type == stored.first && lengths.count(type) &&
+                values[lengths[type]] == std::vector<uint32_t>{stored.second})
+                found.push_back(values[w[i + 2]]);
+        }
+    }
+    return found;
+}
+
+// One function-local array per entry of `tables`, each filled with its constants by one store and then indexed. `use` is
+// done to the first of them as well.
+struct ProbeTable
+{
+    std::vector<uint32_t> values;
+    bool integer;
+    bool null_zeros; // zeros are OpConstantNull
+};
+enum class TableUse
+{
+    Indexed,
+    ElementWritten,
+    Loaded,
+    StoredTwice,
+    Copied,
+    EmptyChain,
+};
+
+std::vector<uint32_t> BuildTableModule(const std::vector<ProbeTable>& tables, TableUse use = TableUse::Indexed,
+                                       uint32_t vector_components = 4)
+{
+    std::vector<uint32_t> w = {0x07230203u, 0x00010300u, 0u, 0u, 0u};
+    auto op = [&](uint32_t opcode, const std::vector<uint32_t>& operands) {
+        w.push_back((uint32_t(operands.size() + 1) << 16) | opcode);
+        w.insert(w.end(), operands.begin(), operands.end());
+    };
+    enum : uint32_t { kVoid = 1, kFunctionType, kUint, kFloat, kVector, kOne, kVectorArray, kFunction, kLabel, kFree };
+    uint32_t bound = kFree;
+    op(19, {kVoid});
+    op(33, {kFunctionType, kVoid});
+    op(21, {kUint, 32, 0});
+    op(22, {kFloat, 32});
+    op(23, {kVector, kFloat, vector_components});
+    op(43, {kUint, kOne, 1});
+    op(28, {kVectorArray, kVector, kOne});
+    struct Built
+    {
+        uint32_t element, element_pointer, array, pointer, constant, var;
+    };
+    std::vector<Built> built;
+    for (const ProbeTable& t : tables)
+    {
+        Built b{t.integer ? kUint : kFloat, bound++, bound++, bound++, bound++, bound++};
+        std::vector<uint32_t> composite = {b.array, b.constant};
+        for (uint32_t v : t.values)
+        {
+            composite.push_back(bound);
+            if (0 == v && t.null_zeros)
+                op(46, {b.element, bound++});
+            else
+                op(43, {b.element, bound++, v});
+        }
+        const uint32_t length = bound++;
+        op(43, {kUint, length, uint32_t(t.values.size())});
+        op(28, {b.array, b.element, length});
+        op(32, {b.pointer, 7, b.array});
+        op(32, {b.element_pointer, 7, b.element});
+        op(44, composite);
+        built.push_back(b);
+    }
+    op(54, {kVoid, kFunction, 0, kFunctionType});
+    op(248, {kLabel});
+    for (const Built& b : built)
+        op(59, {b.pointer, b.var, 7});
+    for (const Built& b : built)
+    {
+        op(62, {b.var, b.constant});
+        op(65, {b.element_pointer, bound++, b.var, kOne});
+    }
+    if (!built.empty())
+    {
+        const Built& b = built[0];
+        switch (use)
+        {
+        case TableUse::Indexed: break;
+        case TableUse::ElementWritten: op(62, {bound - 1, b.constant + 2}); break; // through the last access chain
+        case TableUse::Loaded: op(61, {b.array, bound++, b.var}); break;
+        case TableUse::StoredTwice: op(62, {b.var, b.constant}); break;
+        case TableUse::Copied: op(83, {b.pointer, bound++, b.var}); break;
+        case TableUse::EmptyChain: op(66, {b.pointer, bound++, b.var}); break;
+        }
+    }
+    op(253, {});
+    op(56, {});
+    w[3] = bound;
+    return w;
+}
+
+void RunTablePadCases(Checker& c)
+{
+    using Values = std::vector<uint32_t>;
+    std::vector<uint32_t> out;
+    auto pads = [&](const std::vector<uint32_t>& words) {
+        out.clear();
+        return r5_spv_pad_small_tables(words.data(), words.size(), out);
+    };
+    const ProbeTable four = {{0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u}, false, false}; // 1, 2, 3, 4
+    const Values four_padded = {0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u, 0x40800000u,
+                                0x40800000u, 0x40800000u, 0x40800000u, 0x40800000u};
+    using Tables = std::vector<Values>;
+
+    const std::vector<uint32_t> plain = BuildTableModule({four});
+    c.expect(Tables{four.values} == StoredTables(plain), "table pad: the probe module stores its table");
+    c.expect(pads(plain) && Tables{four_padded} == StoredTables(out) && out[3] == plain[3] + 4,
+             "table pad: a small float table is padded with its last element");
+    c.expect(pads(BuildTableModule({four}, TableUse::ElementWritten)) && Tables{four_padded} == StoredTables(out),
+             "table pad: writing one element does not stop it");
+    c.expect(!pads(BuildTableModule({four}, TableUse::Loaded)), "table pad: a table loaded whole is left alone");
+    c.expect(!pads(BuildTableModule({four}, TableUse::StoredTwice)), "table pad: a table stored twice is left alone");
+    c.expect(!pads(BuildTableModule({four}, TableUse::Copied)), "table pad: a copied table pointer is left alone");
+    c.expect(!pads(BuildTableModule({four}, TableUse::EmptyChain)),
+             "table pad: an access chain without an index is left alone");
+    c.expect(!pads(BuildTableModule({}, TableUse::Indexed, 0)), "table pad: a vector of no components is survived");
+
+    const ProbeTable pair = {{7, 9}, true, false};
+    const std::vector<uint32_t> two = BuildTableModule({four, pair});
+    c.expect(pads(two) && Tables{four_padded, {7, 9, 9, 9, 9, 9, 9, 9, 9}} == StoredTables(out) && out[3] == two[3] + 8,
+             "table pad: two tables keep their own values");
+
+    // Longer than 32 bytes: only an integer table that would be a string.
+    const Values string = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0};
+    Values string_padded = string;
+    string_padded.push_back(0);
+    c.expect(pads(BuildTableModule({{string, true, false}})) && Tables{string_padded} == StoredTables(out),
+             "table pad: an integer table ending in its only zero gets a second one");
+    c.expect(pads(BuildTableModule({{string, true, true}})) && Tables{string_padded} == StoredTables(out),
+             "table pad: a null constant counts as that zero");
+    c.expect(!pads(BuildTableModule({{string_padded, true, false}})), "table pad: a second zero needs no pad");
+    c.expect(!pads(BuildTableModule({{{1, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, true, false}})),
+             "table pad: a zero elsewhere needs no pad");
+    c.expect(!pads(BuildTableModule({{{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, true, false}})),
+             "table pad: a long integer table without a zero is left alone");
+    c.expect(!pads(BuildTableModule({{string, false, false}})), "table pad: a long float table ending in 0 is left alone");
+    // The longest array one OpConstantComposite can fill has no room for another member.
+    Values longest(0xFFFF - 3, 1);
+    longest.back() = 0;
+    c.expect(!pads(BuildTableModule({{longest, true, false}})), "table pad: a table too long to extend is left alone");
+}
+
+void RunTablePadLiveCases(Checker& c, DxcWorker& worker, const Vfs& vfs)
+{
+    struct Case
+    {
+        const char* name;
+        const char* tables;
+        const char* read;
+        size_t before, after; // values in the first table
+    };
+    static const Case kCases[] = {
+        {"float[4]", "static const float t[4] = {0.5, 0.25, 0.125, 2};", "t[i].xxxx", 4, 9},
+        {"float2[4]", "static const float2 t[4] = {{1, 2}, {3, 4}, {5, 6}, {7, 8}};", "t[i].xyxy", 8, 10},
+        {"float3[2]", "static const float3 t[2] = {{1, 2, 3}, {4, 5, 6}};", "t[i & 1].xyzz", 6, 9},
+        {"float[9]", "static const float t[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};", "t[i].xxxx", 9, 9},
+        {"uint[12] with one 0 last", "static const uint t[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0};", "t[i].xxxx", 12, 13},
+        {"uint[12]", "static const uint t[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};", "t[i].xxxx", 12, 12},
+    };
+    const DefineList none;
+    for (const Case& k : kCases)
+    {
+        const std::string source = std::string(k.tables) +
+                                   "\nfloat4 main(nointerpolation uint i : TEXCOORD0) : SV_Target { return " + k.read + "; }\n";
+        std::vector<uint8_t> spv;
+        std::string e;
+        const bool ok = worker.Compile(vfs, "table.ps", source, "ps_5_0", none, 1, spv, e) == DxcWorker::COMPILED;
+        c.expect(ok, std::string("table pad: ") + k.name + " shader compiles" + (ok ? "" : ": " + e));
+        if (!ok)
+            continue;
+        const uint32_t* begin = reinterpret_cast<const uint32_t*>(spv.data());
+        const std::vector<uint32_t> words(begin, begin + spv.size() / 4);
+        const auto original = StoredTables(words);
+        c.expect(1 == original.size() && k.before == original[0].size(),
+                 std::string("table pad: ") + k.name + " compiles to one constant table");
+
+        std::vector<uint32_t> out;
+        const bool padded = r5_spv_pad_small_tables(words.data(), words.size(), out);
+        c.expect(padded == (k.before != k.after), std::string("table pad: ") + k.name + " is padded only when it needs to be");
+        if (!padded || original.empty())
+            continue;
+        const auto now = StoredTables(out);
+        c.expect(1 == now.size() && k.after == now[0].size() &&
+                     std::equal(original[0].begin(), original[0].end(), now[0].begin()),
+                 std::string("table pad: ") + k.name + " keeps its values and gets the length it needs");
+        c.expect(out[3] == words[3] + 4, std::string("table pad: ") + k.name + " adds four ids");
+        std::vector<uint32_t> again;
+        c.expect(!r5_spv_pad_small_tables(out.data(), out.size(), again),
+                 std::string("table pad: ") + k.name + " needs no second pass");
+        std::vector<uint32_t> broken = words;
+        broken.push_back(0u); // an instruction of length 0
+        c.expect(!r5_spv_pad_small_tables(broken.data(), broken.size(), again),
+                 "table pad: a malformed stream is left alone");
+    }
+}
+
+// Group 9 on real compiler output: the set remap makes the same decisions there.
 void RunSetRemapLiveCases(Checker& c, DxcWorker& worker, const Vfs& vfs)
 {
     struct Probe
@@ -2663,6 +2906,7 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
 
     RunBusMaskLiveCases(c, worker);
     RunSetRemapLiveCases(c, worker, vfs);
+    RunTablePadLiveCases(c, worker, vfs);
 }
 
 } // namespace
@@ -2696,6 +2940,7 @@ int RunSelfTest(const DxcShared* dxc)
     const int spvFailed = c.failed;
     RunSpirvPassCases(c);
     RunSetRemapCases(c);
+    RunTablePadCases(c);
     printf("  spirv passes: %d checks, %d failed\n", c.checks - spvChecks, c.failed - spvFailed);
 
     const int liveChecks = c.checks;

@@ -175,6 +175,7 @@
     <ClInclude Include="..\xrRenderVK\vkImageTransfer.h" />
     <ClInclude Include="..\xrRenderVK\vkDepthLayoutPlan.h" />
     <ClInclude Include="..\xrRenderVK\vkSpvSetRemap.h" />
+    <ClInclude Include="..\xrRenderVK\vkSpvTablePad.h" />
     <ClInclude Include="..\xrRenderVK\vkCommonTypes.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexInput.h" />
     <ClInclude Include="..\xrRenderVK\vkConstantBuffer.h" />

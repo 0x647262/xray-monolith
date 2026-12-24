@@ -820,6 +820,9 @@ BOOL VK_HW::SelectPhysicalDevice()
 	vkGetPhysicalDeviceProperties2(physical_device, &p2);
 	xr_sprintf(driver_desc, sizeof(driver_desc), "%s %s (raw 0x%08X)", p12.driverName, p12.driverInfo,
 	    physical_device_props.driverVersion);
+	//	AMD's Windows driver names its shader compiler in driverInfo: "26.11.2 (LLPC)" on an RX 9070 XT,
+	//	"26.11.2 (AMD proprietary shader compiler)" on an RX 6950 XT.
+	pad_small_tables = nullptr != strstr(p12.driverInfo, "LLPC");
 	// The diagnostic records are gated by RenderDebug::Enabled() (-dxdebug or -vkdebug; see vkLog.h), with
 	// no runtime console toggle. Write the context record once, after physical_device_props is available
 	// and before the first device line.

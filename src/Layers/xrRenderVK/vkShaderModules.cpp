@@ -8,6 +8,7 @@
 #include "vkPipeline.h" // PipelineManagerVK.PurgeModule on module destroy
 #include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
 #include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
+#include "vkSpvTablePad.h" // small constant tables on AMD's LLPC compiler
 #include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
 #include "vkLog.h"
 #include "vkHash.h"
@@ -948,6 +949,16 @@ VkShaderModule VK_HW::CreateShaderModule(const void* spv, size_t spv_size, LPCST
 	{
 		code = stripped_words.data();
 		code_words = stripped_words.size();
+	}
+
+	//	Last, so the words kept for a patched fragment module below have it too.
+	xr_vector<u32> table_words;
+	if (pad_small_tables && r5_spv_pad_small_tables(code, code_words, table_words))
+	{
+		code = table_words.data();
+		code_words = table_words.size();
+		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+			"VK module: padded a small constant table in '%s'", debug_name ? debug_name : "<unnamed>");
 	}
 	sci.codeSize = code_words * sizeof(u32);
 	sci.pCode = code;
