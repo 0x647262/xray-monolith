@@ -863,6 +863,10 @@ public:
 	// The module writes SV_ShadingRate (the PrimitiveShadingRateKHR built-in).
 	bool ModuleWritesShadingRate(VkShaderModule m) const;
 
+	// The module declares the VertexIndex built-in (HLSL SV_VertexID). FALSE for a module
+	// CreateShaderModule did not make.
+	bool ModuleReadsVertexIndex(VkShaderModule m) const;
+
 	// Bit i set = the fragment module writes colour output Location i (an Output
 	// OpVariable decorated Location, arrays expanded to every location they
 	// cover): the SV_Target slots the PS declares. ~0u means "unknown, do not
@@ -1296,6 +1300,8 @@ private:
 		bool discards = false;
 		// See ModuleWritesShadingRate.
 		bool writes_shading_rate = false;
+		// See ModuleReadsVertexIndex.
+		bool reads_vertex_index = false;
 		// Colour output locations a fragment module writes; see
 		// ModuleFragmentOutputMask. ~0u = unknown.
 		u32 frag_outputs = ~0u;

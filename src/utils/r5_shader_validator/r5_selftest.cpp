@@ -1,6 +1,6 @@
 // r5_selftest.cpp : --selftest for the offline validator.
 //
-// Ten groups:
+// Eleven groups:
 //   1. CShaderShimVK::Apply, text in / text out - the eight rules, with the
 //      traps each one has to survive (commented-out code, string literals,
 //      Texture2DMS.Load, [unroll(4)], an unused duplicate TEXCOORD0, the
@@ -26,6 +26,8 @@
 //   9. Graphics descriptor-set remap (vkSpvSetRemap.h): canonical samplers in set 0, everything else in the per-draw set.
 //  10. Constant tables (vkSpvTablePad.h), in hand-built modules and compiled shaders: small ones padded past 32 bytes,
 //      longer integer ones that end in their only zero given another, everything else left alone.
+//  11. Built-in declarations (vkSpvBuiltin.h), in hand-built words and compiled shaders: which modules read
+//      VertexIndex.
 
 #include "r5_validator.h"
 #include "vkShaderShim.h"
@@ -34,6 +36,7 @@
 #include "vkDepthLayoutPlan.h" // pure layout planner of the scene depth, shared with the renderer
 #include "vkSpvSetRemap.h"     // graphics descriptor-set numbering and module remap, shared with the renderer
 #include "vkSpvTablePad.h"     // small constant tables, shared with the renderer
+#include "vkSpvBuiltin.h"      // built-ins a module declares, shared with the renderer
 #include "../../Layers/xrRenderPC_R5/r5_hdr10_screenshot.h" // pure-CPU HDR10 PNG + PQ->SDR, compiled into this project
 
 #include <spirv_reflect.h>
@@ -2225,6 +2228,62 @@ void RunSetRemapLiveCases(Checker& c, DxcWorker& worker, const Vfs& vfs)
                  "live: set remap: a compiled compute shader is not rewritten");
 }
 
+// ---------------------------------------------------------------------------
+// 11. Built-in declarations (vkSpvBuiltin.h).
+// ---------------------------------------------------------------------------
+
+void RunBuiltinCases(Checker& c)
+{
+    using namespace r5_spv_builtin;
+    constexpr uint32_t k_instance_index = 43;
+    auto build = [](std::initializer_list<uint32_t> body)
+    {
+        std::vector<uint32_t> w = {0x07230203u, 0x00010600u, 0u, 8u, 0u};
+        w.insert(w.end(), body);
+        return w;
+    };
+    auto reads = [](const std::vector<uint32_t>& w, size_t count, uint32_t builtin)
+    { return r5_spirv_declares_builtin(w.data(), count, builtin); };
+
+    const std::vector<uint32_t> plain = build({4u << 16 | k_op_decorate, 1u, k_decoration_builtin, k_vertex_index});
+    const std::vector<uint32_t> member =
+        build({5u << 16 | k_op_member_decorate, 1u, 0u, k_decoration_builtin, k_vertex_index});
+    const std::vector<uint32_t> other = build({4u << 16 | k_op_decorate, 1u, k_decoration_builtin, k_instance_index});
+    const std::vector<uint32_t> zero =
+        build({0u, 4u << 16 | k_op_decorate, 1u, k_decoration_builtin, k_vertex_index});
+
+    c.expect(reads(member, member.size(), k_vertex_index), "builtin scan: a struct member built-in is found");
+    c.expect(!reads(other, other.size(), k_vertex_index) && reads(other, other.size(), k_instance_index),
+             "builtin scan: another built-in is told apart from VertexIndex");
+    c.expect(reads(plain, plain.size(), k_vertex_index) && !reads(plain, plain.size() - 1, k_vertex_index),
+             "builtin scan: a truncated last instruction is not read past");
+    c.expect(!reads(zero, zero.size(), k_vertex_index), "builtin scan: a zero-length instruction ends the walk");
+    const std::vector<uint32_t> second = build({4u << 16 | k_op_decorate, 1u, k_decoration_builtin, k_instance_index,
+                                                4u << 16 | k_op_decorate, 2u, k_decoration_builtin, k_vertex_index});
+    c.expect(reads(second, second.size(), k_vertex_index), "builtin scan: a built-in after another one is found");
+}
+
+// What VK_HW::ModuleReadsVertexIndex records for modules out of the live DXC path.
+void RunBuiltinLiveCases(Checker& c, DxcWorker& worker, const Vfs& vfs)
+{
+    const DefineList none;
+    auto expectReads = [&](const char* what, const char* shader, const char* target, const char* source, bool reads)
+    {
+        std::vector<uint8_t> spv;
+        std::string err;
+        const bool ok = worker.Compile(vfs, shader, source, target, none, 1, spv, err) == DxcWorker::COMPILED;
+        c.expect(ok && reads == r5_spirv_declares_builtin(reinterpret_cast<const uint32_t*>(spv.data()), spv.size() / 4,
+                                                          r5_spv_builtin::k_vertex_index),
+                 std::string("live: VertexIndex: ") + what + (ok ? "" : ": " + err));
+    };
+
+    expectReads("a vertex shader that reads SV_VertexID declares it", "vid.vs", "vs_5_0",
+                "float4 main(uint v : SV_VertexID) : SV_Position { return float4(v & 3, v >> 2, 0, 1); }\n", true);
+    expectReads("a vertex shader that reads SV_InstanceID alone does not", "iid.vs", "vs_5_0",
+                "float4 main(float3 p : POSITION, uint i : SV_InstanceID) : SV_Position { return float4(p + i, 1); }\n",
+                false);
+}
+
 void RunLiveCases(Checker& c, const DxcShared* dxc)
 {
     DxcWorker worker;
@@ -2907,6 +2966,7 @@ void RunLiveCases(Checker& c, const DxcShared* dxc)
     RunBusMaskLiveCases(c, worker);
     RunSetRemapLiveCases(c, worker, vfs);
     RunTablePadLiveCases(c, worker, vfs);
+    RunBuiltinLiveCases(c, worker, vfs);
 }
 
 } // namespace
@@ -2941,6 +3001,7 @@ int RunSelfTest(const DxcShared* dxc)
     RunSpirvPassCases(c);
     RunSetRemapCases(c);
     RunTablePadCases(c);
+    RunBuiltinCases(c);
     printf("  spirv passes: %d checks, %d failed\n", c.checks - spvChecks, c.failed - spvFailed);
 
     const int liveChecks = c.checks;

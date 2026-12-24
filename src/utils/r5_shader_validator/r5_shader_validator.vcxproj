@@ -91,6 +91,7 @@
     <ClInclude Include="..\..\Layers\xrRenderVK\vkDepthLayoutPlan.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkSpvSetRemap.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkSpvTablePad.h" />
+    <ClInclude Include="..\..\Layers\xrRenderVK\vkSpvBuiltin.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkShaderShim.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkInterfaceFill.h" />
     <ClInclude Include="..\..\Layers\xrRenderVK\vkInterfaceFill_internal.h" />

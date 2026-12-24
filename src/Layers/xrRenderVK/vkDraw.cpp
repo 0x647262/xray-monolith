@@ -947,7 +947,17 @@ struct R5_DrawPrep
 	static BOOL PushDescriptors(R5_DescDraw& dd);
 	static void BindGeometry(R5_DrawPrep& p, BOOL indexed);
 
+	//	Not a step: the submit functions call it for every direct draw, once PrepareDrawVK returned TRUE; a group goes
+	//	indirect only when there is nothing to fold. Returns the base vertex (indexed) or first vertex (non-indexed) to
+	//	issue the draw with.
+	static u32 FoldVertexBase(CBackend& be, VK_DrawStateCache& c, VkCommandBuffer cmd, u32 base);
+
 	//	Pieces of the steps above.
+	//	A VS with no vertex inputs (system values only, such as SV_VertexID) fetches nothing through the vertex buffer
+	//	and declaration the backend still holds.
+	static bool ProceduralVS(const CBackend& be) { return be.m_pVSSignature && be.m_pVSSignature->empty(); }
+	static ICF VkDeviceSize VertexStreamOffset(CBackend& be);
+	static ICF void BindVertexStream(CBackend& be, VK_DrawStateCache& c, VkCommandBuffer cmd, VkDeviceSize offset);
 	static BOOL LookupAndBindPipeline(R5_DrawPrep& p);
 	static void EmitDynamicState(R5_DrawPrep& p);
 	static void RevalidateDescriptorWay(R5_DescDraw& dd);
@@ -1005,8 +1015,7 @@ void R5_DrawPrep::GatherPipeInputs(const CBackend& be, R5_PipeInputs& in)
 	in.state = st;
 	in.state_uid = st ? st->uid : 0;
 	//	A procedural VS ignores the declaration (see the key build), so it must not split the memo either.
-	const bool procedural = be.m_pVSSignature && be.m_pVSSignature->empty();
-	in.decl_uid = (procedural || !be.decl) ? 0 : be.decl->vk_uid;
+	in.decl_uid = (ProceduralVS(be) || !be.decl) ? 0 : be.decl->vk_uid;
 	in.ps_compile_failed = be.ps_compile_failed ? 1u : 0u;
 	in.colorwrite_override = be.colorwrite_override ? 1u : 0u;
 	//	SetBlend reads the mask only for an override or a null state; otherwise the state's own mask
@@ -1104,7 +1113,7 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 	//	A procedural VS (SV_VertexID, no vertex inputs) reads no vertex buffer, so
 	//	leaving CBackend::decl in the key would fragment PSOs by whichever geometry
 	//	happened to draw before it and miss the decl=nullptr prewarm key.
-	const SDeclaration* const key_decl = (be.m_pVSSignature && be.m_pVSSignature->empty()) ? nullptr : be.decl;
+	const SDeclaration* const key_decl = ProceduralVS(be) ? nullptr : be.decl;
 	key.SetDecl(key_decl);
 	//	The state object enters the key only as what a pipeline bakes from it
 	//	(blend equation, alpha to coverage, write mask), with the CBackend
@@ -1425,6 +1434,27 @@ void R5_DrawPrep::EmitDynamicState(R5_DrawPrep& p)
 	c.primed = TRUE;
 }
 
+//	The byte offset of stream 0. The dynamic streams slice their allocation per frame in flight and hand out offsets
+//	relative to the current slice, so the slice base goes on the bind. It cannot be folded into the base-vertex value
+//	instead: a byte base is not generally a multiple of the stride.
+ICF VkDeviceSize R5_DrawPrep::VertexStreamOffset(CBackend& be)
+{
+	return (be.vb == be.Vertex.vk.Buffer()) ? be.Vertex.vk.FrameBase() : 0;
+}
+
+//	Binds be.vb as stream 0 at `offset` unless the command buffer already holds exactly that: a batch draws out of
+//	one buffer at one slice base, so handle and offset repeat.
+ICF void R5_DrawPrep::BindVertexStream(CBackend& be, VK_DrawStateCache& c, VkCommandBuffer cmd, VkDeviceSize offset)
+{
+	VkBuffer buf = (VkBuffer)be.vb->handle;
+	if (buf != c.vb || offset != c.vb_offset)
+	{
+		c.vb = buf;
+		c.vb_offset = offset;
+		vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &offset);
+	}
+}
+
 // Vertex and index buffer binds.
 void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 {
@@ -1432,24 +1462,10 @@ void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 	VK_DrawStateCache& c = p.c;
 	const VkCommandBuffer cmd = p.cmd;
 
-	//	The dynamic streams slice their allocation per frame in flight and hand
-	//	out offsets relative to the current slice, so the slice base goes on the
-	//	bind. It cannot be folded into the base-vertex value instead: a byte
-	//	base is not generally a multiple of the stride.
+	//	A draw with no vertex buffer rebinds nothing and leaves the cache alone: the binding it describes is still what
+	//	the command buffer holds.
 	if (be.vb)
-	{
-		VkBuffer buf = (VkBuffer)be.vb->handle;
-		VkDeviceSize offset = (be.vb == be.Vertex.vk.Buffer()) ? be.Vertex.vk.FrameBase() : 0;
-		//	A batch draws out of one buffer at one slice base, so handle and offset repeat. A draw with no vertex
-		//	buffer rebinds nothing and leaves the cache alone: the binding it describes is still what the buffer
-		//	holds.
-		if (buf != c.vb || offset != c.vb_offset)
-		{
-			c.vb = buf;
-			c.vb_offset = offset;
-			vkCmdBindVertexBuffers(cmd, 0, 1, &buf, &offset);
-		}
-	}
+		BindVertexStream(be, c, cmd, VertexStreamOffset(be));
 
 	if (indexed)
 	{
@@ -1465,6 +1481,22 @@ void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 			vkCmdBindIndexBuffer(cmd, buf, offset, VK_INDEX_TYPE_UINT16);
 		}
 	}
+}
+
+//	D3D's SV_VertexID is the index value (DrawIndexed) or counts from 0 (Draw); Vulkan's VertexIndex adds
+//	vertexOffset or firstVertex. For a vertex shader that reads it, the base moves out of the number and into the
+//	stream-0 bind offset, so the shader sees D3D's value and reads the same vertices. That direction always works:
+//	vertices times stride is a byte count, and be.vb_stride is the pipeline's binding stride (both are the extent of
+//	the declaration's stream-0 elements).
+u32 R5_DrawPrep::FoldVertexBase(CBackend& be, VK_DrawStateCache& c, VkCommandBuffer cmd, u32 base)
+{
+	if (!c.entry.vs_reads_vertex_index)
+		return base;
+	//	A procedural VS reads no vertices, so only the number changes: the buffer the backend still holds is not this
+	//	draw's and need not reach `base`.
+	if (!ProceduralVS(be))
+		BindVertexStream(be, c, cmd, VertexStreamOffset(be) + VkDeviceSize(base) * be.vb_stride);
+	return 0;
 }
 
 // The rendering scope and the command-buffer cache for this draw. FALSE = skip the draw.
@@ -2439,8 +2471,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 
 	//	A buffer that failed to create leaves a null binding, and the command buffer would still hold the previous
 	//	draw's: skip, as D3D11 draws nothing. A VS without vertex inputs (SV_VertexID) needs no vertex buffer.
-	const bool procedural = m_pVSSignature && m_pVSSignature->empty();
-	if ((!vb && !procedural) || (indexed && !ib))
+	if ((!vb && !R5_DrawPrep::ProceduralVS(*this)) || (indexed && !ib))
 	{
 		r5_report_gap("draw with a null vertex or index buffer - skipped");
 		return FALSE;
@@ -2481,10 +2512,11 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed)
 		return;
 
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, indexed ? baseVertex : first);
 	if (indexed)
-		vkCmdDrawIndexed(cmd, count, 1, first, baseVertex, 0);
+		vkCmdDrawIndexed(cmd, count, 1, first, base, 0);
 	else
-		vkCmdDraw(cmd, count, 1, first, 0);
+		vkCmdDraw(cmd, count, 1, base, 0);
 
 	++DrawStatsVK.draws;
 }
@@ -2494,7 +2526,9 @@ void vk_submit_draw_instanced(u32 indexCount, u32 firstIndex, u32 baseVertex, u3
 	if (!RCache.PrepareDrawVK(TRUE))
 		return;
 
-	vkCmdDrawIndexed(FrameLoopVK.current().cmd, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
+	const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, baseVertex);
+	vkCmdDrawIndexed(cmd, indexCount, instanceCount, firstIndex, base, firstInstance);
 
 	++DrawStatsVK.draws;
 }
@@ -2516,9 +2550,10 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 
 	//	The direct-draw loop below also takes whatever the indirect path leaves
-	//	over: n < 2, no multi-draw-indirect feature, or the indirect ring full.
+	//	over: n < 2, no multi-draw-indirect feature, or the indirect ring full. It takes the whole group for a vertex
+	//	shader that reads VertexIndex, because each draw then needs a bind offset of its own (FoldVertexBase).
 	u32 done = 0;
-	if (n >= 2 && HWVK.has_multi_draw_indirect)
+	if (n >= 2 && HWVK.has_multi_draw_indirect && !s_draw_cache.entry.vs_reads_vertex_index)
 	{
 		const u32 max_k = _max(1u, HWVK.physical_device_props.limits.maxDrawIndirectCount);
 		while (done < n)
@@ -2548,7 +2583,10 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 	}
 
 	for (u32 i = done; i < n; ++i)
-		vkCmdDrawIndexed(cmd, 3 * a[i].PC, 1, a[i].startI, s32(a[i].baseV), 0);
+	{
+		const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, a[i].baseV);
+		vkCmdDrawIndexed(cmd, 3 * a[i].PC, 1, a[i].startI, s32(base), 0);
+	}
 
 	DrawStatsVK.draws += n;
 }

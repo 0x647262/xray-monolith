@@ -1632,6 +1632,7 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	entry.buffers = &le->buffer_binds;
 	entry.canon_samplers = &le->canon_samplers;
 	entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
+	entry.vs_reads_vertex_index = HWVK.ModuleReadsVertexIndex(key.vs);
 	VkResult build_result = VK_SUCCESS;
 	BuildReport report;
 	entry.pipeline = Build(key, info, entry.layout, &build_result, &report);

@@ -1,5 +1,5 @@
 // vkShaderModules.cpp - VK_HW's shader-module layer: SPIR-V word-stream scans
-// (discard / shading-rate / stage / fragment-output queries), FXC register linkage
+// (discard / shading-rate / built-in / stage / fragment-output queries), FXC register linkage
 // (shader origins, signatures, link plans), CreateShaderModule and the module registry
 // with its retire-and-destroy path.
 
@@ -9,6 +9,7 @@
 #include "vkConstantTable.h" // RemapGraphicsSets on the way into vkCreateShaderModule
 #include "vkInterfaceFill.h" // VS->PS interface scan at module creation, zero-fill at pipeline build
 #include "vkSpvTablePad.h" // small constant tables on AMD's LLPC compiler
+#include "vkSpvBuiltin.h" // built-ins a module declares
 #include "vkShaderCache.h" // include resolution and atomic writes for the FXC signature cache
 #include "vkLog.h"
 #include "vkHash.h"
@@ -93,14 +94,7 @@ static R5ShadingRateUse r5_spirv_shading_rate_use(const void* spv, size_t spv_si
 		if (17 == opcode && instr_words >= 2 && i + 1 < word_count_total &&
 		    k_capability_fragment_shading_rate == words[i + 1])
 			use.declares = true;
-		// SpvOpDecorate <target> BuiltIn <builtin> and SpvOpMemberDecorate <struct> <member> BuiltIn
-		// <builtin>; decoration 11 = BuiltIn. Members are what DXC emits for a built-in inside a
-		// stage-output struct.
-		u32 builtin = 0;
-		if (71 == opcode && instr_words >= 4 && i + 3 < word_count_total && 11 == words[i + 2])
-			builtin = words[i + 3];
-		else if (72 == opcode && instr_words >= 5 && i + 4 < word_count_total && 11 == words[i + 3])
-			builtin = words[i + 4];
+		const u32 builtin = r5_spirv_decorated_builtin(words + i, word_count_total - i);
 		if (k_builtin_primitive_shading_rate == builtin)
 			use.declares = use.writes = true;
 		else if (k_builtin_shading_rate == builtin)
@@ -974,10 +968,12 @@ VkShaderModule VK_HW::CreateShaderModule(const void* spv, size_t spv_size, LPCST
 
 	LPCSTR const stage = r5_spirv_stage_name(spv, spv_size);
 	const u32 spv_hash = r5_spirv_hash(spv, spv_size);
-	//	The compiler's words, not the remapped/stripped copy: only literal operands of decorations the
-	//	remap rewrites (DescriptorSet/Binding) differ, which this scan never reads.
+	//	The compiler's words, not the remapped, stripped or table-padded copy: none of those rewrites touches
+	//	what these scans read.
 	const u32 frag_outputs = r5_spirv_fragment_outputs(spv, spv_size);
 	const bool discards = r5_spirv_has_discard(spv, spv_size);
+	const bool reads_vertex_index =
+		r5_spirv_declares_builtin((const u32*)spv, spv_size / sizeof(u32), r5_spv_builtin::k_vertex_index);
 
 	//	The VS->PS interface of the words the driver was handed (what the pipeline-time rewrites patch
 	//	later): a vertex module's user outputs with their component counts, a fragment module's rewritable
@@ -1049,6 +1045,7 @@ VkShaderModule VK_HW::CreateShaderModule(const void* spv, size_t spv_size, LPCST
 		stale_uid = rec.uid;
 		rec.discards = discards;
 		rec.writes_shading_rate = writes_shading_rate;
+		rec.reads_vertex_index = reads_vertex_index;
 		rec.frag_outputs = frag_outputs;
 		rec.vs_outputs = vs_outputs;
 		memcpy(rec.vs_output_comps, vs_output_comps, sizeof(vs_output_comps));
@@ -1096,6 +1093,15 @@ bool VK_HW::ModuleWritesShadingRate(VkShaderModule m) const
 	xrCriticalSectionGuard guard(m_module_records_guard);
 	xr_unordered_map<VkShaderModule, ModuleRecord>::const_iterator it = m_module_records.find(m);
 	return it != m_module_records.end() && it->second.writes_shading_rate;
+}
+
+bool VK_HW::ModuleReadsVertexIndex(VkShaderModule m) const
+{
+	if (VK_NULL_HANDLE == m)
+		return false;
+	xrCriticalSectionGuard guard(m_module_records_guard);
+	xr_unordered_map<VkShaderModule, ModuleRecord>::const_iterator it = m_module_records.find(m);
+	return it != m_module_records.end() && it->second.reads_vertex_index;
 }
 
 u32 VK_HW::ModuleFragmentOutputMask(VkShaderModule m) const

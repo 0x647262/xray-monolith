@@ -414,6 +414,9 @@ public:
 		//	vkUpdateDescriptorSets and bind it at that set index with vkCmdBindDescriptorSets instead of vkCmdPushDescriptorSet. Null =
 		//	push layout, the zero-allocation path. Weak, same lifetime as `samplers`.
 		const VK_Set0Layout* set0 = nullptr;
+		//	The vertex shader reads VertexIndex (HLSL SV_VertexID), which the draw path then has to number as D3D does
+		//	(R5_DrawPrep::FoldVertexBase). FALSE for a compute entry.
+		bool vs_reads_vertex_index = false;
 	};
 
 	//	Cached lookup; builds on miss. VK_NULL_HANDLE on build failure, which is logged once per key. Thread-safe and single-flight

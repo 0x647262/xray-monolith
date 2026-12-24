@@ -50,9 +50,10 @@ void VK_SetResourceManager(CResourceManager* rm);
 
 // n >= 1 indexed TRIANGLELIST draws that share one (SPass*, SGeometry*) and
 // one RenderScopeVK. One PrepareDrawVK, then one vkCmdDrawIndexedIndirect per
-// chunk out of IndirectRingVK (n >= 2 and the multi-draw-indirect feature) or a
-// vkCmdDrawIndexed loop. Logical DrawStatsVK.draws advances by n draws' worth
-// exactly as n x vk_submit_draw would.
+// chunk out of IndirectRingVK (n >= 2, the multi-draw-indirect feature and a
+// vertex shader that does not read VertexIndex) or a vkCmdDrawIndexed loop.
+// Logical DrawStatsVK.draws advances by n draws' worth exactly as
+// n x vk_submit_draw would.
 struct VkDrawArgs;
 void vk_submit_draw_group(const VkDrawArgs* a, u32 n);
 
