@@ -40,7 +40,10 @@ void CRender::build_spot_xform(CLight_R5* L, Fmatrix& xform, CFrustum& frustum)
 	else
 		P.build_projection(fov, 1.f, near_plane, far_plane);
 	xform.mul(P, V);
-	frustum.CreateFromMatrix(xform, FRUSTUM_P_ALL);
+	//	No near plane, as R4 (light.cpp xform_calc). The sector traverse clips portal polygons with this frustum: a
+	//	near plane would cut away the part of a portal closer to the light than virtual_size, and with it every caster
+	//	seen through that part. What lies before the near plane is still clipped by the rasteriser.
+	frustum.CreateFromMatrix(xform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 }
 
 //	Face bases, +X,-X,+Y,-Y,+Z,-Z: the same six directions as R4's static cmDir[6], with cmNorm[6] folded in. R4
@@ -91,7 +94,7 @@ void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum
 	const float near_plane = _max(L->get_virtual_size(), 0.01f); // see build_spot_xform's own note above
 	P.build_projection(PI_DIV_2 + wedge_margin, 1.f, near_plane, far_plane);
 	xform.mul(P, V);
-	frustum.CreateFromMatrix(xform, FRUSTUM_P_ALL);
+	frustum.CreateFromMatrix(xform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR); // no near plane: see build_spot_xform
 
 	//	Camera-cull bound for this face. It must contain every pixel this face can light, because point_face_mask
 	//	hard-partitions the sphere by dominant axis: if this face is culled, no other face's draw covers its wedge and
