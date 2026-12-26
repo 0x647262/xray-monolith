@@ -98,8 +98,9 @@ public:
 	};
 private:
 	OccqFace m_occq_face[R5_OCCQ_FACE_SLOTS];
-	//	Bumped by every event that makes older pending queries meaningless (set_active edge, set_shadow/set_type change,
-	//	destruction). A pending entry whose recorded generation differs is dropped at harvest instead of applied.
+	//	Bumped by every event that makes older pending queries meaningless (set_active edge, set_shadow/set_type change).
+	//	A pending entry whose recorded generation differs is dropped at harvest instead of applied. A deleted light's entries
+	//	are taken out by occq_forget_light.
 	u32 m_occq_gen = 1;
 
 	//	A HUD-mode light's owner authors position/direction/right in the HUD projection, while everything downstream reads
