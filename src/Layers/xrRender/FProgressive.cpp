@@ -116,11 +116,9 @@ void FProgressive::Render(float LOD)
 // FProgressive::Render. It is only called from the shadow scopes, and the replay binds the same mesh
 // (m_fast when the level has one, else the full one), so the m_fast arm mirrors Render's m_fast
 // branch: same lod_id selection, same slide-window slicing, and like Render it leaves last_lod alone.
-// The other arm has the same lod_id selection and the same `last_lod = lod_id` side effect (the main
-// pass reads it later through Render(-1)). The draw itself is left to the caller. Tessellated shadow
-// passes never get here: their hull shader reads triLOD, and the replay refuses every pass that binds
-// it (r5_mdi_pass_why). Unlike Fvisual::Render, Render above draws those from m_fast too, although
-// their shaders need the full mesh's vertex data.
+// The other arm has the same lod_id selection and the same `last_lod = lod_id` side effect. The draw
+// itself is left to the caller. Render also falls back to the full mesh while a hull or domain shader
+// is bound. That case never gets here: the replay refuses every tessellated pass (r5_mdi_pass_why).
 void FProgressive::vk_resolve_draw(float LOD, u32& baseV, u32& countV, u32& startI, u32& PC)
 {
 	if (m_fast)

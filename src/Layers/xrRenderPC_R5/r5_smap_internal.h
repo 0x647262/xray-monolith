@@ -62,6 +62,7 @@ enum R5MdiWhy : u8
 	R5MDI_OK = 0,
 	R5MDI_TREE,
 	R5MDI_TYPE,
+	R5MDI_TESS,
 	R5MDI_LOD,
 	R5MDI_STATE,
 	R5MDI_NOGEOM,
@@ -97,10 +98,10 @@ inline const R5MdiFrame& r5_mdi_frame()
 	return F;
 }
 
-//	Pass-level legality: no cl_LOD binder (set_LOD would write a per-draw constant) and an order-independent
-//	depth state (z test + write, LESS or LESSEQUAL), so reordering a group cannot change the depth result. A pass
-//	with no state at all is ineligible, never assumed legal. The cl_LOD test is also what keeps tessellated shadow
-//	passes out (their hull shader reads triLOD); vk_resolve_draw relies on that and always picks the slim mesh.
+//	Pass-level legality: no tessellation (Render draws it from the full mesh, while vk_resolve_draw always picks the
+//	slim one), no cl_LOD binder (set_LOD would write a per-draw constant) and an order-independent depth state
+//	(z test + write, LESS or LESSEQUAL), so reordering a group cannot change the depth result. A pass with no state
+//	at all is ineligible, never assumed legal. A pass without a hull shader holds the "null" one, whose sh is null.
 inline u8 r5_mdi_pass_why(SPass* p)
 {
 	if (!p)
@@ -121,7 +122,9 @@ inline u8 r5_mdi_pass_why(SPass* p)
 	{
 		why = R5MDI_OK;
 		R_constant_table* t = p->constants._get();
-		if (t && r5_mdi_table_has_lod(t))
+		if (p->hs && p->hs->sh)
+			why = R5MDI_TESS;
+		else if (t && r5_mdi_table_has_lod(t))
 			why = R5MDI_LOD;
 		else
 		{
@@ -146,11 +149,11 @@ inline void r5_mdi_resolve(dxRender_Visual* V, float LOD, VkDrawArgs& a)
 		static_cast<Fvisual*>(V)->vk_resolve_draw(LOD, a.baseV, a.countV, a.startI, a.PC);
 }
 
-//	The mesh a shadow draw binds: the slim position-only one when the level has it (what Fvisual::Render selects
-//	in PHASE_SMAP, and what vk_resolve_draw's ranges index), else the full one. A pure function of the visual, so
-//	the sun cull workers may call it. rm_geom belongs to IRender_Mesh, which Fvisual (and FProgressive, derived
-//	from it) inherits next to dxRender_Visual, so it is not reachable from a dxRender_Visual*. Every caller has
-//	already checked V->Type is MT_NORMAL or MT_PROGRESSIVE.
+//	The mesh a grouped shadow draw binds: the slim position-only one when the level has it (what Render selects in
+//	PHASE_SMAP without tessellation, and what vk_resolve_draw's ranges index), else the full one. A pure function
+//	of the visual, so the sun cull workers may call it. rm_geom belongs to IRender_Mesh, which Fvisual (and
+//	FProgressive, derived from it) inherits next to dxRender_Visual, so it is not reachable from a
+//	dxRender_Visual*. Every caller has already checked V->Type is MT_NORMAL or MT_PROGRESSIVE.
 inline ref_geom& r5_mdi_rm_geom(dxRender_Visual* V)
 {
 	Fvisual* F = static_cast<Fvisual*>(V);
