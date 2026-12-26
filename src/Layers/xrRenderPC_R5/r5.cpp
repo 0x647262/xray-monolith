@@ -83,6 +83,12 @@ CLight_R5::~CLight_R5()
 		std::remove(RImplementation.v_all_lights.begin(),
 		            RImplementation.v_all_lights.end(), this),
 		RImplementation.v_all_lights.end());
+	{
+		//	It may not have been admitted yet: a menu draws no scene.
+		xrCriticalSectionGuard guard(RImplementation.v_all_lights_dque_lock);
+		xr_vector<CLight_R5*>& fresh = RImplementation.v_all_lights_new;
+		fresh.erase(std::remove(fresh.begin(), fresh.end(), this), fresh.end());
+	}
 	//	Shadow slots are not keyed by light pointer, so no freed-address identity is left for a later light to inherit.
 }
 
@@ -117,6 +123,13 @@ void CLight_R5::destroy(bool deffered)
 	xr_vector<CLight_R5*>& queue = RImplementation.v_all_lights_dque;
 	if (std::find(queue.begin(), queue.end(), this) == queue.end())
 		queue.push_back(this);
+}
+
+void CRender::admit_new_lights()
+{
+	xrCriticalSectionGuard guard(v_all_lights_dque_lock);
+	v_all_lights.insert(v_all_lights.end(), v_all_lights_new.begin(), v_all_lights_new.end());
+	v_all_lights_new.clear();
 }
 
 void CRender::delete_queued_lights()
