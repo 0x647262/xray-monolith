@@ -413,10 +413,11 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 	g_spot_smap_dynamic_draws = draws - g_spot_smap_static_draws;
 
 	//	Admission signal for the caller, captured before the detail/grass draw below, as at R4's own admission point:
-	//	grass/detail casters never factor into whether R4 admits a light, only static+dynamic do. The tsh drain is
-	//	inside that set: R4 admits on bDeffered_Shadows || bForward_Shadows, and bForward_Shadows is the OR of a
-	//	static and a dynamic half, of which this bucket is the dynamic one (the static half is drawn inline by the
-	//	static walk above and reported through static_forward_seen), so these draws count toward out_any_casters.
+	//	grass/detail casters never factor into whether R4 admits a light, only static+dynamic do, and R4 draws them
+	//	only for a light those two admitted. The tsh drain is inside that set: R4 admits on bDeffered_Shadows ||
+	//	bForward_Shadows, and bForward_Shadows is the OR of a static and a dynamic half, of which this bucket is the
+	//	dynamic one (the static half is drawn inline by the static walk above and reported through
+	//	static_forward_seen), so these draws count toward out_any_casters.
 	out_any_casters = draws > 0;
 	//	R4 bForward_Shadows (lights_render.cpp), the OR of the static and dynamic halves observed above: selects
 	//	SE_L_TRANSLUENT at accumulation (phase_accumulate, r5_rendertarget_accum.cpp) instead of SE_L_FULLSIZE.
@@ -424,8 +425,10 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 
 	//	Grass/detail casters have their own gate, independent of the dynamic walk above (grass/detail and translucent
 	//	are separate subfeatures). Sun cascade grass shadows are the sun path and are untouched: this runs only from
-	//	this spot-light depth pass.
-	r5_render_spot_smap_detail(L);
+	//	this spot-light depth pass. Not for a volumetric light without casters: R4 keeps that light for its cone alone,
+	//	against an empty map.
+	if (out_any_casters)
+		r5_render_spot_smap_detail(L);
 
 	//	A real allocation failure inside this required map's own production: VK_ConstantRing::Alloc's primary slice
 	//	was full and its spill buffer also failed to grow (out of device memory) somewhere in the static, dynamic, tsh
@@ -837,15 +840,16 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	m_smap_tsh_collect = false;
 	drain_smap_tsh(draws);
 
-//	Per-face grass/detail arm; see its header comment for the camera-visibility gate that avoids drawing the same
-//	instances six times.
-	r5_render_point_smap_detail(L, face);
-
-	//	Admission signal for this face, ANDed by the caller with the other five before deciding this light's fate for
-	//	the whole frame.
+	//	Admission signal for this face alone, captured before the grass draw as in render_spot_smap. The caller drops or
+	//	keeps each face by its own signal, as R4 does its six omnipart entries.
 	out_any_casters = draws > 0;
 	//	R4 bForward_Shadows (lights_render.cpp) for this face; see render_spot_smap for the shared derivation.
 	out_transluent = static_forward_seen || m_smap_dyn_forward_seen;
+
+	//	Per-face grass/detail arm; see its header comment for its gates. R4 captures and tests each omnipart entry by
+	//	itself, so a face without casters gets no grass even when another face of the light has some.
+	if (out_any_casters)
+		r5_render_point_smap_detail(L, face);
 
 	//	A real allocation failure inside this face's own required map production; see render_spot_smap's end-of-function
 	//	comment for the contract, which applies per face.
