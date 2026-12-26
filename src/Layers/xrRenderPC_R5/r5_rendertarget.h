@@ -201,16 +201,14 @@ public:
 	//	("$user$ssfx_rt_ssfx_taa_data"), rt_prev_color is r2_RT_ssfx_taa_pv_frame
 	//	("$user$ssfx_taa_pv_frame"), rt_ssfx_accum is r2_RT_ssfx_accum ("$user$ssfx_accum").
 	//	Formats and extents are set in Create(); rt_ssfx_taa and rt_prev_color exist only under
-	//	o.ssfx_core, as in R4, rt_ssfx_accum unconditionally. rt_ssfx_taa is TAA's persistent "prepared
-	//	motion vector" history, ping-ponged via a copy each frame (phase_ssfx_taa reads last frame's
-	//	value before overwriting it, as R4's E[0] does). rt_ssfx_accum is E[0]'s scratch destination
-	//	before that copy. R4 also reuses rt_ssfx_accum for volumetric accumulation; R5's volumetric
-	//	accumulator is rt_vol_spot, so this pair stays TAA-dedicated.
-	//	Under o.ssfx_core the full-resolution HUD pass (phase_ssfx_hudfull) repurposes rt_ssfx_taa
-	//	after TAA each frame, as R4 does: it is cleared and the un-jittered HUD G-buffer output is
-	//	drawn into it, which is what the upscaled-position pass samples as s_fullres_hud. TAA only reads
-	//	it earlier in the frame, so the one cross-frame effect (also R4's) is that next frame's E[0]
-	//	history read sees the HUD pass output instead of the TAA copy.
+	//	o.ssfx_core, as in R4, rt_ssfx_accum unconditionally.
+	//	rt_ssfx_accum is per-frame scratch, also used by the volumetric combine and the ice water. TAA's
+	//	E[0] prepares the motion vectors into it and E[1] samples them from there. R4 samples a copy in
+	//	its rt_ssfx_taa_data instead, but the HUD pass below clears that before anything else reads it.
+	//	rt_ssfx_taa is written by the full-resolution HUD pass alone (phase_ssfx_hudfull, after TAA in
+	//	each o.ssfx_core frame): it is cleared and the un-jittered HUD G-buffer output is drawn into it,
+	//	which is what the upscaled-position pass samples as s_fullres_hud. Next frame's E[0] reads that
+	//	output as its motion-vector history, as in R4.
 	ref_rt rt_ssfx_taa;
 	ref_rt rt_ssfx_accum;
 
@@ -1427,7 +1425,7 @@ private:
 	//	forward pass, writing velocity and mask into the same slot. A pack whose screenspace_mvectors.h
 	//	wins adds a base-pass writer (see rt_MotionVectors); treat the renderer's two as fixed and the
 	//	base-pass writer as corpus-dependent. phase_ssfx_taa only reads rt_MotionVectors and writes
-	//	rt_ssfx_accum, rt_ssfx_taa, rt_ssfx_generic_temp and rt_prev_color. Where nothing writes
+	//	rt_ssfx_accum, rt_ssfx_generic_temp and rt_prev_color. Where nothing writes
 	//	(dynamic/skinned geometry) the image reads zero rather than garbage: on a frame the sky
 	//	producer ran, from that producer's own slot clear (which is why scene-begin drops the slot from
 	//	its mask that frame); on any other frame, from the scene-begin clear, forced open even on an

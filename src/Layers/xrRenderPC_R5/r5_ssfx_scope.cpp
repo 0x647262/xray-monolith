@@ -283,8 +283,8 @@ void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src, VkF
 // temporal pass blends the MAIN camera's frames: never on an SVP frame (scope camera, the copies
 // serve it), and once per main frame (a second caller in the same frame keeps the first one's
 // result instead of blending the same frame twice). It also needs this frame's HUD pass
-// (hudfull_valid): without it s_fullres_hud holds TAA data, whose z passes the HUD test almost
-// everywhere. Invalidates the staged render targets.
+// (hudfull_valid): without it s_fullres_hud holds an older frame's HUD, or nothing yet.
+// Invalidates the staged render targets.
 void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 {
 	if (g_upscale_ok && !geom_ensure())
