@@ -3,6 +3,10 @@
 #include "FBasicVisual.h"
 #include "SkeletonCustom.h"
 
+#if defined(USE_DX11)
+#include "../xrRenderDX10/dx10GpuProfiler.h" // R4_GPU_SUBZONE_W
+#endif
+
 extern int ps_r2_shadow_omnipart_vischeck;
 
 bool check_grass_shadow(light* L, CFrustum VB)
@@ -231,6 +235,8 @@ void CRender::render_lights(light_Package& LP)
 						PIX_EVENT(ACCUM_VOLUMETRIC);
 #endif
 #ifdef USE_DX11
+						// One face of a point light, or a whole spot light
+						R4_GPU_SUBZONE_W(L->m_parent ? L"vol/cone point" : L"vol/cone spot");
 						float w = float(Device.dwWidth);
 						float h = float(Device.dwHeight);
 

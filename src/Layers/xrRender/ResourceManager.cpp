@@ -409,7 +409,7 @@ void CResourceManager::DeferredUpload()
 	const DWORD this_thread_id = GetCurrentThreadId();
 	xr_parallel_foreach(textures.begin(), textures.end(), [this_thread_id](const ref_texture& texture)
 	{
-		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
+		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread"); }
 		texture->Load();
 	});
 

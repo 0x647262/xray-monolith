@@ -22,6 +22,7 @@
 
 void CRender::level_Load(IReader* fs)
 {
+	PROF_EVENT("R4::LevelLoad", PROF_CAT(Streaming));
 	R_ASSERT(0!=g_pGameLevel);
 	R_ASSERT(!b_loaded);
 
@@ -127,6 +128,7 @@ void CRender::level_Unload()
 {
 	if (0 == g_pGameLevel) return;
 	if (!b_loaded) return;
+	PROF_EVENT("R4::LevelUnload", PROF_CAT(Streaming));
 
 	GMBase.clear();
 	GMRainWet.clear();

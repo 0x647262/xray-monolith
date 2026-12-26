@@ -535,6 +535,7 @@ void CScriptEngine::process_file_if_exists(LPCSTR file_name, bool warn_if_not_ex
 			Msg("* loading script %s", S1);
 		//#endif // MASTER_GOLD
 		m_reload_modules = false;
+		PROF_EVENT("CScriptEngine::load script", PROF_CAT(Script));
 		load_file_into_namespace(S, *file_name ? file_name : "_G");
 	}
 }
@@ -546,7 +547,6 @@ void CScriptEngine::process_file(LPCSTR file_name)
 
 void CScriptEngine::process_file(LPCSTR file_name, bool reload_modules)
 {
-	PROF_EVENT("CScriptEngine::process_file", PROF_CAT(Script));
 	m_reload_modules = reload_modules;
 	process_file_if_exists(file_name, true);
 	m_reload_modules = false;

@@ -143,7 +143,6 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 			R_constant* array_prev = RImplementation.phase == RImplementation.PHASE_NORMAL ? RCache.get_c(s_bones_array_prev_const) : array;
 
 			{
-				PROF_EVENT("SEND_MATRICES", PROF_CAT(Rendering));
 #if defined(USE_VK)
 				// Each bone is three float4 rows of `array`: row k = (M._1(k+1), M._2(k+1), M._3(k+1), M._4(k+1)).
 				// The rows are packed into a stack chunk and written with one set_ca_rows per chunk,

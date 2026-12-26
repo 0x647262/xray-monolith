@@ -33,13 +33,28 @@ struct profiler
 };
 #endif // PROFILE_CRITICAL_SECTIONS
 
+#if XR_PROFILER_ENABLED
+// What pmutex points at in a profiled build. The critical section comes first, so pmutex still casts to it
+struct profiled_section
+{
+	CRITICAL_SECTION cs;
+	const ::xrProfiler::SrcLoc* zone; // null until PROF_LOCK_NAME
+};
+#endif
+
 #ifdef PROFILE_CRITICAL_SECTIONS
 xrCriticalSection::xrCriticalSection(LPCSTR id) : m_id(id)
 #else // PROFILE_CRITICAL_SECTIONS
 xrCriticalSection::xrCriticalSection()
 #endif // PROFILE_CRITICAL_SECTIONS
 {
+#if XR_PROFILER_ENABLED
+	profiled_section* const profiled = xr_alloc<profiled_section>(1);
+	profiled->zone = nullptr;
+	pmutex = profiled;
+#else
 	pmutex = xr_alloc<CRITICAL_SECTION>(1);
+#endif
 	InitializeCriticalSection((CRITICAL_SECTION*)pmutex);
 }
 
@@ -48,6 +63,13 @@ xrCriticalSection::~xrCriticalSection()
 	DeleteCriticalSection((CRITICAL_SECTION*)pmutex);
 	xr_free(pmutex);
 }
+
+#if XR_PROFILER_ENABLED
+void xrCriticalSection::SetProfilerZone(const ::tracy::SourceLocationData* location)
+{
+	static_cast<profiled_section*>(pmutex)->zone = location;
+}
+#endif
 
 #ifdef DEBUG
 extern void OutputDebugStackTrace(const char* header);
@@ -64,11 +86,14 @@ void xrCriticalSection::Enter()
 # endif // DEBUG
     profiler temp(m_id);
 #endif // PROFILE_CRITICAL_SECTIONS
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
 	// Zones only the contended path
 	if (TryEnterCriticalSection((CRITICAL_SECTION*)pmutex))
 		return;
-	PROF_EVENT("xrCriticalSection::Enter", PROF_CAT(Wait));
+	static constexpr ::xrProfiler::SrcLoc unnamed =
+		::xrProfiler::MakeSrcLoc(TracyFunction, TracyFile, uint32_t(TracyLine), "xrCriticalSection::Enter", PROF_CAT(Wait));
+	const ::xrProfiler::SrcLoc* const named = static_cast<const profiled_section*>(pmutex)->zone;
+	const ::xrProfiler::ScopedSrcZone zone(named ? named : &unnamed);
 #endif
     EnterCriticalSection((CRITICAL_SECTION*)pmutex);
 }
@@ -104,7 +129,7 @@ xrSRWLock::xrSRWLock()
 
 void xrSRWLock::AcquireExclusive()
 {
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
 	// Zones only the contended path
 	if (TryAcquireSRWLockExclusive(&smutex))
 		return;
@@ -120,7 +145,7 @@ void xrSRWLock::ReleaseExclusive()
 
 void xrSRWLock::AcquireShared()
 {
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
 	if (TryAcquireSRWLockShared(&smutex))
 		return;
 	PROF_EVENT("xrSRWLock::AcquireShared", PROF_CAT(Wait));

@@ -40,10 +40,7 @@ void XRay::Engine::PreRenderThread()
 	task_stamp stamp(CRenderDevice::FrameRecord::task_pre_render);
 
 	if (g_pGamePersistent && g_pGamePersistent->pEnvironment && g_pGamePersistent->pEnvironment->eff_Rain)
-	{
-		PROF_EVENT("CEffect_Rain::UpdateItems", PROF_CAT(VFX));
 		g_pGamePersistent->pEnvironment->eff_Rain->UpdateItems();
-	}
 
 	if (g_pGamePersistent && Device.ParticleWorkerCallback)
 	{
@@ -147,7 +144,9 @@ extern BOOL psLua_ParallelGC;
 int psLua_ParallelGC_CallAmount = 25;
 void XRay::Engine::GameThread()
 {
-	PROF_THREAD("Secondary Task 2")
+	PROF_THREAD("Secondary Task 2");
+	// If no pool thread has started this task by the join, the main thread runs it there; the zone tells that from waiting
+	PROF_EVENT("GameThread", PROF_CAT(GameLogic));
 	task_stamp stamp(CRenderDevice::FrameRecord::task_game);
 		
 	// we has granted permission to execute

@@ -261,4 +261,9 @@ protected:
 
 ENGINE_API extern CConsole* Console;
 
+#if XR_PROFILER_ENABLED
+// Tells the attached viewer which exe and settings the capture shows
+void profiler_report_session();
+#endif
+
 #endif // XR_IOCONSOLE_H_INCLUDED

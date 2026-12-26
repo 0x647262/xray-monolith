@@ -10,6 +10,7 @@
 
 #include	"../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "../xrRenderDX10/dx10GpuProfiler.h"
 
 namespace
 {
@@ -18,7 +19,7 @@ Fmatrix ui_3d_icon_project_saved;
 Fmatrix ui_3d_icon_full_transform_saved;
 }
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
 extern CRender::_stats g_prof_stats_tagged;
 #endif
 
@@ -142,6 +143,10 @@ void CRender::Render()
 	// HOM
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
     HOM.MT_RENDER();
+	{
+		// Empty mark in the GPU track that tells a second viewport frame from a main one
+		R4_GPU_SUBZONE_W(Device.m_SecondViewport.IsSVPFrame() ? L"frame/svp" : nullptr);
+	}
 
 	Target->phase_scene_prepare();
 
@@ -193,10 +198,16 @@ void CRender::Render()
 		PIX_EVENT_C(DEFER_PART0_SPLIT, dx10_marker_gbuffer);
 		// level, SPLIT
 		Target->phase_scene_begin();
-		GMBase.r_dsgraph_render_static(0);
+		{
+			R4_GPU_SUBZONE("gbuffer/static");
+			GMBase.r_dsgraph_render_static(0);
+		}
 		if (GMBase.bus_mask_runs())
 			GMBase.r_dsgraph_bus_keep_xforms();
-		GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
+		{
+			R4_GPU_SUBZONE("gbuffer/dynamic");
+			GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
+		}
 
         if (RImplementation.o.ssfx_ice)
         {
@@ -238,11 +249,25 @@ void CRender::Render()
 //		GMBase.r_dsgraph_capture_hud();
 //		GMBase.r_dsgraph_render_hud();
 //		GMBase.r_dsgraph_render_lods(true,true);
-		if (Details) Details->Render();
-        if (RImplementation.o.ssfx_core) HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Position->pSurface);
+		if (Details)
+		{
+			R4_GPU_SUBZONE("gbuffer/details");
+			Details->Render();
+		}
+        if (RImplementation.o.ssfx_core)
+        {
+            R4_GPU_SUBZONE("gbuffer/position copy");
+            HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Position->pSurface);
+        }
         GMBase.r_dsgraph_capture_hud();
-        GMBase.r_dsgraph_render_hud();
-        GMBase.r_dsgraph_render_lods(true, true);
+        {
+            R4_GPU_SUBZONE("gbuffer/hud");
+            GMBase.r_dsgraph_render_hud();
+        }
+        {
+            R4_GPU_SUBZONE("gbuffer/lods");
+            GMBase.r_dsgraph_render_lods(true, true);
+        }
 		Target->phase_scene_end();
 		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask();
 	}
@@ -419,12 +444,12 @@ void CRender::Render()
 	if (Details)
 		Details->details_clear();
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
-	// Counts since the last tag, the stats screen zeroes these counters
-	PROF_TAG("lights visible", stats.l_visible - g_prof_stats_tagged.l_visible);
-	PROF_TAG("lights shadowed", stats.ls_shadowed_rendered - g_prof_stats_tagged.ls_shadowed_rendered);
-	PROF_TAG("occlusion queries", stats.o_queries - g_prof_stats_tagged.o_queries);
-	PROF_TAG("occlusion culled", stats.o_culled - g_prof_stats_tagged.o_culled);
+#if XR_PROFILER_ENABLED
+	// Counts since the last plot, the stats screen zeroes these counters
+	PROF_PLOT("lights visible", stats.l_visible - g_prof_stats_tagged.l_visible);
+	PROF_PLOT("lights shadowed", stats.ls_shadowed_rendered - g_prof_stats_tagged.ls_shadowed_rendered);
+	PROF_PLOT("occlusion queries", stats.o_queries - g_prof_stats_tagged.o_queries);
+	PROF_PLOT("occlusion culled", stats.o_culled - g_prof_stats_tagged.o_culled);
 	g_prof_stats_tagged = stats;
 #endif
 }
@@ -577,13 +602,51 @@ void CRender::RenderToTarget(RRT target)
 	pBuffer->Release();
 }
 
+//	RENDER_SCOPE: a marker region for the capture tools plus, while the
+//	gpu_timeline window records, a GPU timestamp scope. Begin hands back the
+//	nesting depth it opened at and End closes the scope at the top of the stack,
+//	so a scope neither feature took returns no_scope and End does nothing for it.
+namespace
+{
+	constexpr u32 k_scope_max_depth = 16;
+	struct ScopeRecord
+	{
+		u32 gpu; // gpu_timeline scope, no_scope when not timed
+		u32 prof; // dx10GpuProfiler scope, no_scope when not profiled
+		bool event; // dx10_event_begin succeeded, so dx10_event_end is owed
+	};
+	ScopeRecord s_scopes[k_scope_max_depth];
+	u32 s_scope_depth = 0;
+} // namespace
+
 u32 CRender::ScopeBegin(LPCWSTR name)
 {
-	return ps_r__gpu_timeline ? gpu_timeline::scope_begin(name) : gpu_timeline::no_scope;
+	if (s_scope_depth >= k_scope_max_depth)
+		return gpu_timeline::no_scope;
+
+	const u32 gpu = ps_r__gpu_timeline ? gpu_timeline::scope_begin(name) : gpu_timeline::no_scope;
+	const bool event = dx10_event_begin(name);
+	const u32 prof = dx10GpuProfiler::BeginScope(name);
+	if (!event && gpu == gpu_timeline::no_scope && prof == dx10GpuProfiler::no_scope)
+		return gpu_timeline::no_scope;
+
+	s_scopes[s_scope_depth] = {gpu, prof, event};
+	return s_scope_depth++;
 }
 
 void CRender::ScopeEnd(u32 scope)
 {
-	if (scope != gpu_timeline::no_scope)
-		gpu_timeline::scope_end(scope);
+	if (scope == gpu_timeline::no_scope)
+		return;
+	//	Scopes are RAII-nested, so the one closing is the top. Anything else is a
+	//	caller that leaked a scope: leave the stack as it is rather than end a
+	//	scope that belongs to an outer one.
+	if (s_scope_depth == 0 || scope != s_scope_depth - 1)
+		return;
+	const ScopeRecord rec = s_scopes[--s_scope_depth];
+	dx10GpuProfiler::EndScope(rec.prof);
+	if (rec.event)
+		dx10_event_end();
+	if (rec.gpu != gpu_timeline::no_scope)
+		gpu_timeline::scope_end(rec.gpu);
 }

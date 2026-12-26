@@ -355,104 +355,74 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
         if (vis.empty())  
             continue;
 
-        PROF_EVENT("Grass model", PROF_CAT(Rendering));
-        PROF_TAG("Grass model index", O);
-        PROF_TAG("Grass candidates", vis.total_items());
-        PROF_TAG("Grass slot lists", static_cast<u32>(vis.end() - vis.begin()));
-
         // Visibility construction already counted the candidate blades.
         const u32 candidates = _min(vis.total_items(), largestBufferSize);
         const auto buffer = detailBuffer_map.lower_bound(candidates);
         const u32 currentSize = buffer->first;
         ID3D11Buffer* currentBuffer = buffer->second;
-        PROF_TAG("Grass buffer capacity", currentSize);
+        SRVSManager.SetVSResource(0, detailSRV_map.find(currentSize)->second);
 
-        {
-            PROF_EVENT("Grass geometry binding", PROF_CAT(Rendering));
-            SRVSManager.SetVSResource(0, detailSRV_map.find(currentSize)->second);
-
-            //Set IB, VB and decls
-            RCache.set_Geometry(Object.hw_Geom);
-        }
+        //Set IB, VB and decls
+        RCache.set_Geometry(Object.hw_Geom);
 
         u32 instanceCount = 0;
-#if XRCORE_PROFILER == PROFILER_OPTICK
-        u32 submittedInstances = 0;
-        u32 batchCount = 0;
-#endif
 
         D3D11_MAPPED_SUBRESOURCE pSubRes = {};
         InstanceData* c_storage = nullptr;
         bool uploadFailed = false;
 
+        for (const SlotItemVec* items : vis)
         {
-            // Nested upload/draw scopes separate driver time from CPU traversal.
-            PROF_EVENT("Grass cull and fill", PROF_CAT(Rendering));
-            for (const SlotItemVec* items : vis)
+            if (uploadFailed)
+                break;
+            for (SlotItem* pInstance : *items)
             {
-                if (uploadFailed)
-                    break;
-                for (SlotItem* pInstance : *items)
+                SlotItem& Instance = *pInstance;
+
+                if (bIsSMAP && L_pos.distance_to_sqr(Instance.pos) >= cull_sqr_range)
+                    continue;
+
+                float shadow_scale = 1.f;
+                if (isShadowPass)
                 {
-                    SlotItem& Instance = *pInstance;
+                    // Shadow cutoff using fade_distance
+                    if (fade_distance <= -1.f)
+                        shadow_scale -= Instance.pos.distance_to_xz_sqr(light_position) * 0.005f;
+                    else if (Instance.distance > fade_distance)
+                        shadow_scale -= (Instance.distance - fade_distance) * 0.005f;
 
-                    if (bIsSMAP && L_pos.distance_to_sqr(Instance.pos) >= cull_sqr_range)
+                    // Later blades in this list can still be inside a local light's cutoff.
+                    if (shadow_scale <= 0.f)
                         continue;
+                }
 
-                    float shadow_scale = 1.f;
-                    if (isShadowPass)
+                if (instanceCount == 0)
+                {
+                    const HRESULT result = HW.pContext->Map(currentBuffer, 0, D3D_MAP_WRITE_DISCARD, 0, &pSubRes);
+                    if (FAILED(result))
                     {
-                        // Shadow cutoff using fade_distance
-                        if (fade_distance <= -1.f)
-                            shadow_scale -= Instance.pos.distance_to_xz_sqr(light_position) * 0.005f;
-                        else if (Instance.distance > fade_distance)
-                            shadow_scale -= (Instance.distance - fade_distance) * 0.005f;
-
-                        // Later blades in this list can still be inside a local light's cutoff.
-                        if (shadow_scale <= 0.f)
-                            continue;
+                        Msg("! Detail instance buffer Map failed: 0x%08x", static_cast<u32>(result));
+                        uploadFailed = true;
+                        break;
                     }
+                    c_storage = reinterpret_cast<InstanceData*>(pSubRes.pData);
+                }
 
-                    if (instanceCount == 0)
-                    {
-                        PROF_EVENT("Grass instance Map", PROF_CAT(Rendering));
-                        const HRESULT result = HW.pContext->Map(currentBuffer, 0, D3D_MAP_WRITE_DISCARD, 0, &pSubRes);
-                        if (FAILED(result))
-                        {
-                            Msg("! Detail instance buffer Map failed: 0x%08x", static_cast<u32>(result));
-                            PROF_TAG("Grass Map failure", static_cast<u32>(result));
-                            uploadFailed = true;
-                            break;
-                        }
-                        c_storage = reinterpret_cast<InstanceData*>(pSubRes.pData);
-                    }
+                c_storage[instanceCount].hpb = Instance.hpb;
+                c_storage[instanceCount].scale = Instance.scale_calculated * shadow_scale;
+                c_storage[instanceCount].pos = Instance.pos;
+                c_storage[instanceCount].hemi = Instance.c_hemi;
+                c_storage[instanceCount].exdata.set(Instance.normal.x, Instance.normal.y, Instance.normal.z, 1);
 
-                    c_storage[instanceCount].hpb = Instance.hpb;
-                    c_storage[instanceCount].scale = Instance.scale_calculated * shadow_scale;
-                    c_storage[instanceCount].pos = Instance.pos;
-                    c_storage[instanceCount].hemi = Instance.c_hemi;
-                    c_storage[instanceCount].exdata.set(Instance.normal.x, Instance.normal.y, Instance.normal.z, 1);
+                //Increment
+                instanceCount++;
 
-                    //Increment
-                    instanceCount++;
-
-                    if (instanceCount == currentSize)
-                    {
-                        {
-                            PROF_EVENT("Grass instance Unmap", PROF_CAT(Rendering));
-                            HW.pContext->Unmap(currentBuffer, 0);
-                        }
-                        {
-                            PROF_EVENT("Grass draw submission", PROF_CAT(Rendering));
-                            RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0, Object.number_indices / 3, instanceCount, 0);
-                        }
-#if XRCORE_PROFILER == PROFILER_OPTICK
-                        submittedInstances += instanceCount;
-                        ++batchCount;
-#endif
-                        instanceCount = 0; //Reset
-                        c_storage = nullptr;
-                    }
+                if (instanceCount == currentSize)
+                {
+                    HW.pContext->Unmap(currentBuffer, 0);
+                    RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0, Object.number_indices / 3, instanceCount, 0);
+                    instanceCount = 0; //Reset
+                    c_storage = nullptr;
                 }
             }
         }
@@ -460,28 +430,12 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
         //Render remaining instances
         if (instanceCount > 0)
         {
-            {
-                PROF_EVENT("Grass instance Unmap", PROF_CAT(Rendering));
-                HW.pContext->Unmap(currentBuffer, 0);
-            }
-            {
-                PROF_EVENT("Grass draw submission", PROF_CAT(Rendering));
-                RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0, Object.number_indices / 3, instanceCount, 0);
-            }
-#if XRCORE_PROFILER == PROFILER_OPTICK
-            submittedInstances += instanceCount;
-            ++batchCount;
-#endif
+            HW.pContext->Unmap(currentBuffer, 0);
+            RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0, Object.number_indices / 3, instanceCount, 0);
         }
-
-        PROF_TAG("Grass submitted instances", submittedInstances);
-        PROF_TAG("Grass batches", batchCount);
 
         if (clearVisibilityAfterRender)
-        {
-            PROF_EVENT("Grass visibility clear", PROF_CAT(Rendering));
             vis.clear_not_free();
-        }
     }
 #else
 	static shared_str strExData("exdata");
