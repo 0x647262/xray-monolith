@@ -751,7 +751,10 @@ public:
 	virtual bool models_Exists(LPCSTR name, bool no_prefetch = false);
 
 	//	Lua level.take_screenshot. Implemented in r5_screenshot.cpp, out of line like Screenshot()/ScreenshotImpl() below.
+	//	Queues the request, from any thread; End() writes the file once a presented frame has been copied.
 	virtual void TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding = eDXE_A8R8G8B8);
+	//	The capture and the file write behind TakeScreenshot: main thread, with a current mirror.
+	void TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding encoding);
 
 	//	Distortion draws held back for the rt_Distort scope. Statics carry identity; dynamics carry their world transform; HUD
 	//	entries also need the HUD projection re-applied at draw time (a lens sits centimetres from the camera and is clipped under
@@ -1550,12 +1553,12 @@ public:
 	//	level_Load: a process-lifetime stamp would suppress the first census of a freshly loaded level for the whole period.
 	u32 m_dyn_gap_last = 0;
 
-	//	R4 reads the D3D backbuffer synchronously from wherever the caller stands (input handling, CMainMenu::OnFrame,
-	//	TakeScreenshot, ScreenshotAsyncEnd); a Vulkan swapchain image can only be transferred inside a command buffer and none of
-	//	those callers record one. R5 keeps a persistent mirror of the last presented frame, refreshed every
-	//	CRenderDeviceRenderR5::End() and read synchronously through a standalone one-shot command buffer
-	//	(r5_screenshot_mirror_update_pregrade / r5_screenshot_read_mirror in r5_screenshot.cpp, where all four entry points below
-	//	are implemented).
+	//	R4 reads the D3D backbuffer synchronously from wherever the main thread stands (input handling, CMainMenu::OnFrame); a
+	//	Vulkan swapchain image can only be transferred inside a command buffer and none of those callers record one. R5 keeps a
+	//	persistent mirror of the last presented frame, refreshed by CRenderDeviceRenderR5::End() while something wants it and read
+	//	on the main thread through a standalone one-shot command buffer (r5_screenshot_mirror_update_pregrade /
+	//	r5_screenshot_read_mirror in r5_screenshot.cpp, where all four entry points below are implemented). Screenshot() without a
+	//	current mirror, or off the main thread, queues the request for End().
 	virtual void Screenshot(ScreenshotMode = SM_NORMAL, LPCSTR = 0);
 	virtual void Screenshot(ScreenshotMode, CMemoryWriter&);
 	virtual void ScreenshotAsyncBegin();
