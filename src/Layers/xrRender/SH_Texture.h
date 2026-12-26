@@ -99,8 +99,8 @@ public:
     }
     void view_set(ID3DBaseTexture* surf, ID3DShaderResourceView* view);
 #elif defined(USE_VK)
-    // Raw handle, no reference and no load wait. Diagnostics/residency use this
-    // accessor deliberately; it never materializes a staged payload.
+    // Raw handle, no reference and no load wait; it never materializes a staged
+    // payload. A bind that reads null here must go on to surface_get_for_bind().
     ID3DBaseTexture* surface_get_raw() const
     {
         return pSurface;
