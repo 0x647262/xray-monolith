@@ -1162,6 +1162,7 @@ void CRenderTarget::menu_distort_composite()
 		RCache.set_States(g_menu_distort.state);
 		RCache.set_VS(g_menu_distort.vs);
 		RCache.set_PS((ID3DPixelShader*)g_menu_distort.ps, "r5_menu_distort");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_menu_distort.table);
 		RCache.set_Textures(g_menu_distort.tex);
 		//	stub_notransform_t moves every position by half a pixel, so the coordinates carry the same shift (R4's
@@ -2022,6 +2023,7 @@ static void r5_bind_final_element(bool use_aa, BOOL bloomchain_ready, u32 chain,
 		RCache.set_States(aa_pass.state);
 		RCache.set_VS(aa_pass.vs);
 		RCache.set_PS((ID3DPixelShader*)aa_pass.ps, "r5_combine_final_aa");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&aa_pass.table);
 		RCache.set_Textures(bloomchain_ready ? aa_pass.tex[chain][aa]
 		                                     : aa_pass.tex_nb[chain][aa]);
@@ -2033,6 +2035,7 @@ static void r5_bind_final_element(bool use_aa, BOOL bloomchain_ready, u32 chain,
 		//	pipeline-build gap, not an implicit fullscreen triangle.
 		RCache.set_VS(naa_pass.vs);
 		RCache.set_PS((ID3DPixelShader*)naa_pass.ps, "r5_combine_final");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&naa_pass.table);
 		RCache.set_Textures(bloomchain_ready ? naa_pass.tex[chain][aa]
 		                                     : naa_pass.tex_nb[chain][aa]);
@@ -2303,6 +2306,7 @@ void CRenderTarget::phase_combine_final()
 		RCache.set_States(g_final_copy.state);
 		RCache.set_VS(g_comp_vs);
 		RCache.set_PS((ID3DPixelShader*)g_final_copy.ps, "r5_combine_final_copy");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_final_copy.table);
 		RCache.set_Textures(g_final_copy.tex[m_pp_chain][aa]);
 	}
@@ -2638,6 +2642,7 @@ void CRenderTarget::phase_pp()
 	RCache.set_Geometry(g_pp_geom);
 	RCache.set_VS(cm_armed ? g_ppcm.vs : g_pp_plain.vs);
 	RCache.set_PS((ID3DPixelShader*)(cm_armed ? g_ppcm.ps : g_pp_plain.ps), cm_armed ? "r5_pp_cm" : "r5_pp");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(cm_armed ? &g_ppcm.table : &g_pp_plain.table);
 	RCache.set_Textures(pp_tex);
 	//	The mounted stub reads screen_res.zw to reach clip space. R4 feeds it from Device.dwWidth/dwHeight (cl_screen_res,

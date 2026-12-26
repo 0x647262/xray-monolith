@@ -221,11 +221,14 @@ static void r5_screen_geom_destroy()
 //	wants it: blend/depth state, the module, the constant table that module reflected, then the
 //	texture list whose slots came out of that same reflection. Per-draw constants are set after
 //	this and before Render.
+//	The caller binds the vertex shader. The stages between the two are unbound here: after a
+//	tessellated draw its hull and domain shaders would otherwise join this pass's pipeline.
 void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
                         R_constant_table* table, STextureList* tex)
 {
 	RCache.set_States(state);
 	RCache.set_PS((ID3DPixelShader*)ps, name);
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(table);
 	RCache.set_Textures(tex);
 }
@@ -3035,6 +3038,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_Geometry(g_bloom_build_geom);
 		RCache.set_VS(g_lum_build.vs);
 		RCache.set_PS((ID3DPixelShader*)g_lum_build.ps, "r5_lum_build");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_lum_build.table);
 		RCache.set_Textures(g_lum_build.tex[m_lum_cur]);
 		r5_stub_screen_res(64.f, 64.f);
@@ -3054,6 +3058,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_Geometry(g_bloom_filter_geom);
 		RCache.set_VS(g_lum_mid.vs);
 		RCache.set_PS((ID3DPixelShader*)g_lum_mid.ps, "r5_lum_mid");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_lum_mid.table);
 		RCache.set_Textures(g_lum_mid.tex[m_lum_cur]);
 		r5_stub_screen_res(8.f, 8.f);
@@ -3075,6 +3080,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_Geometry(g_bloom_filter_geom);
 		RCache.set_VS(g_lum_final.vs);
 		RCache.set_PS((ID3DPixelShader*)g_lum_final.ps, "r5_lum_final");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_lum_final.table);
 		RCache.set_Textures(g_lum_final.tex[m_lum_cur]);
 		r5_stub_screen_res(1.f, 1.f);
@@ -3636,6 +3642,7 @@ void CRenderTarget::phase_composite()
 		RCache.set_States(g_scene_debug.state);
 		RCache.set_VS(g_comp_vs);
 		RCache.set_PS((ID3DPixelShader*)g_scene_debug.ps, "r5_scene_debug");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_scene_debug.table);
 	}
 	else
@@ -3647,6 +3654,7 @@ void CRenderTarget::phase_composite()
 		RCache.set_Geometry(g_scene_combine.geom);
 		RCache.set_VS(g_scene_combine.vs);
 		RCache.set_PS((ID3DPixelShader*)g_scene_combine.ps, "r5_scene_combine");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_scene_combine.table);
 	}
 
@@ -3881,6 +3889,7 @@ void CRenderTarget::phase_bloom()
 		RCache.set_Geometry(g_bloom_build_geom);
 		RCache.set_VS(g_bloom_build.vs);
 		RCache.set_PS((ID3DPixelShader*)g_bloom_build.ps, "r5_bloom_build");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_bloom_build.table);
 		RCache.set_Textures(g_bloom_build.tex);
 		RCache.set_c("b_params", s, s, s, f_bloom_factor);
@@ -3942,6 +3951,7 @@ void CRenderTarget::phase_bloom()
 			RCache.set_Geometry(g_bloom_build_geom);
 			RCache.set_VS(g_bloom_fast.vs);
 			RCache.set_PS((ID3DPixelShader*)g_bloom_fast.ps, "r5_bloom_fast");
+			RCache.clear_GS_HS_DS();
 			RCache.set_Constants(&g_bloom_fast.table);
 			RCache.set_Textures(g_bloom_fast.tex[pass]);
 			r5_stub_screen_res(bw, bh);
@@ -3995,6 +4005,7 @@ void CRenderTarget::phase_bloom()
 		RCache.set_Geometry(g_bloom_filter_geom);
 		RCache.set_VS(g_bloom_filter.vs);
 		RCache.set_PS((ID3DPixelShader*)g_bloom_filter.ps, "r5_bloom_filter");
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&g_bloom_filter.table);
 		RCache.set_Textures(g_bloom_filter.tex[pass]);
 		r5_stub_screen_res(bw, bh);

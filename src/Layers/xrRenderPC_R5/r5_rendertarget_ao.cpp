@@ -555,6 +555,7 @@ void CRenderTarget::phase_downsamp()
 	RCache.set_States(g_halfdepth.state);
 	RCache.set_VS(g_halfdepth.vs);
 	RCache.set_PS((ID3DPixelShader*)g_halfdepth.ps, "r5_half_depth");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&g_halfdepth.table);
 	RCache.set_Textures(g_halfdepth.tex[m_lum_cur ^ 1]);
 
@@ -702,6 +703,7 @@ void CRenderTarget::phase_ssao()
 	//	Mounted family: R4's own vertex body over R4's own quad stream.
 	RCache.set_VS(g_ssao.vs);
 	RCache.set_PS((ID3DPixelShader*)g_ssao.ps, "r5_ssao");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&g_ssao.table);
 	//	The finished exposure entry, not the one this frame's meter is still writing: the vertex
 	//	stage samples it.

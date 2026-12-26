@@ -533,6 +533,11 @@ public:
 #else
 	ICF bool is_TessEnabled() { return false; }
 #endif
+#if defined(USE_VK)
+	//	For a pass bound by hand with a vertex and a pixel shader only: unbinds the geometry, hull and domain
+	//	shaders the previous draw left. set_Element sets every stage itself and does not need it.
+	ICF void clear_GS_HS_DS();
+#endif
 
 	ICF void set_VS(ref_vs& _vs);
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)

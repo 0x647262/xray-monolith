@@ -265,6 +265,7 @@ void r5_minmax_reduce(ref_rt& minmax, STextureList* src)
 	RCache.set_Geometry(g_minmax_geom);
 	RCache.set_VS(g_r5_minmax.vs);
 	RCache.set_PS((ID3DPixelShader*)g_r5_minmax.ps, "r5_smap_minmax");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&g_r5_minmax.table);
 	RCache.set_Textures(src);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
