@@ -43,6 +43,7 @@ void dxStatsRender::OutData4(CGameFont& F)
 	F.OutNext("  dynamic_4B:  %3.1f/%d", RCache.stat.r.s_dynamic_4B.verts / 1024.f, RCache.stat.r.s_dynamic_4B.dips);
 	F.OutNext("details:       %3.1f/%d", RCache.stat.r.s_details.verts / 1024.f, RCache.stat.r.s_details.dips);
 
+#if !defined(USE_VK)   // PortalTraverseDbg is defined in r__dsgraph_manager.cpp, which R5 does not compile
     if (ps_r__portal_traverse_stats)
     {
         const PortalTraverseDebugStats& pstats = PortalTraverseDbg_Peek();
@@ -69,6 +70,7 @@ void dxStatsRender::OutData4(CGameFont& F)
         F.OutNext("dedup: seen[%u] o[%u] n[%u] skip[%u] o[%u] n[%u]", pstats.static_dedup_seen, pstats.static_dedup_seen_opt,
             pstats.static_dedup_seen_noopt, pstats.static_dedup_skipped, pstats.static_dedup_skipped_opt, pstats.static_dedup_skipped_noopt);
     }
+#endif
 }
 
 void dxStatsRender::GuardVerts(CGameFont& F)
@@ -83,7 +85,6 @@ void dxStatsRender::GuardDrawCalls(CGameFont& F)
 
 void dxStatsRender::SetDrawParams(IRenderDeviceRender* pRender)
 {
-
 	RCache.set_xform_world(Fidentity);
 	pRender->BindDebugSelectionShader();
 	RCache.set_c("tfactor", 1, 1, 1, 1);

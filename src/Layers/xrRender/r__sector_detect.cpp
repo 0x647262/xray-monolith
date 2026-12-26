@@ -60,7 +60,6 @@ IRender_Sector* CRender::detectLastSector(const Fvector& P)
 				},
 				[this](int sector) { return getSector(sector); });
 		});
-
 }
 
 IRender_Sector* CRender::detectSector(const Fvector& P, Fvector& dir)

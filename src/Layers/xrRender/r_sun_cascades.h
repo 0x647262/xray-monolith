@@ -5,7 +5,6 @@
 
 namespace sun
 {
-
 	struct cascade
 	{
 		cascade() : size(0.0f), bias(0.0f), reset_chain(false)
