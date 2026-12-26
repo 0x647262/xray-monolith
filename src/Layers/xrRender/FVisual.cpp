@@ -237,8 +237,9 @@ void Fvisual::Render(CBackend& cmd_list, float, u32 phase)
 // the full one), so the ranges here must come from that mesh; keep in sync with Fvisual::Render:
 //   RCache.Render(D3DPT_TRIANGLELIST, m_fast->vBase, 0, m_fast->vCount, m_fast->iBase, m_fast->dwPrimitives);
 //   RCache.Render(D3DPT_TRIANGLELIST, vBase, 0, vCount, iBase, dwPrimitives);
-// Render also falls back to the full mesh while a hull or domain shader is bound; no shadow pass
-// carries one (only the deferred uber pass builds tessellated passes), so the replay needs no such test.
+// Render also falls back to the full mesh while a hull or domain shader is bound. That case never gets
+// here: uber_shadow does build tessellated shadow passes, but their hull shader reads triLOD, and the
+// replay refuses every pass that binds it (r5_mdi_pass_why).
 void Fvisual::vk_resolve_draw(float, u32& baseV, u32& countV, u32& startI, u32& PC)
 {
     if (m_fast)
