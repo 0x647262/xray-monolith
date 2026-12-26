@@ -1704,15 +1704,15 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 		//	Per-term breakdown of the volumetric-cone gate (L->is_shadowing() && m_vol_spot_ready &&
 		//	L->get_volumetric() && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS); see accum_light_volumetric):
 		//	"VK lights:" gives n_vol_spot (cones drawn) but not which other term dropped the rest.
-		//	n_vol_shadowed is a different count from the gate's is_shadowing() term: how many considered
-		//	lights had this FRAME's 'shadowed' true, a strict subset of is_shadowing()==true.
+		//	n_vol_shadowed is the last term: a spot draws a cone only with a shadow map this FRAME, a
+		//	subset of is_shadowing()==true.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol: %u spot | %u shadowed | %u get_volumetric | ready=%s | R2FLAG_VOLUMETRIC_LIGHTS=%s | %u cones drawn",
 		    af.n_vol_considered, af.n_vol_shadowed, af.n_vol_capable,
 		    m_vol_spot_ready ? "yes" : "no",
 		    ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS) ? "set" : "CLEAR",
 		    af.n_vol_spot);
-		//	POINT's own breakdown, shaped like the spot line but without the 'shadowed' GATE term (not
-		//	part of either type's draw gate) and with a shadowed SAMPLE term split out post-draw:
+		//	POINT's own breakdown, shaped like the spot line with a count taken after the draw instead
+		//	of the 'shadowed' term:
 		//	n_vol_point_shadowed counts cones that issued their per-face point-shadow draws
 		//	(point_shadow_active && at least one face rendered). There is no degraded-skipped count: a
 		//	face's map never self-truncates.
