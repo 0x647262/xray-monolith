@@ -1363,6 +1363,11 @@ bool r5_target_upscaling()
 	return RImplementation.Target && RImplementation.Target->upscaling();
 }
 
+bool r5_target_taa_failed()
+{
+	return RImplementation.Target && RImplementation.Target->taa_failed();
+}
+
 Fvector2 r5_target_upscale_jitter(u32 frames_back)
 {
 	return RImplementation.Target->upscale_jitter(frames_back);

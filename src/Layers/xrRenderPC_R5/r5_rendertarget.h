@@ -455,6 +455,9 @@ public:
 	//	change before the targets are rebuilt, and the frame can only be drawn the way its targets allow.
 	//	A ref_rt stays non-null when its GPU image could not be created, so the image decides.
 	bool upscaling() const { return r5_rt_has_image(rt_sceneAA); }
+	//	The TAA stage could not be built for these targets, so no frame will be resolved. False while it has
+	//	not been tried yet: the first frame builds it after the scene is drawn, and then resolves that scene.
+	bool taa_failed() const { return m_ssfxtaa_failed != FALSE; }
 	//	Steps the main-frame sequence once per non-SVP frame.
 	void upscale_step_frame();
 	//	The Halton jitter of the main frame `frames_back` ago; zero on an SVP frame.
