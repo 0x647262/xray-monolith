@@ -257,8 +257,11 @@ bool CLevel::net_start6()
 {
 	PROF_EVENT("CLevel::net_start6", PROF_CAT(Scene));
 	//init bullet manager
-	BulletManager().Clear();
-	BulletManager().Load();
+	{
+		PROF_EVENT("CBulletManager::Clear and Load", PROF_CAT(Scene));
+		BulletManager().Clear();
+		BulletManager().Load();
+	}
 
 	pApp->LoadEnd();
 
@@ -338,7 +341,10 @@ bool CLevel::net_start6()
 	if (!g_dedicated_server)
 	{
 		if (CurrentGameUI())
+		{
+			PROF_EVENT("CUIGameCustom::OnConnected", PROF_CAT(UI));
 			CurrentGameUI()->OnConnected();
+		}
 	}
 
 	return true;
