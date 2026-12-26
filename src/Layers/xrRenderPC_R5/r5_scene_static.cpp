@@ -475,6 +475,7 @@ void CRender::render_static_reset()
 	m_lods.clear();
 	m_particles_forward.clear();
 	m_flat_draws.clear();
+	m_faded_portals.clear();
 	//	3DSS: dropped for the identical reason, even when scope_3D_fake_enabled is off (a
 	//	level-unload/vid_restart edge could otherwise strand a pointer from a frame where the cvar was on).
 	m_scope_back.clear();
