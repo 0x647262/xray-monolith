@@ -1167,7 +1167,12 @@ static class ssfx_jitter : public R_constant_setup
         }
         else
         {
+#if defined(USE_VK)
+            // A TAA stage that could not be built never resolves, and the jitter would show as a shaking picture.
+            if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa && !r5_target_taa_failed())
+#else
             if ((ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa))
+#endif
             {
                 static Fvector2 TAA_Offset[4] =
                     {
@@ -1280,9 +1285,10 @@ static class ssfx_upscaling_setup : public R_constant_setup
     virtual void setup(CBackend& cmd_list, R_constant* C)
     {
 #if defined(USE_VK)
-        // The mode of the targets that were built, see ssfx_jitter.
+        // The mode of the targets that were built and a TAA that can resolve, see ssfx_jitter.
         const float Mode = r5_target_upscaling() ? (float)ps_ssfx_upscaler : 0.f;
-        cmd_list.set_c(C, Mode, Device.Current_RenderScale, ps_ssfx_taa.x, 0); // 0 NO - 1 FSR - 2 DLSS
+        const float TAA = r5_target_taa_failed() ? 0.f : ps_ssfx_taa.x;
+        cmd_list.set_c(C, Mode, Device.Current_RenderScale, TAA, 0); // 0 NO - 1 FSR - 2 DLSS
 #else
         cmd_list.set_c(C, ps_ssfx_upscaler, Device.Current_RenderScale, ps_ssfx_taa.x, 0); // 0 NO - 1 FSR - 2 DLSS
 #endif

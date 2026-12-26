@@ -434,6 +434,7 @@ void r5_upscaler_dlss_preset_changed();
 void r5_latency_set_reflex(u32 mode);
 // Frame side, for the shader-constant binders and the wallmark pass. The targets decide, not the console mode.
 bool r5_target_upscaling();
+bool r5_target_taa_failed();
 Fvector2 r5_target_upscale_jitter(u32 frames_back);
 void r5_target_phase_wallmarks_level();
 #endif
