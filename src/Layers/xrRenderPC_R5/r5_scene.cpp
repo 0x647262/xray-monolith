@@ -798,8 +798,11 @@ void CRender::render_forward_section(R5RenderFrame& ctx)
 		//	R4's "Update rt_Generic_temp (rain and water)" refresh (`if (o.ssfx_glass) CopyResource(rt_Generic_temp,
 		//	rt_Generic_0)`), right after RenderLast and before its forward block: the glass shader reads the scene INCLUDING the
 		//	water, rain streaks, splashes and lightning drawn above, not the pre-water composite copy. Only meaningful while
-		//	rt_scene is the image those draws landed on (BloomActive). Skipped when m_forward is empty: its glass and
-		//	transparent-HUD elements are the only readers before the next writer, so a frame without them has no consumer.
+		//	rt_scene is the image those draws landed on (BloomActive). Skipped when m_forward is empty: glass, and water without
+		//	ssfx_water, are the only readers in the forward pass. The 3DSS see-through sight (models_transparent_hud.s) reads the
+		//	image later, and phase_3DSSReticle_sss does not refresh it: it shows what shafts, fog, motion blur or TAA last left
+		//	there, or the last copy when none of them ran, while DX11 shows the scene from this point. That is intended: the
+		//	blurred sight matches the picture around it.
 		if (RImplementation.o.ssfx_glass && Target->BloomActive() && !m_forward.empty())
 			Target->ssfx_generic_temp_update();
 		Target->phase_forward_begin(TRUE);
