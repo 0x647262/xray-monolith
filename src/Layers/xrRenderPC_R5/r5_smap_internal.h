@@ -343,5 +343,5 @@ void r5_rain_walk_begin(const CRender& R); // defined with render_rain_smap
 bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
                               const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
                               SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached,
-                              R5_SectorFrustums& frustums, R5_WalkScratch& scratch);
+                              R5_SectorFrustums& frustums, R5_WalkScratch& scratch, bool portal_clipped);
 bool r5_light_has_decor(CLight_R5* L);

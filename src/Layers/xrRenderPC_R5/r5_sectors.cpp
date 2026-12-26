@@ -432,7 +432,8 @@ namespace
 		if (first_entry)
 		{
 			++state.counters.sectors_visited;
-			visit(sector);
+			if (visit)
+				visit(sector);
 		}
 
 				//	cam_pos/test_sphere_r are per-traverse-call constants, hoisted out of the portal loop
