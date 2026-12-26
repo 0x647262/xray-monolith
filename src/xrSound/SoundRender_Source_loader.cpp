@@ -47,6 +47,7 @@ long ov_tell_func(void* datasource)
 
 void CSoundRender_Source::decompress(u32 line, OggVorbis_File* ovf)
 {
+    PROF_EVENT("Sound: decode", PROF_CAT(Audio));
     VERIFY(ovf);
     // decompression of one cache-line
     u32 line_size = SoundRender->cache.get_linesize();
