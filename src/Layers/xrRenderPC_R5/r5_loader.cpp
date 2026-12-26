@@ -1744,8 +1744,8 @@ void CRender::level_Load(IReader* fs)
 		//	dedicated server has no targets to read formats from). Before the summary Msg so the prewarm line sits
 		//	next to the visual count it is derived from.
 		PrewarmPipelines();
-		//	Persist what the warm-up taught the driver: a kill after load would otherwise lose it; Destroy() is the
-		//	only other writer.
+		//	Persist what the warm-up taught the driver: a kill after load would otherwise lose it. Writes nothing when
+		//	every pipeline came from the cache file.
 		PipelineManagerVK.SaveDiskCache();
 		//	With the level's own shaders built, let the background thread compile
 		//	the ones earlier runs asked for that this compiler key has not got yet,
