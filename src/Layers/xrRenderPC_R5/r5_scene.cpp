@@ -206,6 +206,9 @@ void CRender::render_frame_prepare(const R5RenderFrame& ctx)
 	//	Target->phase_accumulate() (below) walks v_all_lights; same relative position as the sun gate above,
 	//	the frame's one other "is this light-ish thing on" decision.
 	UpdateStaticLightFeed();
+	//	After the feed, which creates lights, and before the frame's first loop over v_all_lights. A light created earlier in
+	//	this frame, a muzzle flash for one, still draws in it.
+	admit_new_lights();
 
 	//	Rasterize the occluders for this frame's camera, ahead of the walk that tests against them. R4 calls
 	//	it at the same point (r4_R_render.cpp); it is guarded internally and idempotent per frame, so calling

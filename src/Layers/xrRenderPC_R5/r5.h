@@ -248,7 +248,13 @@ public:
 	//	Every registered dynamic light, for the accumulation phase to walk. R5
 	//	has no dsgraph to capture lights, so the list is raw and unfiltered.
 	//	A destroyed light stays listed, switched off, until the next frame start.
+	//	Only admit_new_lights() adds to it.
 	xr_vector<CLight_R5*> v_all_lights;
+
+	//	Lights created since the last admit_new_lights(). Scripts can create one on the game task while the main thread
+	//	loops over v_all_lights, and an append there could move the array under the loop. Guarded by v_all_lights_dque_lock.
+	xr_vector<CLight_R5*> v_all_lights_new;
+	void admit_new_lights();
 
 	//	R4's light delete queue: CLight_R5::destroy fills it, on the main thread or on the parallel Lua collector's, hence the
 	//	lock. OnFrame and CRender::destroy empty it. A queued light is never freed another way: ref_light::destroy() forgets
@@ -499,7 +505,8 @@ public:
 	virtual IRender_Light* light_create()
 	{
 		CLight_R5* L = xr_new<CLight_R5>();
-		v_all_lights.push_back(L);
+		xrCriticalSectionGuard guard(v_all_lights_dque_lock);
+		v_all_lights_new.push_back(L);
 		return L;
 	}
 
