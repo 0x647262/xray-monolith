@@ -281,6 +281,10 @@ void CRender::Render()
     CBackend& cmd_list = RCache;
     Target->phase_bus(ShaderBus::stage_frame);
 
+    {
+        // Empty mark in the GPU track that tells a second viewport frame from a main one
+        R4_GPU_SUBZONE_W(Device.m_SecondViewport.IsSVPFrame() ? L"frame/svp" : nullptr);
+    }
     Target->phase_scene_prepare();
 
     //******* Main calc - DEFERRER RENDERER
@@ -330,7 +334,10 @@ void CRender::Render()
         const bool split = scene.start(early.active && early.sorted);
         if (early.active)
             wait_main_calculation();
-        scene.render(split);
+        {
+            R4_GPU_SUBZONE("gbuffer/scene");
+            scene.render(split);
+        }
 
         if (RImplementation.o.ssfx_ice)
         {
@@ -378,11 +385,23 @@ void CRender::Render()
         details.submit(*this, cmd_list);
         Target->phase_scene_begin();
         if (details.immediate_pending)
+        {
+            R4_GPU_SUBZONE("gbuffer/details");
             details.draw_immediate(*this, cmd_list);
+        }
         if (o.ssfx_core)
+        {
+            R4_GPU_SUBZONE("gbuffer/position copy");
             HW.get_context(CHW::IMM_CTX_ID)->CopyResource(Target->rt_Accumulator->pSurface, Target->rt_Position->pSurface);
-        GMBase.r_dsgraph_render_hud();
-        GMBase.r_dsgraph_render_lods(true, true);
+        }
+        {
+            R4_GPU_SUBZONE("gbuffer/hud");
+            GMBase.r_dsgraph_render_hud();
+        }
+        {
+            R4_GPU_SUBZONE("gbuffer/lods");
+            GMBase.r_dsgraph_render_lods(true, true);
+        }
         Target->phase_scene_end();
         if (GMBase.bus_mask_runs())
             GMBase.r_dsgraph_render_bus_mask();

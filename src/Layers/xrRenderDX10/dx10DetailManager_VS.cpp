@@ -542,40 +542,26 @@ void CDetailManager::hw_Render_dump(CBackend& cmd_list, const Fvector4& consts, 
     for (const ModelRange& model : models)
     {
         CDetail& Object = *objects[model.model];
-        PROF_EVENT("Grass model", PROF_CAT(Rendering));
-        PROF_TAG("Grass model index", model.model);
-        PROF_TAG("Grass candidates", model.count);
-        PROF_TAG("Grass slot lists", model.slots);
 
         const u32 candidates = _min(model.count, largestBufferSize);
         const auto buffer = buffers.lower_bound(candidates);
         const u32 currentSize = buffer->first;
         ID3D11Buffer* currentBuffer = buffer->second;
-        PROF_TAG("Grass buffer capacity", currentSize);
+        SRVSManager.SetVSResource(0, detailSRV_map.find(currentSize)->second);
 
-        {
-            PROF_EVENT("Grass geometry binding", PROF_CAT(Rendering));
-            cmd_list.SRVSManager.SetVSResource(0, detailSRV_map[cmd_list.context_id].find(currentSize)->second);
+        cmd_list.SRVSManager.SetVSResource(0, detailSRV_map[cmd_list.context_id].find(currentSize)->second);
 
-            //Set IB, VB and decls
-            cmd_list.set_Geometry(Object.hw_Geom);
-        }
+        //Set IB, VB and decls
+        cmd_list.set_Geometry(Object.hw_Geom);
 
         u32 instanceCount = 0;
-        [[maybe_unused]] const u32 before = submitted;
         InstanceData* storage = nullptr;
         const auto flush = [&]()
         {
-            {
-                PROF_EVENT("Grass instance Unmap", PROF_CAT(Rendering));
-                HW.get_context(cmd_list.context_id)->Unmap(currentBuffer, 0);
-            }
-            {
-                PROF_EVENT("Grass draw submission", PROF_CAT(Rendering));
-                cmd_list.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices,
-                                                0, Object.number_indices / 3, instanceCount, 0);
-                cmd_list.stat.geometry(pass.shadow).s_details.add(Object.number_vertices * instanceCount);
-            }
+            HW.get_context(cmd_list.context_id)->Unmap(currentBuffer, 0);
+            cmd_list.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices,
+                                            0, Object.number_indices / 3, instanceCount, 0);
+            cmd_list.stat.geometry(pass.shadow).s_details.add(Object.number_vertices * instanceCount);
             submitted += instanceCount;
             instanceCount = 0;
             storage = nullptr;
@@ -583,13 +569,11 @@ void CDetailManager::hw_Render_dump(CBackend& cmd_list, const Fvector4& consts, 
 
         const auto map_buffer = [&]()
         {
-            PROF_EVENT("Grass instance Map", PROF_CAT(Rendering));
             D3D11_MAPPED_SUBRESOURCE mapped = {};
             const HRESULT result = HW.get_context(cmd_list.context_id)->Map(currentBuffer, 0, D3D_MAP_WRITE_DISCARD, 0, &mapped);
             if (FAILED(result))
             {
                 Msg("! Detail instance buffer Map failed: 0x%08x", static_cast<u32>(result));
-                PROF_TAG("Grass Map failure", static_cast<u32>(result));
                 return false;
             }
             storage = static_cast<InstanceData*>(mapped.pData);
@@ -599,7 +583,6 @@ void CDetailManager::hw_Render_dump(CBackend& cmd_list, const Fvector4& consts, 
         const InstanceData* instances = items.data() + model.first;
         if (!pass.shadow || pass.local)
         {
-            PROF_EVENT("Grass bulk upload", PROF_CAT(Rendering));
             for (u32 offset = 0; offset < model.count;)
             {
                 if (!map_buffer())
@@ -612,7 +595,6 @@ void CDetailManager::hw_Render_dump(CBackend& cmd_list, const Fvector4& consts, 
         }
         else
         {
-            PROF_EVENT("Grass cull and fill", PROF_CAT(Rendering));
             const float* distances = frame.distances.data() + model.first;
             for (u32 i = 0; i < model.count; ++i)
             {
@@ -636,9 +618,6 @@ void CDetailManager::hw_Render_dump(CBackend& cmd_list, const Fvector4& consts, 
         }
         if (instanceCount)
             flush();
-
-        PROF_TAG("Grass submitted instances", submitted - before);
-        PROF_TAG("Grass batches", (submitted - before + currentSize - 1) / currentSize);
     }
     return submitted;
 #else

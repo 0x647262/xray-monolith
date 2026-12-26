@@ -3,6 +3,10 @@
 #include "FBasicVisual.h"
 #include "SkeletonCustom.h"
 
+#if defined(USE_DX11)
+#include "../xrRenderDX10/dx10GpuProfiler.h" // R4_GPU_SUBZONE_W
+#endif
+
 extern int ps_r2_shadow_omnipart_vischeck;
 
 static constexpr u32 StaticCacheWarmupFrames = 32;
