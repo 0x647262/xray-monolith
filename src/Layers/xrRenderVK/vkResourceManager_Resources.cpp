@@ -4,8 +4,8 @@
 // xrRender/ResourceManager_Resources.cpp and neither builds into R5).
 //
 // The API-neutral factories (matrices, constants, the texture/matrix/constant lists, texture
-// lookup and removal) and the pure parts of the shader, state and pass factories are shared
-// with the D3D files through xrRender/ResourceManagerFactories.h.
+// lookup and removal) and the pure parts of the shader, state and pass factories are in
+// xrRender/ResourceManagerFactories.h. The D3D files keep their own.
 //
 // Differences from the dx10 file, all forced:
 //  - the D3DX9 declaration helpers (D3DXGetDeclLength / GetDeclVertexSize /
@@ -262,7 +262,7 @@ ref_vs CResourceManager::_CreateVS(LPCSTR _name)
 	FS.r_close(file);
 
 	//	Only the entry point of a legacy source is used; the target is always vs_5_0.
-	LPCSTR const c_entry = resource_factory::FindVSEntry(data).entry;
+	LPCSTR const c_entry = resource_factory::FindVSEntry(data);
 	HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, "vs_5_0",
 	                                             0, (void*&)_vs);
 
@@ -344,7 +344,7 @@ ref_ps CResourceManager::_CreatePS(LPCSTR _name)
 	data[size] = 0;
 	FS.r_close(file);
 
-	LPCSTR const c_entry = resource_factory::FindPSEntry(data).entry;
+	LPCSTR const c_entry = resource_factory::FindPSEntry(data);
 	HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, "ps_5_0",
 	                                             0, (void*&)_ps);
 

@@ -3,11 +3,10 @@
 // texture lookup and removal), plus the pure parts of the shader, state and pass
 // factories (registry name, legacy entry point, shader bus traits).
 //
-// Used by the Vulkan renderer's factory file and its shader validator. The D3D
-// renderers keep their own code in ResourceManager_Resources.cpp and
-// dx10ResourceManager_Resources.cpp, and the reference rules here are theirs:
-// a lookup takes its reference with xr_resource::try_acquire() under
-// creationGuard, so a resource that is being deleted is never handed out.
+// Used by the Vulkan renderer's factory file only. The D3D renderers keep their own code in
+// ResourceManager_Resources.cpp and dx10ResourceManager_Resources.cpp, and the reference rules here are theirs:
+// a lookup takes its reference with xr_resource::try_acquire() under creationGuard, so a resource that is being
+// deleted is never handed out.
 //
 // CResourceManager's registries are private, so the members pass their own
 // registries and creationGuard in. What stays in the callers: the log sink (a Log
@@ -22,21 +21,12 @@
 
 void fix_texture_name(LPSTR fn);
 
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 #include "../../xrEngine/shader_bus.h"
 
 bool bus_slot_fits(u32 slot);
-#endif
 
 namespace resource_factory
 {
-//	Log sink of the D3D renderers: the engine log with the "! ERROR" marker.
-struct MsgLog
-{
-	static void NotFound(const char* kind) { Msg("! ERROR: Failed to find %s", kind); }
-	static void NotFound(const char* kind, const char* name) { Msg("! ERROR: Failed to find %s '%s'", kind, name); }
-};
-
 struct NoOp
 {
 	void operator()() const {}
@@ -204,29 +194,19 @@ inline xr_string SkinnedShaderName(LPCSTR name, int skinning)
 	return res_name;
 }
 
-//	A D3D9-era source names its entry point main_<model> instead of main. target is
-//	that model, null for main. Of several names in one source the highest model wins.
-struct ShaderEntry
+//	A D3D9-era source names its entry point main_<model> instead of main. Of several names the highest model wins.
+inline LPCSTR FindVSEntry(LPCSTR source)
 {
-	LPCSTR entry;
-	LPCSTR target;
-};
-
-inline ShaderEntry FindVSEntry(LPCSTR source)
-{
-	if (strstr(source, "main_vs_2_0")) return {"main_vs_2_0", "vs_2_0"};
-	if (strstr(source, "main_vs_1_1")) return {"main_vs_1_1", "vs_1_1"};
-	return {"main", nullptr};
+	for (LPCSTR entry : {"main_vs_2_0", "main_vs_1_1"})
+		if (strstr(source, entry)) return entry;
+	return "main";
 }
 
-inline ShaderEntry FindPSEntry(LPCSTR source)
+inline LPCSTR FindPSEntry(LPCSTR source)
 {
-	if (strstr(source, "main_ps_2_0")) return {"main_ps_2_0", "ps_2_0"};
-	if (strstr(source, "main_ps_1_4")) return {"main_ps_1_4", "ps_1_4"};
-	if (strstr(source, "main_ps_1_3")) return {"main_ps_1_3", "ps_1_3"};
-	if (strstr(source, "main_ps_1_2")) return {"main_ps_1_2", "ps_1_2"};
-	if (strstr(source, "main_ps_1_1")) return {"main_ps_1_1", "ps_1_1"};
-	return {"main", nullptr};
+	for (LPCSTR entry : {"main_ps_2_0", "main_ps_1_4", "main_ps_1_3", "main_ps_1_2", "main_ps_1_1"})
+		if (strstr(source, entry)) return entry;
+	return "main";
 }
 
 //	The blend and depth traits of a state that the shader bus object mask reads.
@@ -246,7 +226,6 @@ inline void ClassifyBusState(SState& state, const SimulatorStates& code)
 		&& code.get_RS(D3DRS_ZWRITEENABLE, TRUE) != FALSE;
 }
 
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
 //	Counts the engine bus textures a pass samples, so their targets live while the
 //	pass does (ShaderBus::samples_* stay false without it and no target is created).
 inline void bus_count_pass_textures(const SPass* P, bool live)
@@ -257,7 +236,6 @@ inline void bus_count_pass_textures(const SPass* P, bool live)
 		if (C->type == RC_dx10texture && 0 == strncmp(C->name.c_str(), "bus_engine_", 11) && bus_slot_fits(C->samp.index))
 			ShaderBus::count_pass_texture(C->name.c_str(), live);
 }
-#endif
 } // namespace resource_factory
 
 #endif
