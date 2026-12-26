@@ -522,8 +522,15 @@ IRenderVisual* CRender::model_CreateParticles(LPCSTR name)
 }
 
 //	R4's CRender::ExportParticles/ImportParticles (r4.cpp); both bodies drive only PSLibrary, which is renderer-agnostic.
+//	Both reload the definitions live effects point at, so they only run without a level.
 void CRender::ExportParticles()
 {
+	if (b_loaded)
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "part_export needs the main menu without a level loaded");
+		return;
+	}
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 	    "Export particles with R5");
 	PSLibrary.Reload();
@@ -532,10 +539,16 @@ void CRender::ExportParticles()
 
 void CRender::ImportParticles()
 {
+	if (b_loaded)
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "part_import needs the main menu without a level loaded");
+		return;
+	}
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 	    "Import particles with R5");
-	PSLibrary.OnDestroy();
-	PSLibrary.Load2();
+	if (!PSLibrary.Load2())
+		return;
 	PSLibrary.Save();
 	PSLibrary.Reload();
 }
