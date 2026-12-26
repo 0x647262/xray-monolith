@@ -218,14 +218,13 @@ struct R5AccumFrame
 	bool rank_census = false;
 	R5_SpotSmapSlotCensus spot_smap_census[R5_SPOT_SMAP_CENSUS_ROWS] = {};
 	//	Spot lights that drew a volumetric cone this frame (needs 'shadowed', the prerequisite of
-	//	the shadow census above, and CLight_R5::get_volumetric).
+	//	the shadow census above, and CLight_R5::draws_volumetric_cone).
 	u32 n_vol_spot = 0;
 	//	Counted at the same two sites as n_vol_spot, so the two are always equal.
 	u32 n_vol_spot_shadowed_draws = 0;
 	//	Breakdown of the volumetric-cone gate (L->is_shadowing() && m_vol_spot_ready &&
-	//	L->get_volumetric() && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS), then a shadow map this
-	//	frame, n_vol_shadowed): n_vol_spot alone says how many cones drew, not which term dropped the
-	//	rest.
+	//	L->draws_volumetric_cone(), n_vol_capable, then a shadow map this frame, n_vol_shadowed):
+	//	n_vol_spot alone says how many cones drew, not which term dropped the rest.
 	u32 n_vol_considered = 0, n_vol_shadowed = 0, n_vol_capable = 0;
 	//	Point-volumetric shadow parity, shaped like the spot counters with n_vol_point_shadowed in
 	//	place of a 'shadowed' term. It counts the same lights as n_vol_point: a point cone is drawn
@@ -318,7 +317,7 @@ struct R5AccumLight
 	BOOL face_rendered[6] = {FALSE, FALSE, FALSE, FALSE, FALSE, FALSE};
 	//	Admission: the per-face analogue of the spot admission. R4 admits each OMNIPART sub-light
 	//	independently (see render_point_smap). face_admitted FALSE drops this face's draw entirely
-	//	(confirmed zero caster, non-volumetric: its wedge goes dark this frame, as R4). There is no
+	//	(confirmed zero caster, no cone to draw: its wedge goes dark this frame, as R4). There is no
 	//	degraded/truncated counterpart: a face's map never self-truncates, and an allocation
 	//	failure during its production is a Debug.do_exit (render_point_smap), not a state this
 	//	loop observes.

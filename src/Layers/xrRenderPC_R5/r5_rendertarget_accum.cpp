@@ -792,9 +792,8 @@ bool CRenderTarget::accum_light_bounds(R5AccumFrame& af, R5AccumLight& al, CLigh
 //	frame, because r5_compute_smap_size carries R4's size hysteresis on the light.
 bool CRenderTarget::accum_spot_plan(R5AccumFrame& af, R5AccumLight& al, CLight_R5* L)
 {
-	//	Every shadowing spot renders (no slot-ranking gate), so the torch, the only light with
-	//	get_volumetric(), can never lose its slot and have its volumetric beam appear and vanish
-	//	with what else is in view.
+	//	Every shadowing spot renders (no slot-ranking gate), so a spot can never lose its map and
+	//	have its volumetric beam appear and vanish with what else is in view.
 	if (L->is_shadowing() && !r5_rt_has_image(rt_spot_smap))
 		Debug.do_exit("VK: required spot shadow map is unavailable.");
 	al.atlas_candidate = (m_spot_smap_ok && L->is_shadowing()) ? TRUE : FALSE;
@@ -872,13 +871,13 @@ void CRenderTarget::accum_spot_shadow_render(R5AccumFrame& af, R5AccumLight& al,
 //	whose capture (static OR dynamic, grass/detail excluded, since R4 decides admission
 //	BEFORE its grass draw) came back genuinely empty is never pushed into L_spot_s, never
 //	reaches accum_spot() that frame, and is dropped rather than accumulated unshadowed. The
-//	volumetric exception is R4's else-if: a volumetric light still joins L_spot_s (and
-//	marches its cone) with zero casters, so it falls through to the normal shadowed path
+//	volumetric exception is R4's else-if: a light that draws a cone still joins L_spot_s (and
+//	marches it) with zero casters, so it falls through to the normal shadowed path
 //	with its empty (cleared-to-far) tile. render_spot_smap's map never self-truncates, so
 //	`shadowed` already reflects a complete capture when this gate runs. false drops the light.
 static bool r5_spot_shadow_admit(R5AccumFrame& af, const R5AccumLight& al, CLight_R5* L)
 {
-	if (!al.smap_any_casters && !L->get_volumetric())
+	if (!al.smap_any_casters && !L->draws_volumetric_cone())
 	{
 		++af.n_dropped_zero_caster;
 		++af.n_spot_dropped_no_casters;
@@ -1270,7 +1269,7 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 			++point_faces_detail_drawn;
 
 		//	Admission: see face_admitted's declaration. A face's map never self-truncates.
-		if (!any_casters && !L->get_volumetric())
+		if (!any_casters && !L->draws_volumetric_cone())
 		{
 			al.face_admitted[f] = FALSE;
 			++af.n_dropped_zero_caster;
@@ -1610,7 +1609,7 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 		    af.n_vol_spot, af.n_vol_point);
 
 		//	Admission: dropped-zero-caster counts whole spot lights AND individual point-light faces
-		//	whose capture confirmed no static/dynamic caster and that were not volumetric, excluded from
+		//	whose capture confirmed no static/dynamic caster and that draw no cone, excluded from
 		//	accumulation this frame as in R4's lights_render.cpp. There is no degraded-truncated
 		//	counterpart: a required local map never self-truncates on its own ring budget.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK light admission: %u dropped-zero-caster",
@@ -1702,11 +1701,12 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 		    af.n_wrong_rt);
 
 		//	Per-term breakdown of the volumetric-cone gate (L->is_shadowing() && m_vol_spot_ready &&
-		//	L->get_volumetric() && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS); see accum_light_volumetric):
+		//	L->draws_volumetric_cone(); see accum_light_volumetric):
 		//	"VK lights:" gives n_vol_spot (cones drawn) but not which other term dropped the rest.
+		//	n_vol_capable is draws_volumetric_cone(), so it reads 0 while the flag reads CLEAR.
 		//	n_vol_shadowed is the last term: a spot draws a cone only with a shadow map this FRAME, a
 		//	subset of is_shadowing()==true.
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol: %u spot | %u shadowed | %u get_volumetric | ready=%s | R2FLAG_VOLUMETRIC_LIGHTS=%s | %u cones drawn",
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol: %u spot | %u shadowed | %u cone-capable | ready=%s | R2FLAG_VOLUMETRIC_LIGHTS=%s | %u cones drawn",
 		    af.n_vol_considered, af.n_vol_shadowed, af.n_vol_capable,
 		    m_vol_spot_ready ? "yes" : "no",
 		    ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS) ? "set" : "CLEAR",
@@ -1716,13 +1716,13 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 		//	n_vol_point_shadowed counts cones that issued their per-face point-shadow draws
 		//	(point_shadow_active && at least one face rendered). There is no degraded-skipped count: a
 		//	face's map never self-truncates.
-		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol point: %u considered | %u get_volumetric | %u cones drawn (%u shadowed)",
+		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol point: %u considered | %u cone-capable | %u cones drawn (%u shadowed)",
 		    af.n_vol_point_considered, af.n_vol_point_capable, af.n_vol_point, af.n_vol_point_shadowed);
 
 		//	Local point/spot volumetric record. Field order: spot then point, each
 		//	considered/admitted/drawn/shadowed/degraded. considered = reached the volumetric gate;
-		//	admitted = get_volumetric() TRUE (the light's own opt-in). Only real draws are counted and
-		//	drawn and shadowed print the same counter. Both degraded fields stay n/a: there is no
+		//	admitted = draws_volumetric_cone() TRUE, whether or not the light shadows. Only real draws are
+		//	counted and drawn and shadowed print the same counter. Both degraded fields stay n/a: there is no
 		//	unshadowed fallback draw to count, and a point face's map never self-truncates.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK vol local: spot considered=%u admitted=%u drawn=%u shadowed=%u degraded=n/a | "
 		    "point considered=%u admitted=%u drawn=%u shadowed=%u degraded=n/a",

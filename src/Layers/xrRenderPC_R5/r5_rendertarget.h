@@ -719,13 +719,12 @@ public:
 
 	//	R4's legacy volumetric arm: tonemaps the shared volumetric accumulator and additively blends
 	//	the result into rt_scene. The accumulator is written by phase_accumulate's per-light cones for
-	//	both SPOT and POINT (POINT reuses the march with a spherical falloff instead of the cone test
-	//	and needs no shadow map) and by the sun march. Readiness is this pass's own: either producer
+	//	both SPOT and POINT (POINT marches each rendered shadow face with a spherical falloff instead
+	//	of the cone test) and by the sun march. Readiness is this pass's own: either producer
 	//	alone makes the composite worth running, so neither producer's failure may discard the other's
 	//	output. Runs where R4's phase_combine_volumetric runs relative to phase_combine: ahead of the
 	//	screen-space shaft chain, immediately before phase_sunshafts, mirroring phase_volumetric_sun's
-	//	slot. A light qualifies on its own opt-in (CLight_R5::get_volumetric) and nothing else, for
-	//	either type.
+	//	slot. Which lights draw a cone is CLight_R5::draws_volumetric_cone, for either type.
 	void phase_volumetric_spot();
 
 	//	R4's SSFX volumetric blur arm (CBlender_ssfx_volumetric_blur, blender_blur.cpp;
