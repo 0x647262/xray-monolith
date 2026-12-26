@@ -1183,6 +1183,16 @@ static class ssfx_pom : public R_constant_setup
 	}
 }    ssfx_pom;
 
+#if defined(USE_VK)
+// Whether TAA may resolve this frame. A second-viewport frame is never resolved, because the history is the main
+// camera's, and a TAA stage that could not be built resolves nothing. Jitter and per-frame noise would then show as a
+// shaking picture.
+static bool r5_taa_can_resolve()
+{
+	return !Device.m_SecondViewport.IsSVPFrame() && !r5_target_taa_failed();
+}
+#endif
+
 static class ssfx_jitter : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
@@ -1216,8 +1226,7 @@ static class ssfx_jitter : public R_constant_setup
 		else
 		{
 #if defined(USE_VK)
-			// A TAA stage that could not be built never resolves, and the jitter would show as a shaking picture.
-			if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa && !r5_target_taa_failed())
+			if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa && r5_taa_can_resolve())
 #else
 			if ((ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa))
 #endif
@@ -1333,9 +1342,11 @@ static class ssfx_upscaling_setup : public R_constant_setup
     virtual void setup(R_constant* C)
     {
 #if defined(USE_VK)
-        // The mode of the targets that were built and a TAA that can resolve, see ssfx_jitter.
-        const float Mode = r5_target_upscaling() ? (float)ps_ssfx_upscaler : 0.f;
-        const float TAA = r5_target_taa_failed() ? 0.f : ps_ssfx_taa.x;
+        // The mode of the targets that were built and a TAA that can resolve, see ssfx_jitter. The shaders vary their
+        // noise per frame when either is above zero, so both are zero on a second-viewport frame, which the upscaler
+        // only scales.
+        const float Mode = (r5_target_upscaling() && !Device.m_SecondViewport.IsSVPFrame()) ? (float)ps_ssfx_upscaler : 0.f;
+        const float TAA = r5_taa_can_resolve() ? ps_ssfx_taa.x : 0.f;
         RCache.set_c(C, Mode, Device.Current_RenderScale, TAA, 0 ); // 0 NO - 1 FSR - 2 DLSS
 #else
         RCache.set_c(C, ps_ssfx_upscaler, Device.Current_RenderScale, ps_ssfx_taa.x, 0 ); // 0 NO - 1 FSR - 2 DLSS
