@@ -823,6 +823,19 @@ bool r5_screenshot_read_mirror(R5_ScreenshotMirror& m, xr_vector<u8>& out, u32& 
 	return true;
 }
 
+//	`root` is an FS path alias, or nullptr when `name` is a full path. FS.w_open returns a writer even
+//	when the file could not be opened, and only valid() tells; here that case is logged and gives nullptr.
+IWriter* r5_open_screenshot(LPCSTR root, LPCSTR name)
+{
+	IWriter* fs = FS.w_open(root, name);
+	if (fs->valid())
+		return fs;
+	RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+	    "VK screenshot: cannot open '%s' for writing", fs->fName.c_str());
+	FS.w_close(fs);
+	return nullptr;
+}
+
 //	JPEG through CxImage, the encoder xrGame's screenshot_manager already uses. Only JPG is
 //	compiled in (ximacfg.h has PNG, BMP and TGA at 0).
 BOOL r5_write_jpg(IWriter& fs, const u8* bgra, u32 w, u32 h)
@@ -880,13 +893,9 @@ BOOL r5_write_hdr10_png(const u32* a2b10g10r10, u32 w, u32 h, u32 src_frame)
 	string_path buf;
 	xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).png", Core.UserName, timestamp(t_stemp),
 	           g_pGameLevel ? g_pGameLevel->name().c_str() : "mainmenu");
-	IWriter* fs = FS.w_open("$screenshots$", buf);
+	IWriter* fs = r5_open_screenshot("$screenshots$", buf);
 	if (!fs)
-	{
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK screenshot: cannot open $screenshots$\\%s", buf);
 		return FALSE;
-	}
 	fs->w(png.data(), u32(png.size()));
 	FS.w_close(fs);
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
@@ -966,13 +975,9 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			xr_sprintf(buf, sizeof(buf), "ss_%s_%s_(%s).%s", Core.UserName, timestamp(t_stemp),
 			           g_pGameLevel ? g_pGameLevel->name().c_str() : "mainmenu", ext);
 
-			IWriter* fs = FS.w_open("$screenshots$", buf);
+			IWriter* fs = r5_open_screenshot("$screenshots$", buf);
 			if (!fs)
-			{
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK screenshot: cannot open $screenshots$\\%s", buf);
 				break;
-			}
 			BOOL ok = FALSE;
 			if (0 == token)
 			{
@@ -1018,15 +1023,10 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			R5_DDS_Header hdr;
 			r5_dds_header_a8r8g8b8(hdr, R5_GAMESAVE_SIZE, R5_GAMESAVE_SIZE);
 
-			//	Absolute path from the caller (already FS.update_path'd), so w_open takes it
-			//	unqualified, as in R4.
-			IWriter* fs = FS.w_open(name);
+			//	Absolute path from the caller (already FS.update_path'd), so it needs no root, as in R4.
+			IWriter* fs = r5_open_screenshot(nullptr, name);
 			if (!fs)
-			{
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK screenshot: cannot open '%s' for the save thumbnail", name);
 				break;
-			}
 			fs->w(&hdr, sizeof(hdr));
 			fs->w(thumb.data(), u32(thumb.size() * 4));
 			FS.w_close(fs);
@@ -1042,13 +1042,9 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			//	24-bit TGA under "$screenshots$".
 			string_path buf;
 			strconcat(sizeof(buf), buf, name, ".tga");
-			IWriter* fs = FS.w_open("$screenshots$", buf);
+			IWriter* fs = r5_open_screenshot("$screenshots$", buf);
 			if (!fs)
-			{
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK screenshot: cannot open $screenshots$\\%s", buf);
 				break;
-			}
 			xr_vector<u32> square(size_t(h) * h);
 			imf_Process(square.data(), h, h, px, w, h, imf_lanczos3);
 
@@ -1090,13 +1086,9 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			}
 			if (!name)
 				break;
-			IWriter* fs = FS.w_open(name);
+			IWriter* fs = r5_open_screenshot(nullptr, name);
 			if (!fs)
-			{
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK screenshot: cannot open '%s' for the MP screenshot", name);
 				break;
-			}
 			fs->w(&hdr, sizeof(hdr));
 			fs->w(thumb.data(), u32(thumb.size() * 4));
 			FS.w_close(fs);
@@ -1186,13 +1178,9 @@ void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding en
 		p |= 0xFF000000u;
 
 	R5_DDS_Header hdr;
-	IWriter* fs = FS.w_open(fname);
+	IWriter* fs = r5_open_screenshot(nullptr, fname);
 	if (!fs)
-	{
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK screenshot: cannot open '%s' for TakeScreenshot", fname);
 		return;
-	}
 
 	if (eDXE_A8R8G8B8 == clamped)
 	{
