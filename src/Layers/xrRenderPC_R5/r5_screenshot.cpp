@@ -253,8 +253,8 @@ void r5_halve_bgra8(u32* px, u32 w, u32 h)
 	}
 }
 
-//	Legacy-fourCC block-compressed DDS header (BC1/BC5). vkTextureDDS.cpp's DDS loader maps 'DXT1' ->
-//	BC1_RGBA_UNORM_BLOCK and 'ATI2' -> BC5_UNORM_BLOCK, so a file this writes round-trips through the
+//	Legacy-fourCC block-compressed DDS header (BC1/BC3). vkTextureDDS.cpp's DDS loader maps 'DXT1' ->
+//	BC1_RGBA_UNORM_BLOCK and 'DXT5' -> BC3_UNORM_BLOCK, so a file this writes round-trips through the
 //	engine's own reader.
 void r5_dds_header_compressed(R5_DDS_Header& hdr, u32 w, u32 h, u32 fourCC, u32 block_bytes)
 {
@@ -291,7 +291,7 @@ IC void r5_bc1_unpack565(u16 c, u8& r, u8& g, u8& b)
 
 //	Minimal "range fit" BC1 (DXT1) block encoder: per-channel min/max as the two endpoints,
 //	nearest-of-4 index per texel. Lower quality than cluster fit, but a spec-legal compressor, which
-//	TakeScreenshot's BC1 encoding needs. Screenshot encoding is rare and
+//	TakeScreenshot's DXT1 and DXT5 encodings need. Screenshot encoding is rare and
 //	latency-insensitive. `bgra`/`stride`: the block's top-left texel and the source row pitch in
 //	bytes (4-byte BGRA texels).
 void r5_bc1_encode_block(const u8* bgra, u32 stride, u8 out[8])
@@ -354,8 +354,8 @@ void r5_bc1_encode_block(const u8* bgra, u32 stride, u8 out[8])
 	out[6] = u8((indices >> 16) & 0xFF); out[7] = u8((indices >> 24) & 0xFF);
 }
 
-//	BC4 (single 8-bit channel, 8-value gradient mode) block encoder, BC5's building block.
-//	`comp_offset`: which byte of each 4-byte BGRA texel to read (0=B, 1=G, 2=R).
+//	BC4 (single 8-bit channel, 8-value gradient mode) block encoder, BC3's alpha block.
+//	`comp_offset`: which byte of each 4-byte BGRA texel to read (0=B, 1=G, 2=R, 3=A).
 void r5_bc4_encode_block(const u8* bgra, u32 stride, u32 comp_offset, u8 out[8])
 {
 	u8 lo = 255, hi = 0;
@@ -406,41 +406,31 @@ void r5_bc4_encode_block(const u8* bgra, u32 stride, u32 comp_offset, u8 out[8])
 		out[2 + i] = u8((indices >> (8 * i)) & 0xFF);
 }
 
-//	BC5 (ATI2): two independent BC4 blocks, R then G. R4's destination for `eDXE_DXT5` is
-//	DXGI_FORMAT_BC5_UNORM, a 2-channel format, so B and A are dropped there too.
-void r5_bc5_encode_block(const u8* bgra, u32 stride, u8 out[16])
+//	BC3 (DXT5): a BC4 alpha block, then a BC1 colour block. A BC3 decoder always reads the colour
+//	block in 4-colour mode, the only mode r5_bc1_encode_block writes.
+void r5_bc3_encode_block(const u8* bgra, u32 stride, u8 out[16])
 {
-	r5_bc4_encode_block(bgra, stride, 2, out);      // R
-	r5_bc4_encode_block(bgra, stride, 1, out + 8);  // G
+	r5_bc4_encode_block(bgra, stride, 3, out);  // A
+	r5_bc1_encode_block(bgra, stride, out + 8); // RGB
 }
 
-//	Encodes a whole BGRA8 image to BC1 or BC5, block-aligned: a source row/column past the image
-//	edge repeats the last valid one (clamp).
-void r5_bc_encode_image(xr_vector<u8>& out, const u32* bgra, u32 w, u32 h, bool bc5)
+//	Encodes a whole BGRA8 image to BC3 or BC1. Both sides must be multiples of 4: the block
+//	encoders read the image in place.
+void r5_bc_encode_image(xr_vector<u8>& out, const u32* bgra, u32 w, u32 h, bool bc3)
 {
-	const u32 blocks_w = (w + 3) / 4, blocks_h = (h + 3) / 4;
-	const u32 block_bytes = bc5 ? 16u : 8u;
-	out.resize(size_t(blocks_w) * blocks_h * block_bytes);
+	const u32 block_bytes = bc3 ? 16u : 8u;
+	out.resize(size_t(w / 4) * (h / 4) * block_bytes);
 
-	u32 tile[16]; // one clamped 4x4 BGRA tile, tightly packed (stride 16 bytes)
 	u8* out_ptr = out.data();
-	for (u32 by = 0; by < blocks_h; ++by)
+	for (u32 y = 0; y < h; y += 4)
 	{
-		for (u32 bx = 0; bx < blocks_w; ++bx)
+		for (u32 x = 0; x < w; x += 4)
 		{
-			for (u32 y = 0; y < 4; ++y)
-			{
-				const u32 sy = std::min(by * 4 + y, h - 1);
-				for (u32 x = 0; x < 4; ++x)
-				{
-					const u32 sx = std::min(bx * 4 + x, w - 1);
-					tile[y * 4 + x] = bgra[size_t(sy) * w + sx];
-				}
-			}
-			if (bc5)
-				r5_bc5_encode_block((const u8*)tile, 16, out_ptr);
+			const u8* block = (const u8*)(bgra + size_t(y) * w + x);
+			if (bc3)
+				r5_bc3_encode_block(block, w * 4, out_ptr);
 			else
-				r5_bc1_encode_block((const u8*)tile, 16, out_ptr);
+				r5_bc1_encode_block(block, w * 4, out_ptr);
 			out_ptr += block_bytes;
 		}
 	}
@@ -1131,10 +1121,9 @@ void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encodi
 
 //	The capture behind TakeScreenshot. Main thread only, with a current mirror.
 //
-//	Encoding contract: R4 clamps `encoding` into [eDXE_A8R8G8B8, eDXE_DXT5] BEFORE its switch, and
-//	eDXE_BC7 (=3) is outside that range (eDXE_DXT5=2), so a BC7 request downgrades to eDXE_DXT5/BC5
-//	and R4's `case eDXE_BC7:` block is dead. The clamp is matched, not fixed. R4's destination for
-//	eDXE_DXT5 is DXGI_FORMAT_BC5_UNORM (R and G only), see r5_bc5_encode_block.
+//	Encoding contract, as R4: `encoding` is clamped into [eDXE_A8R8G8B8, eDXE_DXT5], so eDXE_BC7 is
+//	written as DXT5. DXT1 is BC1 and DXT5 is BC3, both with their sides rounded down to multiples of
+//	4. Unlike R4, which keeps an SDR back buffer's alpha, alpha is forced opaque.
 void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
 {
 	xr_vector<u8> bgra;
@@ -1158,19 +1147,26 @@ void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding en
 		xr_strcpy(fname, sizeof(fname), path);
 	FS.update_path(fname, "$game_textures$", fname);
 
+	DxEncoding clamped = encoding;
+	if (clamped < eDXE_A8R8G8B8) clamped = eDXE_A8R8G8B8;
+	if (clamped > eDXE_DXT5) clamped = eDXE_DXT5;  // R4's clamp: BC7 is written as DXT5
+
 	int width = int(dimensions.x), height = int(dimensions.y);
 	clamp(width, 0, int(sw));
 	clamp(height, 0, int(sh));
-	if (width <= 0 || height <= 0)
+	//	Block formats need whole 4x4 blocks.
+	if (eDXE_A8R8G8B8 != clamped)
+	{
+		width &= ~3;
+		height &= ~3;
+	}
+	//	imf_Process stops the game on a side below 2.
+	if (width < 2 || height < 2)
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-		    "VK screenshot: TakeScreenshot('%s') - degenerate %dx%d request", path, width, height);
+		    "VK screenshot: TakeScreenshot('%s') - degenerate %dx%d output", path, width, height);
 		return;
 	}
-
-	DxEncoding clamped = encoding;
-	if (clamped < eDXE_A8R8G8B8) clamped = eDXE_A8R8G8B8;
-	if (clamped > eDXE_DXT5) clamped = eDXE_DXT5;  // R4's clamp: BC7 is unreachable, see TakeScreenshot's contract
 
 	xr_vector<u32> resized(size_t(width) * height);
 	imf_Process(resized.data(), u32(width), u32(height), (u32*)bgra.data(), sw, sh, imf_lanczos3);
@@ -1204,12 +1200,12 @@ void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding en
 	}
 	else
 	{
-		const bool bc5 = (eDXE_DXT5 == clamped);
-		r5_dds_header_compressed(hdr, u32(width), u32(height), bc5 ? r5_fourcc('A', 'T', 'I', '2')
+		const bool bc3 = (eDXE_DXT5 == clamped);
+		r5_dds_header_compressed(hdr, u32(width), u32(height), bc3 ? r5_fourcc('D', 'X', 'T', '5')
 		                                                            : r5_fourcc('D', 'X', 'T', '1'),
-		                         bc5 ? 16u : 8u);
+		                         bc3 ? 16u : 8u);
 		xr_vector<u8> compressed;
-		r5_bc_encode_image(compressed, resized.data(), u32(width), u32(height), bc5);
+		r5_bc_encode_image(compressed, resized.data(), u32(width), u32(height), bc3);
 		fs->w(&hdr, sizeof(hdr));
 		fs->w(compressed.data(), u32(compressed.size()));
 	}
