@@ -608,13 +608,14 @@ bool bind_pass(SPass& P, mask_kind kind, depth_mode mode)
 }
 
 // Offers the pipeline bind_pass draws this pass with into one mask target, for the prewarm. The descriptor
-// carries a vertex and a pixel shader alone, so a pass with further stages is left out.
+// carries a vertex and a pixel shader alone, so a pass with a geometry, hull or domain shader is left out
+// and builds at its first draw. An unused stage still holds a shader object, one with no module.
 void offer_mask_pass(SPass& P, mask_kind kind, depth_mode mode, const SDeclaration* decl, VkFormat depth,
                      R5PrewarmEmitFn emit, void* ctx)
 {
 	ref_ps& mask = g.ps[kind];
 	if (!mask || mask->vk_compile_failed || !P.vs || !P.ps || !P.state || !P.state->state ||
-	    P.ps->vk_compile_failed || P.gs || P.hs || P.ds)
+	    P.ps->vk_compile_failed || (P.gs && P.gs->gs) || (P.hs && P.hs->sh) || (P.ds && P.ds->sh))
 		return;
 	R5PrewarmPassDesc d;
 	d.vs = P.vs._get();
