@@ -2,6 +2,9 @@
 
 #include "stdafx.h"
 
+//	_BitScanForward64 / _BitScanReverse64, for the span of a narrowed buffer push.
+#include <intrin.h>
+
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkDraw.h"
 //	The injected CResourceManager (VK_SetResourceManager) + FindTexture, for the name-driven
@@ -67,8 +70,8 @@ void VK_SetResourceManager(CResourceManager* rm)
 // and pushed per draw (D3D11 binds a constant buffer once). Two layers cut that.
 // VK_DrawStateCache::DescriptorDelta compares the assembled list by value against what the last push
 // recorded into this command buffer (pBufferInfo/pImageInfo name storage rebuilt every assembly, so their
-// pointers compare equal while naming different contents) and skips the push, or pushes only the
-// uniform-buffer writes whose value moved. VK_DescAssemblyCache, in front of it, skips the assembly itself
+// pointers compare equal while naming different contents) and skips the push, or pushes only the span of
+// uniform-buffer writes whose values moved. VK_DescAssemblyCache, in front of it, skips the assembly itself
 // when a per-entry fingerprint proves none of the shader's declared inputs changed (the struct's comment
 // lists them): within a state-sorted run of static draws (CRender::render_scene_static's flat sort)
 // nothing is written between draws, so the list and the ring offset repeat. A clean assembly still owes
@@ -280,7 +283,7 @@ struct VK_DrawStateCache
 	//	What a draw has to record so the per-draw set holds the list `w` (n writes, the first `buffers` of them
 	//	uniform-buffer writes).
 	//	  None    - this command buffer's per-draw set already holds exactly this list.
-	//	  Buffers - it holds this list except for some of the leading uniform-buffer values; pushing just the
+	//	  Buffers - it holds this list except for some of the leading uniform-buffer values; pushing the
 	//	            writes named in `changed` completes it, because a push descriptor set updates
 	//	            incrementally and every binding not written keeps its last pushed value. This is the
 	//	            per-object constant change (a new ring offset on one or two blocks) with every texture and
@@ -332,7 +335,8 @@ struct VK_DrawStateCache
 	}
 
 	//	The partial push of DescPush_Buffers: only the writes in `changed` moved
-	//	under the layout and shape already recorded.
+	//	under the layout and shape already recorded. Any other write the push
+	//	carried was compared equal to its slot, which therefore stays as it is.
 	void BuffersRecorded(const VkWriteDescriptorSet* w, u64 changed)
 	{
 		for (u32 i = 0; changed; ++i, changed >>= 1)
@@ -2351,30 +2355,15 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 		{
 			//	Only some per-object constant offsets moved. The per-draw set is still the push set recorded under this layout,
 			//	so every binding not written here (unchanged blocks, textures, samplers) keeps its pushed value. Always
-			//	one push: each vkCmdPushDescriptorSet has a fixed driver cost, so non-adjacent changed writes are
-			//	gathered into a small local array rather than pushed run by run. The common case (one changed block)
-			//	points straight into dc.writes.
-			const VkWriteDescriptorSet* push_writes = dc.writes;
-			u32 push_count = 0;
-			VkWriteDescriptorSet gathered[R5_MaxDescriptorWrites];
-			if (0 == (changed & (changed - 1)))
-			{
-				//	Exactly one bit: index of the lowest set bit.
-				u32 i = 0;
-				while (!((changed >> i) & 1))
-					++i;
-				push_writes = dc.writes + i;
-				push_count = 1;
-			}
-			else
-			{
-				for (u32 i = 0; i < buffer_writes; ++i)
-					if ((changed >> i) & 1)
-						gathered[push_count++] = dc.writes[i];
-				push_writes = gathered;
-			}
+			//	one push: each vkCmdPushDescriptorSet has a fixed driver cost, so changed writes that are not adjacent go
+			//	out as one span of dc.writes. An unchanged write inside the span is a buffer write that DescriptorDelta
+			//	compared equal, so pushing it stores the value the set already holds. `changed` is never 0 here.
+			unsigned long first, last;
+			_BitScanForward64(&first, changed);
+			_BitScanReverse64(&last, changed);
+			const u32 push_count = u32(last - first) + 1;
 			HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso.layout,
-			                            R5_SET_GRAPHICS_DRAW, push_count, push_writes);
+			                            R5_SET_GRAPHICS_DRAW, push_count, dc.writes + first);
 			vkGpuProfiler::NotePushDescriptor();
 			c.BuffersRecorded(dc.writes, changed);
 		}
