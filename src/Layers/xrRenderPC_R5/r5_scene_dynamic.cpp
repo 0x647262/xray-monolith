@@ -23,6 +23,7 @@
 //	r5_report_once: the shared budget table the add_Dynamic diagnostic and the level-transition re-arm go
 //	through.
 #include "../xrRenderVK/vkDraw.h"
+#include "../xrRenderVK/vkDrawTimer.h"
 #include "../xrRenderVK/vkLog.h"
 //	CROS_impl, the per-object light tracer, shared with R1/R2/R4 (r4.cpp includes it for ros_create and
 //	apply_object). xr_object.h for CObject, which render_scene_dynamic's view-entity pump dereferences.
@@ -841,6 +842,9 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 		{
 			if (E->passes[iPass] == nullptr)
 				continue;
+			//	Particles build geometry of their own kind, and HUD draws come here only with 3D scopes off: both would blur
+			//	the figures of the world's objects
+			R5_DRAW_SAMPLE(smap || is_particle || m_in_hud ? R5DrawKind::None : R5DrawKind::Dynamic);
 			if (!smap && RenderDebug::Enabled())
 				r5_report_scope_mismatch(E->passes[iPass]->ps._get(), r5_staged_color_count(), forward_class);
 			//	World before element (see r5_draw_stashed). Do not re-swap these two lines.

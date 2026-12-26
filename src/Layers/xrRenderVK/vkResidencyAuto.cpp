@@ -2111,6 +2111,14 @@ namespace
 			    u32(pressure.raw_headroom_bytes >> 20), u32(pressure.reserve_bytes >> 20),
 			    u32(pressure.candidate_fit_hint_bytes >> 20));
 			vkGpuProfiler::NoteEmergencyEviction();
+#if XR_PROFILER_ENABLED
+			{
+				char prof_msg[320];
+				xr_sprintf(prof_msg, sizeof(prof_msg), "VK emergency VRAM eviction #%u: '%s' (%u MB, idle %u frames)",
+				    eviction_number, ename, u32(freed_bytes >> 20), freed_age);
+				PROF_MSG_C(prof_msg, 0xFF4444);
+			}
+#endif
 			return true;
 		}
 		else if (regime.raw_critical && best_emergency.t)
@@ -2275,8 +2283,8 @@ void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out)
 		out.worker_count = r5_vk_residency_worker_count;
 		out.worker_bytes = r5_vk_residency_worker_bytes;
 		out.pending_worker_textures = u32(r5_vk_residency_pending.size());
-		out.auto_last_demote_backlog = s_auto_last_demote_backlog;
-		out.auto_last_promote_backlog = s_auto_last_promote_backlog;
+		out.promotions = r5_vk_promotion_publishes;
+		out.demotions = r5_vk_demotion_publishes;
 	}
 }
 
@@ -2639,7 +2647,10 @@ void r5_vk_residency_stop_and_wait()
 	// admitted before the flip above has run r5_vk_residency_build to completion (each worker's
 	// PendingGuard clears only after it returns) and pushed exactly one completion, so draining
 	// r5_vk_residency_completions below covers every texture that was Building when admission closed.
-	r5_vk_residency_tasks.wait();
+	{
+		PROF_EVENT("VK::ResidencyDrainWait", PROF_CAT(Wait));
+		r5_vk_residency_tasks.wait();
+	}
 
 	xr_vector<R5ResidencyCompletion> drained;
 	{

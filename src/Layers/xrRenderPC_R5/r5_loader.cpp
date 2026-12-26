@@ -1009,6 +1009,16 @@ void r5_prewarm_model(IRenderVisual* iv)
 	u32 executed[R5W_COUNT] = {};
 	[[maybe_unused]] const bool budget_cut = r5_warm_run(queue.items, t, budget_ms,
 	    std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)), executed, &drained);
+#if XR_PROFILER_ENABLED
+	if (budget_cut)
+	{
+		char msg[256];
+		xr_sprintf(msg, sizeof(msg), "VK prewarm model budget hit: %zu of %zu left, %.120s",
+		    size_t(std::count(drained.begin(), drained.end(), u8(0))), drained.size(),
+		    ((dxRender_Visual*)iv)->dbg_name.c_str());
+		PROF_MSG_C(msg, 0xFFA500);
+	}
+#endif
 	//	The walk marked every queued key; only the ones the drain built stay marked, so
 	//	an item the budget cut off is warmed when the next model needs it.
 	for (size_t i = 0; i < queue.items.size(); ++i)
@@ -1139,6 +1149,7 @@ struct R5LevelWarm
 	//	and states; it builds nothing.
 	void WarmBuiltinPasses()
 	{
+		PROF_EVENT("R5::WarmBuiltinPasses", PROF_CAT(Streaming));
 		R5RawWarmCtx builtin_ctx{&seen, &queue, R5W_BUILTIN};
 		R.Target->CollectPrewarmPasses(r5_raw_warm_emit, &builtin_ctx);
 		r5_ui3d_atlas_offer_pp(r5_raw_warm_emit, &builtin_ctx);
@@ -1479,6 +1490,20 @@ struct R5LevelWarm
 		    PipelineManagerVK.builds - before.builds, PipelineManagerVK.failures - before.failures,
 		    t_total.GetElapsed_ms_f(), collect_ms, t.GetElapsed_ms_f(),
 		    budget_hit ? " (BUDGET REACHED - the rest build in-frame)" : "");
+#if XR_PROFILER_ENABLED
+		if (budget_hit)
+		{
+			size_t drained_items = 0;
+			for (u32 n : executed)
+				drained_items += n;
+			char msg[256];
+			xr_sprintf(msg, sizeof(msg), "VK prewarm budget hit: %u built, %zu of %zu queued left, %u visuals walked",
+			    PipelineManagerVK.builds - before.builds,
+			    size_t(queue.items.size()) - std::min<size_t>(drained_items, queue.items.size()), size_t(queue.items.size()),
+			    visited);
+			PROF_MSG_C(msg, 0xFFA500);
+		}
+#endif
 		//	Passes 2-4 are counted here, not in the line above: that line's
 		//	"attempted combinations" stays pass 1's, and its misses/built/failed
 		//	deltas already cover every pass. These are GetGraphics calls after
@@ -1585,15 +1610,24 @@ static bool r5_shader_has_scene_element(Shader* sh)
 	return sh && (sh->E[SE_R2_NORMAL_HQ]._get() || sh->E[SE_R1_LMODELS]._get());
 }
 
-//	Level transition marker on the profiler timeline; the level folder path from $level$ names the level.
-static void r5_prof_level_msg([[maybe_unused]] const char* what, [[maybe_unused]] u32 color)
+//	The FXC register linkage totals since launch, sent once per level load: they move only while pipelines are linked.
+static void r5_prof_fxc_link_msg()
 {
+#if XR_PROFILER_ENABLED
+	const VK_HW::FxcLinkStats fx = HWVK.GetFxcLinkStats();
+	char msg[384];
+	xr_sprintf(msg, sizeof(msg),
+	    "VK FXC link totals: pipelines retargeted %u, filled after DS/GS %u | pairs retargeted %u, unresolved %u | "
+	    "compiles %u, cache hits %u, failures %u | gate builtin %u, interp %u | inputs parked %u",
+	    fx.pipelines_retargeted, fx.pipelines_filled_after_ds_gs, fx.pairs_retargeted, fx.pairs_unresolved,
+	    fx.fxc_compiles, fx.fxc_cache_hits, fx.fxc_failures, fx.gate_builtin, fx.gate_interp, fx.inputs_parked);
+	PROF_MSG_C(msg, 0x44CCFF);
+#endif
 }
 
 void CRender::level_Load(IReader* fs)
 {
 	PROF_EVENT("R5::LevelLoad", PROF_CAT(Streaming));
-	r5_prof_level_msg("R5: level load", 0x58D68D);
 	//	History consumers (legacy mblur, SSFX mblur, TAA) must not reproject
 	//	across a level transition: an m_prev_full surviving from the outgoing
 	//	level would cross-fade into the incoming level's first frames.
@@ -1613,6 +1647,7 @@ void CRender::level_Load(IReader* fs)
 	// reserved and left empty.
 	g_pGamePersistent->LoadTitle();
 	{
+		PROF_EVENT("R5::LevelShaders", PROF_CAT(Streaming));
 		IReader* chunk = fs->open_chunk(fsL_SHADERS);
 		R_ASSERT2(chunk, "Level doesn't builded correctly.");
 		u32 count = chunk->r_u32();
@@ -1656,25 +1691,31 @@ void CRender::level_Load(IReader* fs)
 	{
 		g_pGamePersistent->LoadTitle();
 		{
-			CStreamReader* geom = FS.rs_open("$level$", "level.geom");
-			R_ASSERT2(geom, "level.geom");
-			LoadBuffers(geom, FALSE);
-			LoadSWIs(geom);
-			FS.r_close(geom);
-		}
+			PROF_EVENT("R5::LevelGeometry", PROF_CAT(Streaming));
+			{
+				CStreamReader* geom = FS.rs_open("$level$", "level.geom");
+				R_ASSERT2(geom, "level.geom");
+				LoadBuffers(geom, FALSE);
+				LoadSWIs(geom);
+				FS.r_close(geom);
+			}
 
-		// ...and the alternate/fast geometry the shadow pass draws from
-		{
-			CStreamReader* geom = FS.rs_open("$level$", "level.geomx");
-			R_ASSERT2(geom, "level.geomX");
-			LoadBuffers(geom, TRUE);
-			FS.r_close(geom);
+			// ...and the alternate/fast geometry the shadow pass draws from
+			{
+				CStreamReader* geom = FS.rs_open("$level$", "level.geomx");
+				R_ASSERT2(geom, "level.geomX");
+				LoadBuffers(geom, TRUE);
+				FS.r_close(geom);
+			}
 		}
 
 		g_pGamePersistent->LoadTitle();
-		IReader* chunk = fs->open_chunk(fsL_VISUALS);
-		LoadVisuals(chunk);
-		chunk->close();
+		{
+			PROF_EVENT("R5::LevelVisuals", PROF_CAT(Streaming));
+			IReader* chunk = fs->open_chunk(fsL_VISUALS);
+			LoadVisuals(chunk);
+			chunk->close();
+		}
 
 		//	Static-hemi set, as CLight_DB::LoadHemi: $level$\build.lights (a separate file from `fs`), chunk 1,
 		//	sizeof(R_Light) records, D3DLIGHT_POINT only. A missing build.lights or chunk 1 is not an error (R4
@@ -1728,16 +1769,19 @@ void CRender::level_Load(IReader* fs)
 		//	user change r__detail_radius or the density setting (R4 gets this by building one per level). Safe here
 		//	rather than between levels: Unload() has already removed the MT_CALC hook and Load() below reinstalls
 		//	it, so no worker thread holds the pointer across the swap.
-		xr_delete(Details);
-		Details = xr_new<CDetailManager>();
-		//	Logs the snapshot the rebuild refreshes: the [DETAILS] geometry counts come from level.details and do
-		//	not move with density, so without this line the rebuild could not be told from a no-op.
-		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "[DETAILS] settings - size %u, cache_line %u, cache1_line %u, fade %.1f, "
-		    "density %.2f, height %.2f, fast_update %s",
-		    dm_size, dm_cache_line, dm_cache1_line, dm_fade,
-		    ps_r__Detail_density, ps_r__Detail_height,
-		    ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE) ? "on" : "off");
-		Details->Load();
+		{
+			PROF_EVENT("R5::LevelDetails", PROF_CAT(Streaming));
+			xr_delete(Details);
+			Details = xr_new<CDetailManager>();
+			//	Logs the snapshot the rebuild refreshes: the [DETAILS] geometry counts come from level.details and do
+			//	not move with density, so without this line the rebuild could not be told from a no-op.
+			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "[DETAILS] settings - size %u, cache_line %u, cache1_line %u, fade %.1f, "
+			    "density %.2f, height %.2f, fast_update %s",
+			    dm_size, dm_cache_line, dm_cache1_line, dm_fade,
+			    ps_r__Detail_density, ps_r__Detail_height,
+			    ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE) ? "on" : "off");
+			Details->Load();
+		}
 
 		//	SSS24 terrain height map, in R4's slot of CRender::level_Load (r4_loader.cpp): every visual's shader is
 		//	compiled by now, so RImplementation.MapTextures[0..3] hold the last terrain blender's detail names. The
@@ -1814,6 +1858,7 @@ void CRender::level_Load(IReader* fs)
 	ZeroMemory(m_dyn_gap_type, sizeof(m_dyn_gap_type));
 	m_dyn_gap_last = 0;
 	TexturesVK.ResetProbes();
+	r5_prof_fxc_link_msg();
 	b_loaded = TRUE;
 }
 
@@ -1831,7 +1876,7 @@ void CRender::level_Unload()
 		return;
 	if (!b_loaded)
 		return;
-	r5_prof_level_msg("R5: level unload", 0xF5B74C);
+	PROF_MSG_C("R5: level unload", 0xF5B74C); // IGame_Level::Load names the level that loads
 
 	// Close texture-task admission and drain textures_load_tasks before any teardown below: the Visuals[]
 	// release can drop a material's last ref_texture and destroy a CTexture, and

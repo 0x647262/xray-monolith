@@ -1,6 +1,6 @@
 // vkR_Backend_Runtime.h : USE_VK counterpart of dx10R_Backend_Runtime.h.
 //
-// Out-of-line definitions of CBackend's methods, and nothing else. CBackend itself is declared once in
+// Out-of-line definitions of CBackend's methods, with their profiler counters. CBackend itself is declared once in
 // shared R_Backend.h and instantiated once as RCache in the shared R_Backend.cpp. Do not re-declare either
 // here: the types collide with the real ones once a shared source file is compiled under USE_VK.
 //
@@ -14,6 +14,7 @@
 #include "vkHW.h"
 #include "vkConstantRing.h"
 #include "vkDraw.h"
+#include "vkDrawTimer.h"
 #include "vkState.h"
 #include "vkPipeline.h"
 #include "vkRenderTarget.h"
@@ -26,6 +27,25 @@
 // linkage, and it is a real symbol (debugger-visible, usable as `&HW`). No R5 translation unit declares
 // its own `HW` (xrRender/HW.h is DX-only).
 inline VK_HW& HW = HWVK;
+
+#if XR_PROFILER_ENABLED
+//	Per-frame accounting of set_Constants' table switches, for the profiler's plots (r5_device_render.cpp).
+//	Render thread only; the take reads and zeroes it once a frame.
+struct R5_ConstantSwitchCounters
+{
+	u32 switches = 0;        // table switches (an unchanged table returns before counting)
+	u32 handlers_run = 0;    // R_constant_setup::setup calls made on those switches
+	u32 entries_skipped = 0; // table entries a full walk would have visited that carry no handler
+	u32 plan_builds = 0;     // switches that had to (re)build the table's plan
+};
+inline R5_ConstantSwitchCounters g_r5_constant_switch_counters;
+inline R5_ConstantSwitchCounters r5_take_constant_switch_counters()
+{
+	const R5_ConstantSwitchCounters out = g_r5_constant_switch_counters;
+	g_r5_constant_switch_counters = R5_ConstantSwitchCounters{};
+	return out;
+}
+#endif
 
 IC void CBackend::set_xform(u32 ID, const Fmatrix& M)
 {
@@ -302,6 +322,7 @@ ICF void CBackend::ApplyRTandZB()
 
 	if (!FrameLoopVK.m_frame_valid)
 		return;
+	R5_DRAW_MARK(Front);
 
 	// With dynamic rendering the attachment set *is* the rendering scope, so a target change is a scope
 	// restart, and the only legal place to move the outgoing targets to shader-read and the incoming ones
@@ -342,6 +363,7 @@ ICF void CBackend::ApplyRTandZB()
 	//	layer-only change and restarts.
 	RenderScopeVK.Set(FrameLoopVK.current().cmd, views, (VkImageView)pZB, w, h, m_rt_layers,
 	                  m_zb_read ? VK_DepthUse::Read : VK_DepthUse::Write);
+	R5_DRAW_MARK(State);
 }
 
 IC void CBackend::set_Geometry(SGeometry* _geom)
@@ -447,6 +469,9 @@ inline void r5_build_switch_plan(R_constant_table& C)
 	plan.blocks_size = C.m_VKBlocks.size();
 	plan.table_size = C.table.size();
 	plan.built = true;
+#if XR_PROFILER_ENABLED
+	++g_r5_constant_switch_counters.plan_builds;
+#endif
 }
 
 IC void CBackend::set_Constants(R_constant_table* C)
@@ -521,6 +546,9 @@ IC void CBackend::set_Constants(R_constant_table* C)
 		m_VKSeatedMask[bt] = declared;
 	}
 
+#if XR_PROFILER_ENABLED
+	++g_r5_constant_switch_counters.switches;
+#endif
 	if (0 == C) return;
 
 	// Constant handlers (fog, sun direction, ...) compute their value on bind rather than being set by
@@ -528,6 +556,10 @@ IC void CBackend::set_Constants(R_constant_table* C)
 	for (R_constant* Cs : plan->handlers)
 		if (Cs->handler)
 			Cs->handler->setup(Cs);
+#if XR_PROFILER_ENABLED
+	g_r5_constant_switch_counters.handlers_run += u32(plan->handlers.size());
+	g_r5_constant_switch_counters.entries_skipped += u32(C->table.size() - plan->handlers.size());
+#endif
 }
 
 //	Descriptor sets are pushed from the textures_* / textures_uav arrays at draw and dispatch time, so

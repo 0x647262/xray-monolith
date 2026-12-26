@@ -363,7 +363,6 @@ void VK_FrameLoop::PostAsyncPresent(bool timed)
 		Device.frame_record.present[1] = now;
 		Device.frame_record.presented = true;
 	}
-	edge_present = 0;
 	{
 		std::lock_guard<std::mutex> lock(m_present->m);
 		m_present->swapchain = HWVK.swapchain;
@@ -407,7 +406,7 @@ void VK_FrameLoop::CompleteAsyncPresent()
 	const u64 wait_ticks = (time_wait || record_wait) ? CPU::QPC() - t_wait : 0;
 	if (record_wait)
 		Device.frame_record.wait += wait_ticks;
-	m_present_plot = PresentPlot{true, 1, time_wait ? wait_ticks : 0, cpu_ticks};
+	m_present_plot = PresentPlot{true, time_wait ? wait_ticks : 0, cpu_ticks};
 	//	SUBOPTIMAL can repeat every frame until the throttled rebuild runs; only failures get a marker.
 	if (VK_SUCCESS != res && VK_SUBOPTIMAL_KHR != res && xrProfiler::IsConnected())
 	{
@@ -617,7 +616,7 @@ BOOL VK_FrameLoop::Create()
 	return TRUE;
 }
 
-//	Idles the device for a frame that will not reach Collect, then settles the GPU profiler. WaitIdle
+//	Idles the device for a frame that will not reach Collect, then settles the Tracy GPU context. WaitIdle
 //	takes queue_guard for the wait; the profiler calls stay outside it because rebuilding the context
 //	submits to the queue under that guard itself. A lost device never rebuilds the context (its creation
 //	would wait on the dead queue forever).
@@ -753,7 +752,7 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	//	rate is either waiting on the GPU or on the driver paging VRAM back in, and both land here
 	//	rather than in any CPU-side counter (R5 never resets the engine's stat timers, so R_RENDER cannot
 	//	split them). The edge timers (wait, acquire, submit, present) are telemetry, taken only under
-	//	-dxdebug/-vkdebug or with a profiler connected (its plots read them): eight QPC reads a frame an
+	//	-dxdebug/-vkdebug or with a profiler connected (the Tracy plots read them): eight QPC reads a frame an
 	//	ordinary run has no consumer for. The edge_* fields read 0 when the gate is off.
 	const bool frame_timing = RenderDebug::Enabled() || xrProfiler::IsConnected();
 	//	The perf hub's frame record wants the same two blocking spans regardless of the telemetry gate.
@@ -980,9 +979,9 @@ BOOL VK_FrameLoop::EndFrame()
 	}
 
 	GpuPhaseTimerVK.EndFrame();
-	//	Every R5 phase and render scope is closed by now: close any zone still open, then read back the
-	//	finished timestamps. Before vkEndCommandBuffer (it may record a query reset), outside any render
-	//	pass, and for offscreen frames as well.
+	//	Every R5 phase and render scope is closed by now: close any zone still open. Before
+	//	vkEndCommandBuffer (it may record a query reset), outside any render pass, and for offscreen
+	//	frames as well.
 	vkGpuProfiler::Collect(f.cmd);
 
 	// Host-visibility flush for what this frame wrote into the constant ring: a CPU-side cache op, so
@@ -1104,8 +1103,7 @@ BOOL VK_FrameLoop::EndFrame()
 		if (record)
 			record->presented = (VK_SUCCESS == res || VK_SUBOPTIMAL_KHR == res);
 		Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
-		edge_present = edge_timing ? CPU::QPC() - t_present : 0;
-		m_present_plot = PresentPlot{true, 0, 0, edge_present};
+		m_present_plot = PresentPlot{true, 0, edge_timing ? CPU::QPC() - t_present : 0};
 	};
 	//	Async present: a presenting frame hands vkQueuePresentKHR to the worker once the submit is out.
 	//	Offscreen frames present nothing and never use it.
@@ -1113,6 +1111,9 @@ BOOL VK_FrameLoop::EndFrame()
 	{
 		//	Submit and present are queue operations, and loader threads upload through the same queue
 		//	while the loading screen draws. Scoped so the lock is released before the frame bookkeeping.
+		//	The submit time includes the queue lock on purpose: if a loader thread holds it, that is this
+		//	frame's cost. It includes the upload flush below as well.
+		const u64 t_submit = edge_timing ? CPU::QPC() : 0;
 		xrCriticalSectionGuard queue_guard(HWVK.queue_guard);
 
 		//	Frame end: every upload batch that can hold a copy this frame's draws read is on the queue
@@ -1126,9 +1127,7 @@ BOOL VK_FrameLoop::EndFrame()
 
 		//	Submit and present are timed separately because they fail differently: a costly submit is
 		//	command-buffer size or driver state validation; a costly present is the compositor or a full
-		//	swapchain. The queue lock is inside both spans on purpose: if a loader thread holds it, that is
-		//	this frame's cost.
-		const u64 t_submit = edge_timing ? CPU::QPC() : 0;
+		//	swapchain.
 		{
 			PROF_EVENT("VK::QueueSubmit2");
 			res = vkQueueSubmit2(HWVK.queue_graphics, 1, &si, VK_NULL_HANDLE);
@@ -1160,10 +1159,7 @@ BOOL VK_FrameLoop::EndFrame()
 				present();
 		}
 		else
-		{
-			edge_present = 0;
 			res = VK_SUCCESS;
-		}
 	}
 	//	The submit already succeeded and signalled the timeline, so none of the present handling may fail
 	//	this function (see HandlePresentResult). The worker presents now and the next BeginFrame applies
@@ -1175,6 +1171,9 @@ BOOL VK_FrameLoop::EndFrame()
 		else
 			HandlePresentResult(res, s_acquire_suboptimal);
 	}
+	//	Behind the submit and outside the queue lock, so that the profiler's read-back delays neither the GPU nor a
+	//	loader's upload. Offscreen frames as well.
+	vkGpuProfiler::Collect(VK_NULL_HANDLE);
 	s_acquire_suboptimal = false;
 
 	frame_index = (frame_index + 1) % R5_FRAMES_IN_FLIGHT;

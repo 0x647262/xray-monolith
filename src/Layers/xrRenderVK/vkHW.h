@@ -317,6 +317,19 @@ public:
 	// occlusionQueryPrecise reported (and therefore enabled) by the device.
 	BOOL has_occlusion_query_precise = FALSE;
 
+	// Calibrated timestamps for the Tracy GPU timeline (vkGpuProfiler.cpp),
+	// requested only when XR_PROFILER_ENABLED; otherwise every flag is FALSE and
+	// both entry points are null. VK_EXT_calibrated_timestamps is preferred,
+	// VK_KHR_calibrated_timestamps the fallback; they share entry-point
+	// signatures, so the pointers hold whichever was enabled. The two flags are
+	// exclusive; both pointers are non-null iff either flag is TRUE. CreateDevice
+	// resolves the physical-device query and the device entry points;
+	// DestroyDevice clears all four.
+	bool ext_calibrated_timestamps = false;
+	bool ext_calibrated_timestamps_khr = false;
+	PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT pfnGetPhysicalDeviceCalibrateableTimeDomains = nullptr;
+	PFN_vkGetCalibratedTimestampsEXT pfnGetCalibratedTimestamps = nullptr;
+
 	// VK_EXT_custom_border_color, enabled only when the device advertises the
 	// extension and reports the feature (consumers read the flag, never the
 	// extension name): customBorderColors / customBorderColorWithoutFormat /
@@ -936,7 +949,7 @@ public:
 	void ForgetFxcSignatures() const;
 
 	// Cumulative counters of the FXC register-linkage work (see
-	// CreatePatchedFragment), for PlotFrameTelemetry and the per-level summary.
+	// CreatePatchedFragment), for the level load message and the per-level summary.
 	struct FxcLinkStats
 	{
 		u32 pairs_retargeted = 0;   // distinct (producer, pixel) SPIR-V pairs whose inputs were moved
@@ -1014,7 +1027,8 @@ public:
 	// Unrecoverable resource-creation failures (render targets, pipelines,
 	// descriptor/pipeline layouts): the whole-run total, never reset, counted by
 	// r5_note_hard_failure beside each site's one-shot
-	// RendererLog(Resource, Error, MainAndDedicated) line. Atomic (relaxed): failures are reported from
+	// RendererLog(Resource, Error, MainAndDedicated) line. Profiler builds use it
+	// to cap their Tracy messages. Atomic (relaxed): failures are reported from
 	// loader/worker threads as well as the render thread.
 	std::atomic<u32> hard_failures{0};
 
@@ -1465,7 +1479,8 @@ private:
 };
 
 // Records one unrecoverable resource-creation failure: bumps HWVK.hard_failures
-// unconditionally (no RenderDebug::Enabled() gate). Called once per hard-failure site,
+// unconditionally (no RenderDebug::Enabled() gate) and, in profiler builds,
+// sends `what` to Tracy for the first few. Called once per hard-failure site,
 // beside that site's own one-shot RendererLog(Resource, Error,
 // MainAndDedicated) line; it never logs or formats itself.
 void r5_note_hard_failure(LPCSTR what);
@@ -1620,29 +1635,30 @@ public:
 	// slot is unsafe for an offscreen BeginFrame too. Checked first in
 	// BeginFrame, before the m_recreate_pending gate.
 	BOOL m_ready = FALSE;
-	// The four blocking/queue calls at the frame edges, in QPC ticks, for the
+	// The three blocking/queue calls at the frame edges, in QPC ticks, for the
 	// LAST frame only (overwritten, never accumulated, so a reader that misses a
-	// frame cannot read a stale sum). A profiler reads them once per frame. A submit or present that
-	// costs milliseconds
-	// regardless of what was recorded is otherwise indistinguishable from an
-	// expensive post-process chain inside CRender::Render.
-	// edge_submit is the frame's submit time (one submit per frame). edge_wait is
+	// frame cannot read a stale sum). The Tracy frame plots
+	// (r5_device_render.cpp) read them once per frame. A submit that costs
+	// milliseconds regardless of what was recorded is otherwise indistinguishable
+	// from an expensive post-process chain inside CRender::Render. The present
+	// call is timed in PresentPlot.
+	// edge_submit is the frame's submit time (one submit per frame), with the wait
+	// for the queue lock and the upload flush ahead of it. edge_wait is
 	// both slot waits: WaitNextSlot's (early_wait, handed to the BeginFrame after
 	// it) and BeginFrame's own.
-	u64 edge_wait = 0, edge_acquire = 0, edge_submit = 0, edge_present = 0;
+	u64 edge_wait = 0, edge_acquire = 0, edge_submit = 0;
 	u64 early_wait = 0;
 	// Async present (default; -vksyncpresent opts out): vkQueuePresentKHR runs on a dedicated thread instead of at the
 	// end of EndFrame (see PostAsyncPresent). The worker's state lives in vkFrameLoop.cpp.
 	// Design after DXVK (https://github.com/doitsujin/dxvk, zlib/libpng license): dxvk_queue.cpp presents from its own
 	// dxvk-submit thread so the application thread never blocks in vkQueuePresentKHR.
 	struct PresentWorker;
-	// Per-frame profiler values of the present path, drained by TakePresentPlot. wait_ticks is the time the main
+	// Per-frame Tracy plot values of the present path, drained by TakePresentPlot. wait_ticks is the time the main
 	// thread spent waiting for the previous frame's present job (0 on the synchronous path), cpu_ticks the CPU time of
 	// that present call, in QPC ticks.
 	struct PresentPlot
 	{
 		bool valid = false;
-		u32 async = 0;
 		u64 wait_ticks = 0;
 		u64 cpu_ticks = 0;
 	};

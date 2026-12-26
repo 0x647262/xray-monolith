@@ -137,6 +137,15 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL r5_debug_callback(
 	if (seen > RenderDebug::ValidationCensus::kCopyCap)
 		return VK_FALSE; // still counted above, just not printed again
 
+#if XR_PROFILER_ENABLED
+	//	Only the copies the log prints, so a class that repeats every draw cannot flood Tracy's message log.
+	if (xrProfiler::IsConnected())
+	{
+		char text[1024];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "VK [%s] %s", scope_copy, msg_copy.c_str());
+		PROF_MSG_C(text, is_error ? 0xFF4444 : 0xFFAA00);
+	}
+#endif
 
 	//	3. ERROR is always MainAndDedicated. WARNING/performance defaults to DedicatedOnly unless it is a
 	//	known synchronization hazard: a missed barrier can silently lose or corrupt a frame's contents
@@ -175,7 +184,14 @@ void r5_report_validation(BOOL full_census)
 
 void r5_note_hard_failure(LPCSTR what)
 {
+#if XR_PROFILER_ENABLED
+	//	A failure that repeats per draw would flood Tracy's message log: the first few are enough.
+	const u32 prior_failures = HWVK.hard_failures.fetch_add(1, std::memory_order_relaxed);
+	if (what && prior_failures < 8)
+		PROF_MSG_C(what, 0xFF4444);
+#else
 	HWVK.hard_failures.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 //	vulkan-1.dll is delay-loaded by the executable (xrEngine.vcxproj), so a machine without a Vulkan
@@ -1034,11 +1050,27 @@ BOOL VK_HW::CreateDevice(HWND hwnd, u32 width, u32 height)
 	if (!CreateDevicePoolsAndDefaults())
 		return FALSE;
 
-	//	Needs the device and the queue, which nothing else is using yet, and not the swapchain.
+	//	The Tracy GPU context needs the device, the queue and the query-reset/calibration facts above, and
+	//	its tier 2/3 creation runs one-shot submits on the queue, which nothing else is using yet. It does
+	//	not touch the swapchain, so it goes ahead of it. A no-op without the profiler.
 	vkGpuProfiler::Init();
 
 	const BOOL swapchain_created = CreateSwapchain(width, height);
 	sl_guard.created = FALSE != swapchain_created;
+#if XR_PROFILER_ENABLED
+	if (swapchain_created)
+	{
+		//	Once per device: every line sent stays in the profiler for the rest of the run, so a swapchain rebuild adds none.
+		char info[1024];
+		xr_sprintf(info, sizeof(info),
+		    "VK: %s [%04X:%04X], driver %s, device API %u.%u.%u; at start: %ux%u, VkFormat %d, HDR10 %s, present mode %s",
+		    physical_device_props.deviceName, physical_device_props.vendorID, physical_device_props.deviceID, driver_desc,
+		    VK_VERSION_MAJOR(physical_device_props.apiVersion), VK_VERSION_MINOR(physical_device_props.apiVersion),
+		    VK_VERSION_PATCH(physical_device_props.apiVersion), swapchain_extent.width, swapchain_extent.height,
+		    int(swapchain_format), hdr10_active() ? "on" : "off", r5_present_mode_name(s_swapchain_present_mode_at_create));
+		PROF_APP_INFO(info);
+	}
+#endif
 	return swapchain_created;
 }
 
@@ -1175,6 +1207,13 @@ static void r5_enable_shader_capabilities(VK_HW& hw, const VkPhysicalDeviceFeatu
 			hw.has_shader_resource_min_lod ? "yes" : "no", hw.has_shader_cull_distance ? "yes" : "no",
 			hw.has_storage_image_read_without_format ? "yes" : "no",
 			hw.has_storage_image_write_without_format ? "yes" : "no");
+#if XR_PROFILER_ENABLED
+		char text[160];
+		xr_sprintf(text, "VK: shader features f64 %d i64 %d minlod %d cull %d rwof %d/%d", hw.has_shader_float64,
+			hw.has_shader_int64, hw.has_shader_resource_min_lod, hw.has_shader_cull_distance,
+			hw.has_storage_image_read_without_format, hw.has_storage_image_write_without_format);
+		PROF_MSG_C(text, 0x00FFFF);
+#endif
 	}
 }
 
@@ -1706,6 +1745,23 @@ void VK_HW::CreateDeviceFinalExtensions(DeviceCreateState& s)
 				"(it needs a scope-ending barrier that would distort timing) - breadcrumbs off");
 	}
 
+#if XR_PROFILER_ENABLED
+	//	Calibrated timestamps keep the Tracy GPU timeline aligned with the CPU clock (vkGpuProfiler.cpp).
+	//	Only a profiled build asks for one, so an ordinary run enables nothing extra. The EXT form is
+	//	preferred; the KHR form (the same entry points) is the fallback. Neither needs a feature bit.
+	ext_calibrated_timestamps = false;
+	ext_calibrated_timestamps_khr = false;
+	if (s.advertised(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+	{
+		s.extensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+		ext_calibrated_timestamps = true;
+	}
+	else if (s.advertised(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+	{
+		s.extensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+		ext_calibrated_timestamps_khr = true;
+	}
+#endif
 
 	//	Added last so a name an earlier request already holds (VK_KHR_push_descriptor) is not listed twice.
 	//	`extensions` keeps pointers into Streamline's list, which outlives vkCreateDevice. That list never
@@ -1737,6 +1793,32 @@ BOOL VK_HW::CreateDeviceLogical(DeviceCreateState& s)
 	}
 
 	vkGetDeviceQueue(device, queue_family_graphics, 0, &queue_graphics);
+	//	Before any loader or present thread runs
+	PROF_LOCK_NAME(queue_guard, "Lock: VK queue");
+	PROF_LOCK_NAME(m_static_buffer_guard, "Lock: VK static buffers");
+	//	Calibrated timestamps: EXT and KHR share their signatures, so one pointer type serves both. The
+	//	physical-device query is an instance-level entry point, the timestamp read a device-level one.
+	pfnGetPhysicalDeviceCalibrateableTimeDomains = nullptr;
+	pfnGetCalibratedTimestamps = nullptr;
+	if (ext_calibrated_timestamps || ext_calibrated_timestamps_khr)
+	{
+		const bool ext = ext_calibrated_timestamps;
+		pfnGetPhysicalDeviceCalibrateableTimeDomains = (PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT)
+			vkGetInstanceProcAddr(instance, ext ? "vkGetPhysicalDeviceCalibrateableTimeDomainsEXT"
+			                                    : "vkGetPhysicalDeviceCalibrateableTimeDomainsKHR");
+		pfnGetCalibratedTimestamps = (PFN_vkGetCalibratedTimestampsEXT)
+			vkGetDeviceProcAddr(device, ext ? "vkGetCalibratedTimestampsEXT" : "vkGetCalibratedTimestampsKHR");
+		if (!pfnGetPhysicalDeviceCalibrateableTimeDomains || !pfnGetCalibratedTimestamps)
+		{
+			RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+				"VK: calibrated timestamps %s enabled but an entry point did not resolve - GPU timeline stays uncalibrated",
+				ext ? "(EXT)" : "(KHR)");
+			pfnGetPhysicalDeviceCalibrateableTimeDomains = nullptr;
+			pfnGetCalibratedTimestamps = nullptr;
+			ext_calibrated_timestamps = false;
+			ext_calibrated_timestamps_khr = false;
+		}
+	}
 	{
 		xr_vector<const char*> sl_instance_names;
 		sl_instance_names.reserve(instance_extensions_enabled.size());
@@ -2075,7 +2157,7 @@ void VK_HW::DestroyDevice()
 	if (VK_NULL_HANDLE != device)
 	{
 		IdleDeviceLocked("DestroyDevice");
-		//	The GPU profiler's queries go while the device is idle and still exists.
+		//	Tracy's query pool and its readback state go while the device is idle and still exists.
 		vkGpuProfiler::Destroy();
 	}
 	//	The staging ring (and asynchronously submitted upload work) must be retired against an idle device
@@ -2137,6 +2219,10 @@ void VK_HW::DestroyDevice()
 	ext_device_fault = FALSE;
 	has_maintenance5 = FALSE;
 	has_null_descriptor = false;
+	ext_calibrated_timestamps = false;
+	ext_calibrated_timestamps_khr = false;
+	pfnGetPhysicalDeviceCalibrateableTimeDomains = nullptr;
+	pfnGetCalibratedTimestamps = nullptr;
 	//	Queues belong to the device that just died, and the shader feature flags describe it.
 	queue_graphics = VK_NULL_HANDLE;
 	has_shader_float64 = FALSE;

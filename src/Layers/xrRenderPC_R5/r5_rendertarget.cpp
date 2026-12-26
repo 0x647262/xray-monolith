@@ -959,6 +959,9 @@ void CRenderTarget::create_ao_targets()
 		    ultra_ok ? "granted" : "capping at high",
 		    HWVK.has_storage_ext_formats ? "yes" : "no",
 		    HWVK.has_storage_image_write_without_format ? "yes" : "no");
+#if XR_PROFILER_ENABLED
+		PROF_MSG_C(ultra_ok ? "VK AO: HDAO ultra granted" : "VK AO: HDAO ultra capped at high", 0x00FFFF);
+#endif
 		if (!ultra_ok)
 			m_ssao_ultra = FALSE;
 	}

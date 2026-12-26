@@ -15,7 +15,7 @@
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkShaderCache.h" // WriteFileAtomic
 #include "vkShaderShim.h"  // IsDepthOnlyCasterPs
-#include "vkGpuProfiler.h" // PSO hit/miss/build counters
+#include "vkGpuProfiler.h" // PSO miss counter
 #include "vkEngineThread.h" // vk_on_engine_thread: the census counts render-thread builds only
 #include <mutex>
 
@@ -80,6 +80,14 @@ namespace
 				"VK interface zero-fill: ps='%s' location %u (vs='%s'; no %s output, D3D11 reads 0) "
 				"[%u pipeline builds filled so far]",
 				ps_name ? ps_name : "?", loc, vs_name ? vs_name : "?", producer_stage, s_pipelines);
+#if XR_PROFILER_ENABLED
+			//	A parked pixel input (VK FXC link) lands here too; the plan's own message names the move, this one the Location it ended up
+			//	zero-filled at.
+			char prof_msg[256];
+			xr_sprintf(prof_msg, sizeof(prof_msg), "VK zero-fill: ps='%.180s' location %u (no %s output)",
+				ps_name ? ps_name : "?", loc, producer_stage);
+			PROF_MSG_C(prof_msg, 0x44CCFF);
+#endif
 		}
 	}
 }
@@ -1005,7 +1013,7 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 		    info.vs_name ? info.vs_name : "?", info.ps_name ? info.ps_name : "?");
 	//	Same one-call creation-context window as VK_HW::CreateShaderModule: the VUID-RuntimeSpirv-* family is reported from inside
 	//	this call and names no object a message text can be joined to, so r5_debug_callback tags those reports with this number and
-	//	the identity record below resolves it. Nothing else may run inside the window. The zone opens outside the window (profiler work
+	//	the identity record below resolves it. Nothing else may run inside the window. The zone opens outside the window (Tracy work
 	//	must not run inside it) and closes after it.
 	u32 ctx = 0;
 	VkResult res = VK_SUCCESS;
@@ -1014,6 +1022,13 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 	bool state_miss = false;
 	{
 		PROF_EVENT("VK::CreateGraphicsPipeline", PROF_CAT(Rendering));
+#if XR_PROFILER_ENABLED
+		PROF_TEXT_F("vs='%s' ps='%s' %s", info.vs_name ? info.vs_name : "?", info.ps_name ? info.ps_name : "?",
+		    info.debug_name ? info.debug_name : "?");
+		LARGE_INTEGER prof_freq, prof_t0, prof_t1;
+		::QueryPerformanceFrequency(&prof_freq);
+		::QueryPerformanceCounter(&prof_t0);
+#endif
 		const u64 t_create0 = CPU::QPC();
 		ctx = r5_creation_context_open("graphics pipeline");
 		res = vkCreateGraphicsPipelines(HWVK.device, m_pipeline_cache.load(), 1, &gp, nullptr, &pipeline);
@@ -1045,11 +1060,24 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 		}
 		create_ticks = CPU::QPC() - t_create0;
 		prep_ticks = t_create0 - plan.t_start;
+#if XR_PROFILER_ENABLED
+		::QueryPerformanceCounter(&prof_t1);
+		const double build_ms = double(prof_t1.QuadPart - prof_t0.QuadPart) * 1000.0 / double(prof_freq.QuadPart);
+#endif
 		//	After the timed region: resolves five uids (one lock) and takes a leaf lock, both negligible next to the compile above.
 		if (VK_SUCCESS == res)
 			state_miss = NoteBuilt(plan, key, info, layout);
+#if XR_PROFILER_ENABLED
+		if (build_ms > 2.0)
+		{
+			char prof_msg[256];
+			xr_sprintf(prof_msg, sizeof(prof_msg), "PSO build %.2f ms: vs='%s' ps='%s' %s%s", build_ms,
+			    info.vs_name ? info.vs_name : "?", info.ps_name ? info.ps_name : "?",
+			    info.debug_name ? info.debug_name : "?", state_miss ? " [state miss]" : " [new shaders]");
+			PROF_MSG_C(prof_msg, 0xFFAA00);
+		}
+#endif
 	}
-	vkGpuProfiler::NotePsoBuild();
 	if (out_result)
 		*out_result = res;
 	const bool cache_hit = VK_SUCCESS == res && NoteCreationFeedback(feedback);
@@ -1271,11 +1299,28 @@ VkPipeline VK_PipelineManager::BuildCompute(VkShaderModule cs, VkPipelineLayout 
 	VkResult res = VK_SUCCESS;
 	{
 		PROF_EVENT("VK::CreateComputePipeline", PROF_CAT(Rendering));
+#if XR_PROFILER_ENABLED
+		//	Compute modules carry no name here; the module identity is what the creation-context census resolves.
+		PROF_TEXT_F("cs module %u", HWVK.ModuleId(cs));
+		LARGE_INTEGER prof_freq, prof_t0, prof_t1;
+		::QueryPerformanceFrequency(&prof_freq);
+		::QueryPerformanceCounter(&prof_t0);
+#endif
 		r5_creation_context_open("compute pipeline");
 		res = vkCreateComputePipelines(HWVK.device, m_pipeline_cache.load(), 1, &cp, nullptr, &pipeline);
 		r5_creation_context_close();
+#if XR_PROFILER_ENABLED
+		::QueryPerformanceCounter(&prof_t1);
+		const double build_ms = double(prof_t1.QuadPart - prof_t0.QuadPart) * 1000.0 / double(prof_freq.QuadPart);
+		if (build_ms > 2.0)
+		{
+			char prof_msg[128];
+			xr_sprintf(prof_msg, sizeof(prof_msg), "PSO build %.2f ms: compute module %u", build_ms,
+			    HWVK.ModuleId(cs));
+			PROF_MSG_C(prof_msg, 0xFFAA00);
+		}
+#endif
 	}
-	vkGpuProfiler::NotePsoBuild();
 	if (out_result)
 		*out_result = res;
 	if (VK_SUCCESS == res)
@@ -1413,7 +1458,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 		if (it != m_compute_cache.end())
 		{
 			hits.fetch_add(1, std::memory_order_relaxed);
-			vkGpuProfiler::NotePsoHit();
 			return it->second;
 		}
 		if (m_oom_retry_after_ms && ::GetTickCount64() < m_oom_retry_after_ms)
@@ -1527,7 +1571,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 		if (it != m_cache.end())
 		{
 			hits.fetch_add(1, std::memory_order_relaxed);
-			vkGpuProfiler::NotePsoHit();
 			return it->second;
 		}
 

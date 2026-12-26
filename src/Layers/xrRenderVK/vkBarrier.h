@@ -1,7 +1,7 @@
 // vkBarrier.h : the one synchronization2 barrier builder and the one place a pipeline barrier is
 // recorded, for xrRenderVK and xrRenderPC_R5.
 //
-// Record() is what feeds the profiler's barrier counter (vkGpuProfiler::NoteBarrier), so a barrier that
+// Record() is what feeds the Tracy barrier counter (vkGpuProfiler::NoteBarrier), so a barrier that
 // does not go through it is invisible to the profiler. Nothing outside this header calls
 // vkCmdPipelineBarrier2 except through Record().
 //

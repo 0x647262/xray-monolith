@@ -380,6 +380,7 @@ BOOL VK_HW::DrainUploads()
 VkResult VK_HW::IdleDeviceLocked(const char* why)
 {
 	PROF_EVENT("VK::DeviceWaitIdle", PROF_CAT(Wait));
+	PROF_TEXT_F("%s", why);
 	VkResult res;
 	{
 		xrCriticalSectionGuard idle_guard(queue_guard);

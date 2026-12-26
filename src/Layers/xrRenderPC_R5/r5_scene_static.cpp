@@ -10,6 +10,7 @@
 #include "../../xrEngine/environment.h"
 #include "../xrRender/flod.h"
 #include "../xrRenderVK/vkLog.h"
+#include "../xrRenderVK/vkDrawTimer.h"
 #include "r5_internal.h"
 
 R5FullDetail r5_full_detail_latch()
@@ -614,6 +615,7 @@ void CRender::render_static_camera_walk(R5StaticFrame& ctx)
 //	render_scene_static: the admission loop - routes each walked visual to a stash, a reject counter or m_flat_draws.
 void CRender::render_static_admit(R5StaticFrame& ctx)
 {
+	PROF_EVENT("R5::StaticAdmit", PROF_CAT(Visibility));
 	const u32 loop_n = u32(m_camera_walk_vis.size());
 	const R5FullDetail full_detail = r5_full_detail_latch();
 	for (u32 loop_i = 0; loop_i < loop_n; ++loop_i)
@@ -974,6 +976,8 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 		PROF_PLOT("R5/Flat Sort Max Bucket", sort_stats.max_bucket);
 	}
 
+	PROF_EVENT("R5::StaticRecord", PROF_CAT(Rendering));
+
 	SPass* cur_P = nullptr;
 	//	Fresh per loop: the first run always applies (see apply_lmaterial_tracked).
 	LmatTrack lmat_track;
@@ -993,6 +997,7 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 
 	for (const FlatDraw& d : m_flat_draws)
 	{
+		R5_DRAW_SAMPLE(d.p != cur_P ? R5DrawKind::First : R5DrawKind::Repeat);
 		//	No constant-ring budget here: a draw that finds the primary slice full takes its constants from
 		//	the ring's spill buffer (VK_ConstantRing::Alloc) and the slice grows for the next frame, so no
 		//	material is dropped and the passes after this one keep their constants.
@@ -1258,8 +1263,11 @@ void CRender::render_scene_static()
 	static xr_set<u64> seen_tiny, seen_lod;
 	R5StaticFrame ctx(seen_tiny, seen_lod);
 
-	render_static_camera_sectors(ctx);
-	render_static_camera_walk(ctx);
+	{
+		PROF_EVENT("R5::StaticWalk", PROF_CAT(Visibility));
+		render_static_camera_sectors(ctx);
+		render_static_camera_walk(ctx);
+	}
 	render_static_admit(ctx);
 	render_static_draw(ctx);
 	render_static_report_profile(ctx);

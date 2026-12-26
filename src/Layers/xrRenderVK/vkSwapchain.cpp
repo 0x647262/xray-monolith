@@ -663,6 +663,13 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	RendererLog(ELogCategory::Presentation, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    "VK: swapchain %ux%u, %u images, format %d, color space %d",
 	    extent.width, extent.height, count, swapchain_format, chosen.colorSpace);
+#if XR_PROFILER_ENABLED
+	{
+		char text[96];
+		xr_sprintf(text, "VK: swapchain %ux%u, %u images", extent.width, extent.height, u32(count));
+		PROF_MSG_C(text, 0x00FFFF);
+	}
+#endif
 
 	//	Capability decisions, not raw support: what this session actually ended up using on this device. The
 	//	leading run is the four decisions the DX11 renderer also makes; R5's own choices follow behind a named tail.

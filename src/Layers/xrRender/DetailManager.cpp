@@ -520,7 +520,11 @@ void CDetailManager::Render()
 	if (::xrProfiler::IsConnected() && RImplementation.phase == RImplementation.PHASE_NORMAL)
 	{
 		u32 blades = 0;
+#if defined(USE_VK)
+		if (RImplementation.is_sector_visible(RImplementation.pOutdoorSector))
+#else
 		if (RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector))
+#endif
 		{
 			for (const vis_list& list : m_visibles)
 				for (const VisibleSlotList& vis : list)

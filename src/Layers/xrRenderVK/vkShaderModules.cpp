@@ -500,6 +500,7 @@ std::shared_ptr<const FxcSignatureResult> r5_fxc_acquire_signature(const FxcOrig
 		bool ok;
 		{
 			PROF_EVENT("VK::FxcSignature", PROF_CAT(Rendering));
+			PROF_TEXT_F("%s %s", o.name.c_str(), o.entry.c_str());
 			ok = r5_fxc_compile_signature(o.source->data(), o.source->size(), o.entry.c_str(), o.profile.c_str(),
 			                              *o.defines, includes, sig, closure, err);
 		}
@@ -525,7 +526,7 @@ std::shared_ptr<const FxcSignatureResult> r5_fxc_acquire_signature(const FxcOrig
 	return result;
 }
 
-//	One line naming the moves, for the log and the profiler. Built by appending: the length follows
+//	One line naming the moves, for the log and the Tracy timeline. Built by appending: the length follows
 //	the plan, and xr_sprintf aborts on overflow in non-MASTER_GOLD builds.
 xr_string r5_fxc_describe_plan(const R5LinkPlan& plan)
 {

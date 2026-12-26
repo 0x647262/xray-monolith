@@ -740,6 +740,9 @@ namespace
 		ref_texture owner;
 		LONG epoch = 0; // s_texture_task_epoch at admission; a stale one never runs Load
 		TaskState state = TaskState::Queued;
+#if XR_PROFILER_ENABLED
+		bool evicted_reload = false;
+#endif
 	};
 
 	// Tasks admitted but not yet finished. The map covers both the queued and
@@ -786,6 +789,92 @@ namespace
 	}
 }
 
+#if XR_PROFILER_ENABLED
+namespace
+{
+	// Waits of at least this long are counted and summarised per session.
+	constexpr float k_texture_wait_report_ms = 4.0f;
+
+	struct TextureWaitName
+	{
+		u32 count = 0;
+		float total_ms = 0.f;
+	};
+
+	xrCriticalSection s_texture_wait_guard;
+	u32 s_texture_wait_count = 0;
+	u32 s_texture_wait_queued = 0;
+	u32 s_texture_wait_stolen = 0;
+	float s_texture_wait_total_ms = 0.f;
+	float s_texture_wait_max_ms = 0.f;
+	xr_map<xr_string, TextureWaitName> s_texture_wait_names;
+
+	void r5_texture_wait_note(LPCSTR name, float ms, bool queued, bool stolen)
+	{
+		xrCriticalSectionGuard guard(s_texture_wait_guard);
+		++s_texture_wait_count;
+		s_texture_wait_queued += queued ? 1 : 0;
+		s_texture_wait_stolen += stolen ? 1 : 0;
+		s_texture_wait_total_ms += ms;
+		if (ms > s_texture_wait_max_ms)
+			s_texture_wait_max_ms = ms;
+		TextureWaitName& n = s_texture_wait_names[xr_string(name)];
+		++n.count;
+		n.total_ms += ms;
+	}
+
+	// One line per stop_and_wait (level unload, device shutdown, vid_restart),
+	// then the window restarts.
+	void r5_texture_wait_report()
+	{
+		xrCriticalSectionGuard guard(s_texture_wait_guard);
+		if (0 == s_texture_wait_count)
+			return;
+
+		const TextureWaitName* top[3] = {};
+		const xr_string* top_name[3] = {};
+		for (const auto& e : s_texture_wait_names)
+		{
+			for (int i = 0; i < 3; ++i)
+			{
+				if (top[i] && top[i]->total_ms >= e.second.total_ms)
+					continue;
+				for (int j = 2; j > i; --j)
+				{
+					top[j] = top[j - 1];
+					top_name[j] = top_name[j - 1];
+				}
+				top[i] = &e.second;
+				top_name[i] = &e.first;
+				break;
+			}
+		}
+		char names[384];
+		names[0] = 0;
+		size_t used = 0;
+		for (int i = 0; i < 3 && top[i]; ++i)
+		{
+			const int n = xr_sprintf(names + used, sizeof(names) - used, "%s%.100s %.1f ms x%u",
+				i ? ", " : "", top_name[i]->c_str(), top[i]->total_ms, top[i]->count);
+			if (n <= 0 || size_t(n) >= sizeof(names) - used)
+				break;
+			used += size_t(n);
+		}
+
+		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+			"VK texture waits >= %.0f ms: %u (%u queued behind other loads, %u loaded inline), total %.1f ms, max %.1f ms | top: %s",
+			k_texture_wait_report_ms, s_texture_wait_count, s_texture_wait_queued, s_texture_wait_stolen,
+			s_texture_wait_total_ms, s_texture_wait_max_ms, names);
+
+		s_texture_wait_count = 0;
+		s_texture_wait_queued = 0;
+		s_texture_wait_stolen = 0;
+		s_texture_wait_total_ms = 0.f;
+		s_texture_wait_max_ms = 0.f;
+		s_texture_wait_names.clear();
+	}
+}
+#endif
 
 void r5_texture_tasks_resume()
 {
@@ -800,22 +889,28 @@ void r5_texture_tasks_stop_and_wait()
 		s_texture_tasks_admitted = FALSE;
 		++s_texture_task_epoch;
 	}
-	// Outside the lock: this blocks on textures_load_tasks' own worker
-	// threads finishing whatever they are already doing, never on a
-	// render frame or another render-thread lock.
-	textures_load_tasks.wait();
-
-	// Loads a waiting thread took over run outside the task group. The gate
-	// is already closed, so no further one can start and this drains.
-	for (;;)
 	{
+		PROF_EVENT("VK::TextureTasksDrainWait", PROF_CAT(Wait));
+		// Outside the lock: this blocks on textures_load_tasks' own worker
+		// threads finishing whatever they are already doing, never on a
+		// render frame or another render-thread lock.
+		textures_load_tasks.wait();
+
+		// Loads a waiting thread took over run outside the task group. The gate
+		// is already closed, so no further one can start and this drains.
+		for (;;)
 		{
-			xrCriticalSectionGuard guard(s_texture_task_guard);
-			if (0 == s_inline_loads)
-				break;
+			{
+				xrCriticalSectionGuard guard(s_texture_task_guard);
+				if (0 == s_inline_loads)
+					break;
+			}
+			SwitchToThread();
 		}
-		SwitchToThread();
 	}
+#if XR_PROFILER_ENABLED
+	r5_texture_wait_report();
+#endif
 }
 
 bool r5_texture_task_pending(CTexture* t)
@@ -855,6 +950,9 @@ bool r5_texture_task_admit_load(CTexture* t, [[maybe_unused]] bool evicted_reloa
 	PendingTask task;
 	task.owner = pending_owner;
 	task.epoch = s_texture_task_epoch;
+#if XR_PROFILER_ENABLED
+	task.evicted_reload = evicted_reload;
+#endif
 	if (!s_pending_tasks.emplace(t, task).second)
 		return false;
 
@@ -914,6 +1012,26 @@ void r5_texture_wait_loading(CTexture* t, bool allow_inline_load)
 	if (!t->flags.bLoading && !r5_texture_task_pending(t))
 		return;
 
+#if XR_PROFILER_ENABLED
+	// The zone opens only when this thread actually has to block.
+	PROF_EVENT("CTexture wait for load", PROF_CAT(Wait));
+	LPCSTR name = t->cName.c_str() ? t->cName.c_str() : "?";
+	bool queued = false;
+	bool evicted_reload = false;
+	{
+		xrCriticalSectionGuard guard(s_texture_task_guard);
+		const auto it = s_pending_tasks.find(t);
+		if (it != s_pending_tasks.end())
+		{
+			queued = it->second.state == TaskState::Queued;
+			evicted_reload = it->second.evicted_reload;
+		}
+	}
+	PROF_TEXT_F("%s [%s%s]", name, queued ? "queued" : "loading", evicted_reload ? ", evicted-reload" : "");
+	CTimer timer;
+	timer.Start();
+	bool stolen = false;
+#endif
 
 	for (;;)
 	{
@@ -922,13 +1040,24 @@ void r5_texture_wait_loading(CTexture* t, bool allow_inline_load)
 		// the check below keeps waiting for that thread.
 		if (allow_inline_load)
 		{
+#if XR_PROFILER_ENABLED
+			stolen |= r5_texture_task_steal(t);
+#else
 			(void)r5_texture_task_steal(t);
+#endif
 		}
 		if (!t->flags.bLoading && !r5_texture_task_pending(t))
 			break;
 		SwitchToThread();
 	}
 
+#if XR_PROFILER_ENABLED
+	if (stolen)
+		PROF_TEXT("Load ran on the waiting thread", sizeof("Load ran on the waiting thread") - 1);
+	const float ms = timer.GetElapsed_ms_f();
+	if (ms >= k_texture_wait_report_ms)
+		r5_texture_wait_note(name, ms, queued, stolen);
+#endif
 }
 
 // Prefetch set ownership stage - see vkSH_Texture.h for contract. The stage

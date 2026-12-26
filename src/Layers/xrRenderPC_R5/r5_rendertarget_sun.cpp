@@ -753,6 +753,8 @@ void CRenderTarget::sun_accum()
 	Fmatrix inv_view;
 	inv_view.invert(Device.mView);
 
+	//	Splits the sun from the local lights, which share the accumulator phase
+	R5_GPU_SUBZONE("accum/sun");
 	sun_accum_mask(sun_dir_view, sun_color);
 	for (u32 c = 0; c < R5_SMAP_CASCADES; ++c)
 		sun_accum_cascade(c, inv_view, sun_dir_view, sun_color, r5_sun_clouds_xform(true));

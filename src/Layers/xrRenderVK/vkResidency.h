@@ -131,8 +131,8 @@ void r5_vk_residency_unload_begin(CTexture* t);
 void r5_vk_residency_unload_end(CTexture* t);
 
 // Instantaneous snapshot for the reset-memory record and the profiler plots. Completion and worker bytes
-// are candidate-pool subsets, not additive memory totals. The controller's session counters are reported
-// by its log lines and by r5_vk_residency_auto_status, not here.
+// are candidate-pool subsets, not additive memory totals. The controller's own session counters are
+// reported by its log lines and by r5_vk_residency_auto_status, not here.
 struct VK_ResidencyTelemetry
 {
 	u32 completion_count = 0;
@@ -142,9 +142,10 @@ struct VK_ResidencyTelemetry
 	// Distinct textures with an in-flight (admitted, not finished) residency worker, manual and auto
 	// combined.
 	u32 pending_worker_textures = 0;
-	// The latest scan's unadmitted demote candidates and unresolved promote deficit (mips).
-	u32 auto_last_demote_backlog = 0;
-	u32 auto_last_promote_backlog = 0;
+	// Published steps to a larger and to a smaller image since launch, manual and auto combined. One
+	// texture counts once per step.
+	u32 promotions = 0;
+	u32 demotions = 0;
 };
 void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out);
 
