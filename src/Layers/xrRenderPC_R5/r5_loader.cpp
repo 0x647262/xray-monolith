@@ -2088,8 +2088,8 @@ void CRender::LoadStaticLights(IReader* fs)
 }
 
 //	Symmetric with LoadStaticLights. UpdateStaticLightFeed owns v_static_feed's frame-to-frame lifetime,
-//	but a level can unload with the feed still live (r2_allow_r1_lights left on); this guarantees no
-//	CLight_R5 wrapper outlives the level whose v_static record it was built from.
+//	but a level can unload with the feed still live (r2_allow_r1_lights left on). The lights are switched
+//	off here and deleted at the next frame start; they hold nothing of the level that they still read.
 void CRender::UnloadStaticLights()
 {
 	for (CLight_R5* L : v_static_feed)

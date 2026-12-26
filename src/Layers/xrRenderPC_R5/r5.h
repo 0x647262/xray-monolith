@@ -247,7 +247,15 @@ public:
 
 	//	Every registered dynamic light, for the accumulation phase to walk. R5
 	//	has no dsgraph to capture lights, so the list is raw and unfiltered.
+	//	A destroyed light stays listed, switched off, until the next frame start.
 	xr_vector<CLight_R5*> v_all_lights;
+
+	//	R4's light delete queue: CLight_R5::destroy fills it, on the main thread or on the parallel Lua collector's, hence the
+	//	lock. OnFrame and CRender::destroy empty it. A queued light is never freed another way: ref_light::destroy() forgets
+	//	the light without giving its reference back, so the count cannot reach zero.
+	xr_vector<CLight_R5*> v_all_lights_dque;
+	xrCriticalSection v_all_lights_dque_lock;
+	void delete_queued_lights();
 
 	//	Static-hemi set, loaded once per level in level_Load (build.lights chunk 1, mirroring R4's LoadHemi) and cleared in
 	//	level_Unload. Its only reader is CROS_impl::prepare_lights' R5 arm, which narrows it through v_hemi_grid below, so this
@@ -295,7 +303,7 @@ public:
 
 	//	The live bridge from v_static into RImplementation.v_all_lights, the one vector CRenderTarget::phase_accumulate walks.
 	//	Grown/shrunk by UpdateStaticLightFeed (CRender::Render, every frame) as r2_allow_r1_lights flips; empty whenever the
-	//	flag is off, so v_all_lights and every counter phase_accumulate derives from it are absent rather than inactive.
+	//	flag is off, so from the next frame start v_all_lights and every counter phase_accumulate derives from it hold none.
 	//	Entries are CLight_R5 instances (light_create()'s product, the only concrete type the accumulation loop accepts), one
 	//	per live v_static record; the record itself never becomes one.
 	xr_vector<CLight_R5*> v_static_feed;

@@ -101,12 +101,30 @@ CSector_R5* CLight_R5::resolve_smap_sector() const
 	return m_smap_sector;
 }
 
-void CLight_R5::destroy(bool /*deffered*/)
+void CLight_R5::destroy(bool deffered)
 {
-	//	R4 defers this into the renderer's delete queue because a light can die while a shadow pass still references it. R5 has
-	//	no pass holding one.
-	set_active(false);
-	xr_delete(this);
+	//	The parallel Lua collector frees script lights while the main thread loops over v_all_lights and holds light pointers
+	//	(phase_occq, the shadow jobs, phase_accumulate). So the light is only switched off here, and OnFrame deletes it with no
+	//	task running, as R4 does. The flag alone, not set_active(false): that also resets the occlusion state, which the render
+	//	thread may be writing at this moment and which a light about to be deleted has no use for.
+	m_active = false;
+	if (!deffered)
+	{
+		xr_delete(this);
+		return;
+	}
+	xrCriticalSectionGuard guard(RImplementation.v_all_lights_dque_lock);
+	xr_vector<CLight_R5*>& queue = RImplementation.v_all_lights_dque;
+	if (std::find(queue.begin(), queue.end(), this) == queue.end())
+		queue.push_back(this);
+}
+
+void CRender::delete_queued_lights()
+{
+	xrCriticalSectionGuard guard(v_all_lights_dque_lock);
+	for (CLight_R5* L : v_all_lights_dque)
+		xr_delete(L);
+	v_all_lights_dque.clear();
 }
 
 //	How far a visual may be and still get its high-detail element, and the parallax depth-texel scale the cl_parallax binder
@@ -325,6 +343,9 @@ void r5_model_warm_reset_seen();
 void CRender::destroy()
 {
 	Device.seqFrame.Remove(this);
+	//	OnFrame will not run again. A light's destructor releases its cookie texture, so this needs the resource manager, which
+	//	the device render deletes after this function.
+	delete_queued_lights();
 	drop_ui_queues();
 	Device.ModelDefferClear = nullptr;
 	xr_delete(Target);
@@ -428,6 +449,9 @@ void CRender::OnFrame()
 		if (b_loaded)
 			details_reload(Details);
 	}
+	//	The lights destroyed since the last frame start, at R4's place: the previous frame's tasks are joined and this frame's
+	//	have not started, so nothing is using a light pointer.
+	delete_queued_lights();
 	//	Persist the shader manifest once a burst of compiles is over. FlushManifest is a no-op when nothing changed.
 	if (s_manifest_pending.exchange(false, std::memory_order_relaxed))
 		VK_ShaderCache::FlushManifest();
