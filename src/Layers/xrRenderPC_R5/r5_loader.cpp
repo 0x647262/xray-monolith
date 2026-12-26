@@ -1781,9 +1781,9 @@ void CRender::level_Load(IReader* fs)
 	    u32(Shaders.size()), u32(nVB.size()), u32(xVB.size()),
 	    u32(nIB.size()), u32(xIB.size()), u32(SWIs.size()), u32(Visuals.size()));
 
-	//	VRAM line from the allocators. The engine's `t-report` is unreliable here: IGame_Level::
-	//	LL_CheckTextures sums per-texture MemoryUsage into a u32, so a modpack-sized set wraps 4 GiB (a
-	//	~12.5 GB load prints as ~218 MB).
+	//	What the texture registry and the static buffers hold at this point; "demoted" is a running total of the
+	//	images that went to system memory. The engine's `t-report` comes later, after the deferred texture upload,
+	//	and sums only the resource manager's textures, so it counts no static buffers.
 	{
 		u32 tlive, tret, blive, bret;
 		u64 tbytes, bbytes;
