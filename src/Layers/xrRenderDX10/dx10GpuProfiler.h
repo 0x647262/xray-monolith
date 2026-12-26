@@ -37,10 +37,10 @@ inline void EndScope(u32) {}
 #endif
 } // namespace dx10GpuProfiler
 
-// Profiler-only GPU sub-zone for the Tracy timeline. The names have twins in the R5 renderer
-// (R5_GPU_SUBZONE in vkGpuProfiler.h) so one script pairs the two; dx10GpuProfiler is the same API
-// PIX_EVENT's zones go through. Declare it in the block it measures (RAII); the macro is gone without
+// Profiler-only GPU sub-zone for the Tracy timeline, for a step inside a larger marker. It goes through the
+// same API as PIX_EVENT's zones. Declare it in the block it measures (RAII); the macros are gone without
 // XR_PROFILER_ENABLED.
+// R4_GPU_SUBZONE takes a string literal, R4_GPU_SUBZONE_W a wide name picked at run time, where null opens no zone.
 #if XR_PROFILER_ENABLED
 struct R4GpuSubZone
 {
@@ -52,7 +52,9 @@ struct R4GpuSubZone
 };
 #define R4_GPU_SUBZONE_CAT2(a, b) a##b
 #define R4_GPU_SUBZONE_CAT(a, b) R4_GPU_SUBZONE_CAT2(a, b)
-#define R4_GPU_SUBZONE(Name) R4GpuSubZone R4_GPU_SUBZONE_CAT(r4_gpu_subzone_, __COUNTER__)(L##Name)
+#define R4_GPU_SUBZONE_W(NameExpr) R4GpuSubZone R4_GPU_SUBZONE_CAT(r4_gpu_subzone_, __COUNTER__)(NameExpr)
+#define R4_GPU_SUBZONE(Name) R4_GPU_SUBZONE_W(L##Name)
 #else
+#define R4_GPU_SUBZONE_W(NameExpr) ((void)0)
 #define R4_GPU_SUBZONE(Name) ((void)0)
 #endif

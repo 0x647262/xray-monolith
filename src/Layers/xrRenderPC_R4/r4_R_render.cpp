@@ -143,6 +143,10 @@ void CRender::Render()
 	// HOM
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
     HOM.MT_RENDER();
+	{
+		// Empty mark in the GPU track that tells a second viewport frame from a main one
+		R4_GPU_SUBZONE_W(Device.m_SecondViewport.IsSVPFrame() ? L"frame/svp" : nullptr);
+	}
 
 	Target->phase_scene_prepare();
 
@@ -194,10 +198,16 @@ void CRender::Render()
 		PIX_EVENT_C(DEFER_PART0_SPLIT, dx10_marker_gbuffer);
 		// level, SPLIT
 		Target->phase_scene_begin();
-		GMBase.r_dsgraph_render_static(0);
+		{
+			R4_GPU_SUBZONE("gbuffer/static");
+			GMBase.r_dsgraph_render_static(0);
+		}
 		if (GMBase.bus_mask_runs())
 			GMBase.r_dsgraph_bus_keep_xforms();
-		GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
+		{
+			R4_GPU_SUBZONE("gbuffer/dynamic");
+			GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
+		}
 
         if (RImplementation.o.ssfx_ice)
         {
@@ -239,11 +249,25 @@ void CRender::Render()
 //		GMBase.r_dsgraph_capture_hud();
 //		GMBase.r_dsgraph_render_hud();
 //		GMBase.r_dsgraph_render_lods(true,true);
-		if (Details) Details->Render();
-        if (RImplementation.o.ssfx_core) HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Position->pSurface);
+		if (Details)
+		{
+			R4_GPU_SUBZONE("gbuffer/details");
+			Details->Render();
+		}
+        if (RImplementation.o.ssfx_core)
+        {
+            R4_GPU_SUBZONE("gbuffer/position copy");
+            HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Position->pSurface);
+        }
         GMBase.r_dsgraph_capture_hud();
-        GMBase.r_dsgraph_render_hud();
-        GMBase.r_dsgraph_render_lods(true, true);
+        {
+            R4_GPU_SUBZONE("gbuffer/hud");
+            GMBase.r_dsgraph_render_hud();
+        }
+        {
+            R4_GPU_SUBZONE("gbuffer/lods");
+            GMBase.r_dsgraph_render_lods(true, true);
+        }
 		Target->phase_scene_end();
 		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask();
 	}
