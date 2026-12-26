@@ -95,6 +95,7 @@ CDetailManager::CDetailManager()
 
     m_frame_calc = 0;
     m_frame_rendered.store(0, std::memory_order_relaxed);
+	PROF_LOCK_NAME(m_mt_calc_guard, "Lock: grass");
 
 #ifdef DETAIL_RADIUS
 	// KD: variable detail radius
@@ -325,6 +326,7 @@ extern float ps_r__ssaDISCARD_exp;
 extern float ps_r__ssaDISCARD_fade_k;
 void CDetailManager::UpdateVisibleM()
 {
+	PROF_EVENT("details_visible", PROF_CAT(Visibility));
 	Fvector EYE = RDEVICE.vCameraPosition_saved;
 
 	CFrustum View;
@@ -502,13 +504,31 @@ void CDetailManager::Render()
 	PROF_EVENT("Render details", PROF_CAT(Rendering));
 
 #ifndef _EDITOR
-	if (0 == dtSlots) return;
-	if (!psDeviceFlags.is(rsDetails)) return;
+	if (0 == dtSlots || !psDeviceFlags.is(rsDetails))
+	{
+		PROF_PLOT("grass blades", 0); // without a sample the plot keeps its last value
+		return;
+	}
 #endif
 
 	// Always ensure per-frame detail visibility/cache are prepared before drawing.
 	// In MT mode this acts as a synchronization point with the worker task.
 	MT_CALC();
+
+#if XR_PROFILER_ENABLED
+	// What the main view is about to draw. The sun cascades also come through here and reuse the same lists
+	if (::xrProfiler::IsConnected() && RImplementation.phase == RImplementation.PHASE_NORMAL)
+	{
+		u32 blades = 0;
+		if (RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector))
+		{
+			for (const vis_list& list : m_visibles)
+				for (const VisibleSlotList& vis : list)
+					blades += vis.total_items();
+		}
+		PROF_PLOT("grass blades", blades);
+	}
+#endif
 
 	RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
 	g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 1.0f; //--#SM+#-- Флaa нaчaлa ?aндa?a o?aвu [begin of grass render]
@@ -538,8 +558,6 @@ void CDetailManager::Render()
 
 void __stdcall CDetailManager::MT_CALC()
 {
-	PROF_EVENT("MT_CALC details", PROF_CAT(Visibility));
-
 #ifndef _EDITOR
 	if (0 == RImplementation.Details) return; // possibly deleted
 	if (0 == dtSlots) return;
@@ -560,7 +578,10 @@ void __stdcall CDetailManager::MT_CALC()
 		int s_z = iFloor(EYE.z / dm_slot_size + .5f);
 
 		RDEVICE.Statistic->RenderDUMP_DT_Cache.Begin();
-		cache_Update(s_x, s_z, EYE, dm_max_decompress);
+		{
+			PROF_EVENT("details_unpack", PROF_CAT(Streaming));
+			cache_Update(s_x, s_z, EYE, dm_max_decompress);
+		}
 		RDEVICE.Statistic->RenderDUMP_DT_Cache.End();
 
 #ifndef _EDITOR
