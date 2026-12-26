@@ -251,6 +251,7 @@ void CSheduler::Unregister(ISheduled* A)
     // wait until done with m_current_step_obj
     if (m_current_step_obj == A)
     {
+        PROF_EVENT("CSheduler::Unregister wait", PROF_CAT(Wait));
         // Loop until the worker releases the object
         xrSpinWait w;
         while (m_current_step_obj == A)
