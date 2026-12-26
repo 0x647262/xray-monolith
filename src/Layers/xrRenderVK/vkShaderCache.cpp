@@ -422,15 +422,17 @@ struct R5ManifestEntry
 
 namespace
 {
-    // Session raw-file hashes, by resolved path.
+    // Remembered raw-file hashes, by resolved path. Guards s_includeFiles too.
     xrCriticalSection s_fileHashGuard;
     xr_unordered_map<xr_string, u64> s_fileHashes;
 
-    // Session memo of what a manifest include resolves to: the include text
-    // as recorded -> the hash of the file it resolved to. Only successful
-    // resolutions are kept, so a missing include is looked up again.
-    xrCriticalSection s_includeMemoGuard;
-    xr_unordered_map<xr_string, u64> s_includeHashes;
+    // Memo of what a manifest include resolves to: the include text as recorded
+    // -> the hash in s_fileHashes of the file it resolved to (the map keeps its
+    // nodes in place, and both maps are only ever cleared together). Pointing at
+    // the hash, not copying it, is what makes a hash FileHash replaces reach this
+    // table. Only successful resolutions are kept, so a missing include is looked
+    // up again.
+    xr_unordered_map<xr_string, const u64*> s_includeFiles;
 
     xrCriticalSection s_manifestGuard;
     // Held across snapshot-and-write in FlushManifest (taken BEFORE s_manifestGuard, never
@@ -464,6 +466,9 @@ bool VK_ShaderCache::ResolveInclude(LPCSTR relPath, string_path& outFullPath)
 bool VK_ShaderCache::FileHash(LPCSTR fullPath, const void* bytes, u32 len, u64& outHash)
 {
     const xr_string key = fullPath;
+    // The caller's bytes are the file as it is now, so they are hashed even when
+    // a hash is remembered: a record made from those bytes must carry their hash.
+    if (!bytes)
     {
         xrCriticalSectionGuard guard(s_fileHashGuard);
         auto it = s_fileHashes.find(key);
@@ -475,7 +480,7 @@ bool VK_ShaderCache::FileHash(LPCSTR fullPath, const void* bytes, u32 len, u64& 
     }
 
     // Hashed outside the lock: two workers racing on the same file both
-    // compute the same value and the second insert is a no-op overwrite.
+    // compute the same value and the second store changes nothing.
     u64 hash;
     if (bytes)
         hash = vk_hash::Fnv1a64(bytes, len);
@@ -488,10 +493,20 @@ bool VK_ShaderCache::FileHash(LPCSTR fullPath, const void* bytes, u32 len, u64& 
         FS.r_close(file);
     }
 
+    bool edited;
     {
         xrCriticalSectionGuard guard(s_fileHashGuard);
-        s_fileHashes[key] = hash;
+        const auto it = s_fileHashes.find(key);
+        edited = it != s_fileHashes.end() && it->second != hash;
+        if (it != s_fileHashes.end())
+            it->second = hash;
+        else
+            s_fileHashes[key] = hash;
     }
+    // Now, not at the next InvalidateSources: the module compiled from these bytes
+    // is about to ask for its link plan, which is remembered for good.
+    if (edited)
+        HWVK.ForgetFxcSignatures();
     outHash = hash;
     return true;
 }
@@ -499,15 +514,15 @@ bool VK_ShaderCache::FileHash(LPCSTR fullPath, const void* bytes, u32 len, u64& 
 // ---------------------------------------------------------------------------
 // Hash of the file a manifest include currently resolves to. The first call
 // per include text pays the VFS search and the file hash; every later shader
-// naming the same include answers from s_includeHashes.
+// naming the same include answers from s_includeFiles.
 static bool r5_include_hash(const xr_string& relPath, u64& outHash)
 {
     {
-        xrCriticalSectionGuard guard(s_includeMemoGuard);
-        auto it = s_includeHashes.find(relPath);
-        if (it != s_includeHashes.end())
+        xrCriticalSectionGuard guard(s_fileHashGuard);
+        auto it = s_includeFiles.find(relPath);
+        if (it != s_includeFiles.end())
         {
-            outHash = it->second;
+            outHash = *it->second;
             return true;
         }
     }
@@ -517,8 +532,11 @@ static bool r5_include_hash(const xr_string& relPath, u64& outHash)
         !VK_ShaderCache::FileHash(full, nullptr, 0, outHash))
         return false;
 
-    xrCriticalSectionGuard guard(s_includeMemoGuard);
-    s_includeHashes[relPath] = outHash;
+    // Looked up again: InvalidateSources may have run since FileHash stored it.
+    xrCriticalSectionGuard guard(s_fileHashGuard);
+    auto it = s_fileHashes.find(full);
+    if (it != s_fileHashes.end())
+        s_includeFiles[relPath] = &it->second;
     return true;
 }
 
@@ -1653,11 +1671,11 @@ void VK_ShaderCache::FlushManifest(bool quiet)
 void VK_ShaderCache::InvalidateSources()
 {
     {
-        xrCriticalSectionGuard guard(s_includeMemoGuard);
-        s_includeHashes.clear();
+        xrCriticalSectionGuard guard(s_fileHashGuard);
+        s_includeFiles.clear();
+        s_fileHashes.clear();
     }
-    xrCriticalSectionGuard guard(s_fileHashGuard);
-    s_fileHashes.clear();
+    HWVK.ForgetFxcSignatures();
 }
 
 // ---------------------------------------------------------------------------

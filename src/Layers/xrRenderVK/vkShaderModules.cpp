@@ -313,7 +313,10 @@ struct FxcLinkState
 	std::unordered_map<uint64_t, std::shared_ptr<const FxcOrigin>> origins;        // SPIR-V hash -> origin
 	std::unordered_map<uint64_t, std::shared_ptr<const xr_string>> sources;        // source hash -> text
 	std::unordered_map<uint64_t, std::shared_ptr<const R5FxcDefines>> define_sets; // defines hash -> set
-	std::unordered_map<uint64_t, std::shared_ptr<const FxcSignatureResult>> signatures; // origin key -> signature
+	// origin key -> signature. The key leaves the includes out, so ForgetFxcSignatures empties the map when a
+	// header may have changed; the epoch counts those calls.
+	std::unordered_map<uint64_t, std::shared_ptr<const FxcSignatureResult>> signatures;
+	uint64_t signature_epoch = 0;
 	// (producer SPIR-V hash, pixel SPIR-V hash) -> plan; null = no rewrite (agrees, unresolved, or no
 	// origin): remembered so the answer is one lookup.
 	std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<const R5LinkPlan>> plans;
@@ -417,8 +420,8 @@ bool r5_fxc_load_signature(const FxcOrigin& o, R5FxcSignature& sig)
 		if (!get(&name_len, 4) || name_len == 0 || name_len >= sizeof(name) || !get(name, name_len) || !get(&hash, 8))
 			return false;
 		name[name_len] = 0;
-		//	FileHash is FNV-1a-64 from the same seed as r5_fxc_hash, and remembers each file once per run, so a
-		//	header named by many records, or twice by one, is read once and InvalidateSources reaches it.
+		//	FileHash is FNV-1a-64 from the same seed as r5_fxc_hash, and remembers each file until
+		//	InvalidateSources, so a header named by many records, or twice by one, is read once.
 		string_path full;
 		uint64_t now = 0;
 		if (!VK_ShaderCache::ResolveInclude(name, full) || !VK_ShaderCache::FileHash(full, nullptr, 0, now) || now != hash)
@@ -470,8 +473,10 @@ void r5_fxc_store_signature(const FxcOrigin& o, const xr_vector<std::pair<xr_str
 std::shared_ptr<const FxcSignatureResult> r5_fxc_acquire_signature(const FxcOrigin& o)
 {
 	FxcLinkState& s = Fxc();
+	uint64_t epoch;
 	{
 		std::lock_guard<std::mutex> lock(s.tables);
+		epoch = s.signature_epoch;
 		const auto it = s.signatures.find(o.key);
 		if (it != s.signatures.end())
 		{
@@ -513,8 +518,10 @@ std::shared_ptr<const FxcSignatureResult> r5_fxc_acquire_signature(const FxcOrig
 				o.name.c_str(), o.entry.c_str(), o.profile.c_str(), err.substr(0, eol).c_str());
 		}
 	}
+	//	Not remembered when the signatures were forgotten meanwhile: this one may be of the old headers.
 	std::lock_guard<std::mutex> lock(s.tables);
-	s.signatures[o.key] = result;
+	if (epoch == s.signature_epoch)
+		s.signatures[o.key] = result;
 	return result;
 }
 
@@ -746,6 +753,14 @@ void VK_HW::NoteShaderOrigin(const void* spv, size_t spv_size, LPCSTR name, cons
 	origin->source = text;
 	origin->defines = shared_set;
 	s.origins[spv_hash] = std::move(origin);
+}
+
+void VK_HW::ForgetFxcSignatures() const
+{
+	FxcLinkState& s = Fxc();
+	std::lock_guard<std::mutex> lock(s.tables);
+	++s.signature_epoch;
+	s.signatures.clear();
 }
 
 VK_HW::FxcLinkStats VK_HW::GetFxcLinkStats() const
