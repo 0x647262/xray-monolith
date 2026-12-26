@@ -147,17 +147,23 @@ public:
     // and the manifest's re-validation so both resolve identically.
     static bool ResolveInclude(LPCSTR relPath, string_path& outFullPath);
 
-    // FNV-1a-64 of a raw VFS file, hashed once per process run and remembered
-    // by resolved path (a shader file does not change under a running game;
-    // InvalidateSources drops the table when the VFS itself changes).
-    // `bytes`/`len` are the caller's already-open copy of the file; pass
-    // nullptr to have it opened through FS. FALSE only when that open fails.
+    // FNV-1a-64 of a raw VFS file, remembered by resolved path. Shader files can
+    // be edited while the game runs, so a remembered hash holds only until
+    // InvalidateSources or until a caller brings the file itself.
+    // `bytes`/`len` are the caller's already-open copy of the file: they are
+    // always hashed and replace what is remembered. Pass nullptr to take the
+    // remembered hash, or to have the file opened through FS when there is none.
+    // FALSE only when that open fails.
     static bool FileHash(LPCSTR fullPath, const void* bytes, u32 len, u64& outHash);
 
     // Forgets every remembered file hash and every include resolution that
-    // LookupPrepared memoised, so the next warm lookup re-reads the VFS. Call
-    // when the VFS gained files that can shadow or replace shader sources
-    // (a newly mounted archive); Shutdown calls it as well.
+    // LookupPrepared memoised, so the next warm lookup re-reads the VFS: one read
+    // per header still in use. FXC's signatures in memory go too (VK_HW::
+    // ForgetFxcSignatures). The manifest, the recipes and the .spv files are
+    // untouched. Call when shader sources may have changed: the VFS gained files
+    // that can shadow or replace them (a newly mounted archive), or a vid_restart,
+    // which is how an edited shader is reloaded. Shutdown calls it as well. Safe
+    // while other threads compile: they hash the files again.
     static void InvalidateSources();
 
     // -----------------------------------------------------------------

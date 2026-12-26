@@ -406,6 +406,9 @@ void CRender::reset_begin()
 	occq_clear_pending();
 	//	The new targets can have other formats, which need other pipelines, so the per-model warm starts over.
 	r5_model_warm_reset_seen();
+	//	R4 checks every include again when it creates a shader, so an edited header takes effect on vid_restart. Here the
+	//	checks answer from remembered file hashes: forget them before the new Target asks for its shaders.
+	VK_ShaderCache::InvalidateSources();
 	xr_delete(Target);
 }
 

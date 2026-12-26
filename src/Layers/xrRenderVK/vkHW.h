@@ -922,6 +922,12 @@ public:
 	void NoteShaderOrigin(const void* spv, size_t spv_size, LPCSTR name, const void* source, size_t source_len,
 	                      LPCSTR entry, LPCSTR target,
 	                      const xr_vector<std::pair<shared_str, shared_str>>& defines) const;
+	// Drops FXC's signatures from memory. They are remembered by origin, which
+	// does not cover the headers, so VK_ShaderCache calls this when a header may
+	// have changed. The records on disk name their headers and are checked on
+	// load; the plans of known module pairs stay, since they are keyed by SPIR-V.
+	// Thread-safe.
+	void ForgetFxcSignatures() const;
 
 	// Cumulative counters of the FXC register-linkage work (see
 	// CreatePatchedFragment), for PlotFrameTelemetry and the per-level summary.
