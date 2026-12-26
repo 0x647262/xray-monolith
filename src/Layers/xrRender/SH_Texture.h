@@ -332,8 +332,7 @@ public: //	Public class members (must be encapsulated furthur)
 		u32					bLoadedAsStaging: 1;
 #endif	//	USE_DX10
 #if defined(USE_VK)
-		//	Written by whichever thread loads or materialises the surface and read by the budget and
-		//	eviction code on either.
+		//	Written by whichever thread loads or materialises the surface, read by the memory reports.
 		xr_atomic_u32 MemoryUsage;
 #else
 		u32 MemoryUsage;
