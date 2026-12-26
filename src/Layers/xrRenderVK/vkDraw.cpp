@@ -525,7 +525,7 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 //      (OnFrameBegin/OnFrameEnd), in shared backend code this cache cannot hook, so it re-reads the live
 //      slot every draw through the walk's own find_texture lookup and compares it with the value the
 //      entry was built from: a fingerprint, not a notified generation.
-//   5. CTexture::surface_get_for_bind(): the slot's VkImage, re-read every draw even when the CTexture*
+//   5. The texture's surface: the slot's VkImage, re-read every draw even when the CTexture*
 //      (4) is unchanged, so a texture mutated in place (stream/resize keeping the same object) still
 //      invalidates the entry. The handle alone is not enough: the allocator may hand a recreated target
 //      its predecessor's VkImage value, so the entry also keeps the texture's vk_view_token(), which
@@ -2190,7 +2190,11 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 
 			if (!stale && t)
 			{
-				const VkImage new_surface = (VkImage)t->surface_get_for_bind();
+				//	The bind accessor only has work to do (a parked payload, an evicted texture's reload, the
+				//	failed-load retry) while there is no surface; otherwise it returns this same handle.
+				VkImage new_surface = (VkImage)t->surface_get_raw();
+				if (VK_NULL_HANDLE == new_surface)
+					new_surface = (VkImage)t->surface_get_for_bind();
 				if (new_surface != e.surface || t->vk_view_token() != e.view_token ||
 				    e.bound_target != (0 != RenderScopeVK.BlocksSampling(new_surface)))
 					stale = true;
