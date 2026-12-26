@@ -424,7 +424,8 @@ void CRender::render_gbuffer_hud_lods(R5RenderFrame& ctx)
 		//	Deferred cam-attached visuals: R4's mapCamAttached drain, still in the G-buffer scope and after the HUD list.
 		r5_render_cam_deferred();
 		//	Shader bus HUD mask: redrawn into the mask target under the HUD projection and the
-		//	near depth range, which render_scope_hud's own rmNormal() may have left.
+		//	near depth range, which render_scope_hud's own rmNormal() may have left. Empty when
+		//	render_scope_hud has already redrawn it.
 		rmNear();
 		r5_bus_mask_replay_hud();
 		rmNormal();

@@ -8,14 +8,16 @@
 //  - set_Object stamps val_busTag with the object's live mask bits (r5_bus_mask_tag); the game
 //    adds the HUD bits itself with set_BusTag.
 //  - add_Dynamic records every tagged opaque dynamic draw it makes (r5_bus_mask_capture): the
-//    visual, the element, the world matrix, the object and the tag. The colour draw is untouched.
+//    visual, the element, the world matrix, the object and the tag. HUD draws that wait for the 3DSS
+//    drain are recorded there (CRender::render_scope_hud). The colour draw is untouched.
 //  - A replay site redraws the records into the mask targets, once the scene depth they test
 //    against is complete: the world records after Details->Render() (r5_bus_mask_replay_world),
 //    the HUD records inside the HUD bracket (r5_bus_mask_replay_hud, under the HUD projection and
-//    depth range). A replay draws each pass with the pass's own vertex shader, constants and
-//    textures, the mask pixel shader, depth test EQUAL with the depth write off and the tag as
-//    the blend constant. Nothing a colour draw computes for lighting is repeated: no
-//    apply_object (it advances the light tracer) and no apply_lmaterial.
+//    depth range, before a 3D scope lens puts world depth back). A replay draws each pass with the
+//    pass's own vertex shader, constants and textures, the mask pixel shader, depth test EQUAL
+//    with the depth write off and the tag as the blend constant. Nothing a colour draw computes
+//    for lighting is repeated: no apply_object (it advances the light tracer) and no
+//    apply_lmaterial.
 //  - Every live target is cleared once per frame, before the first draw into any of them; a
 //    target nothing drew into is cleared at r5_bus_mask_flush.
 //
@@ -138,7 +140,8 @@ void r5_bus_mask_replay_world();
 
 // Redraws the HUD records into the mask target and drops them. Inside the HUD bracket
 // (CHudInitializer and rmNear already applied), tag walk only, LOADing what the frame holds: the
-// frame's one clear is taken by whichever replay or flush comes first.
+// frame's one clear is taken by whichever replay or flush comes first. render_scope_hud calls it before
+// the zwrite lens while the HUD lane is declared; the call at the end of the bracket takes what is left.
 void r5_bus_mask_replay_hud();
 
 // Lists the tagged objects of the hidden bits the frame drew nowhere (the 16 nearest in view), and
