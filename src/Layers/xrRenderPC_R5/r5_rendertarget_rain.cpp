@@ -45,6 +45,39 @@ static ref_texture g_watervol;
 //	The 2D stand-in for s_water on packs whose rain patch declares it Texture2D without the ripple target.
 static ref_texture g_waterbump2d;
 
+//	The rain shelter map at R4's size, `_min(o.smapsize, ps_r3_dyn_wet_surf_sm_res)` (r4_R_rain.cpp): never above
+//	the configured shadow-map size however high the console value (64-2048) goes. R4 reads the console value every
+//	frame, so a change has to show without a restart. Compared with the size last asked for, not the size that
+//	exists: a failed creation is retried on the next change, not on every frame.
+//	The three passes go with the map, because their pixel shaders compile its size in and their texture lists
+//	hold its texture; rain_init rebuilds them at the next wet frame. Clearing the failed latch lets a size whose
+//	setup failed be escaped by picking another. The old image is retired, not freed, so a frame still in flight
+//	keeps it.
+void CRenderTarget::update_rain_smap()
+{
+	const u32 size = _min(RImplementation.o.smapsize, u32(ps_r3_dyn_wet_surf_sm_res));
+	if (size == m_rain_smap_request)
+		return;
+	m_rain_smap_request = size;
+
+	g_rain_patch.release_keep_vs();
+	g_rain_applyn.release_keep_vs();
+	g_rain_applyg.release_keep_vs();
+	m_rain_ready = FALSE;
+	m_rain_failed = FALSE;
+
+	//	The registry hands back a live target of the same name, so the old one goes first.
+	rt_rain_smap.destroy();
+	rt_rain_smap.create("$user$rain_smap", size, size, D3DFMT_D32F_LOCKABLE);
+	m_rain_smap_size = size;
+	if (!r5_rt_has_image(rt_rain_smap))
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK targets: rain shelter map %ux%u failed, shelter disabled", size, size);
+		m_rain_smap_size = 0;
+	}
+}
+
 //	Depth, stencil and cull are identical for all three elements: depth TESTED with an inverted
 //	compare and NOT written, stencil comparing bit 0 against 1 and writing nothing, no culling.
 //	That state selects live G-buffer pixels, so no body needs a coverage test of its own.

@@ -406,8 +406,11 @@ public:
 	//	rt_Accumulator: borrowing would tie this pass to another phase's clear discipline, and a stale
 	//	(N, s) here is a near-constant term on every geometry pixel (a flat grey frame).
 	ref_rt rt_rain_patch;
+	//	The rain shelter map, see update_rain_smap. m_rain_smap_size is the edge of the map that exists, 0 when its
+	//	creation failed; m_rain_smap_request is the edge last asked for, 0 when none was.
 	ref_rt rt_rain_smap;
 	u32 m_rain_smap_size = 0;
+	u32 m_rain_smap_request = 0;
 
 	//	Spot shadow atlas: one o.smapsize square depth target (R4's shared atlas edge) holding every
 	//	shadowing spot's map as a tile. phase_accumulate packs the tiles as R4 does (SMAP_Allocator),
@@ -627,9 +630,10 @@ public:
 	// switch inside the phase loads instead, so nothing already drawn is lost.
 	void phase_scene_begin();
 
-	// Frame-start plumbing: the one-time exposure-pool and second-viewport
-	// primes, the per-frame repoint of the tonemap alias at the completed pool
-	// entry, and the per-frame reset of m_sky_mv_drawn. Owns no render target.
+	// Frame-start plumbing: the rain shelter map's size check, the one-time
+	// exposure-pool and second-viewport primes, the per-frame repoint of the
+	// tonemap alias at the completed pool entry, and the per-frame reset of
+	// m_sky_mv_drawn. Owns no render target.
 	void phase_frame_begin();
 
 	// Clears the dual LDR combine destination, attaches the scene
@@ -1033,6 +1037,9 @@ private:
 	//	Destroy()'s steps, in call order.
 	void destroy_frame_targets();
 	void retire_passes();
+
+	//	Builds the rain shelter map, and again when the size it should have changes. No work otherwise.
+	void update_rain_smap();
 
 	//	Create()'s steps, in call order.
 	void create_gbuffer_targets();

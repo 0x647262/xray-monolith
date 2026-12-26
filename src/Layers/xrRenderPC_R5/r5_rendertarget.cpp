@@ -852,18 +852,8 @@ void CRenderTarget::create_shadow_maps()
 	}
 
 	//	The rain shelter map: small and unconditional (wet-surface shelter needs it even with sun
-	//	shadows off, and R4's sub-rect economy of sharing the sun map has nothing to buy here). R4's
-	//	exact cap: `_min(o.smapsize, ps_r3_dyn_wet_surf_sm_res)`, so it never exceeds the configured
-	//	sun/spot shadow-map size however high the console cvar (range 64-2048) goes, and a small -smap
-	//	run is not floored above it.
-	m_rain_smap_size = _min(RImplementation.o.smapsize, u32(ps_r3_dyn_wet_surf_sm_res));
-	rt_rain_smap.create("$user$rain_smap", m_rain_smap_size, m_rain_smap_size, D3DFMT_D32F_LOCKABLE);
-	if (!r5_rt_has_image(rt_rain_smap))
-	{
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: rain shelter map %ux%u failed, shelter disabled",
-		    m_rain_smap_size, m_rain_smap_size);
-		m_rain_smap_size = 0;
-	}
+	//	shadows off, and R4's sub-rect economy of sharing the sun map has nothing to buy here).
+	update_rain_smap();
 
 	//	Spot shadow atlas, unconditional like the rain map: R4's shared atlas edge (o.smapsize, 2048
 	//	unless a -smap flag forces another) holding every shadowing spot's tile (see rt_spot_smap in
@@ -1483,6 +1473,7 @@ void CRenderTarget::destroy_frame_targets()
 		rt_smap[c].destroy();
 	rt_smap_minmax.destroy();
 	rt_rain_smap.destroy();
+	m_rain_smap_request = 0;
 	rt_spot_smap.destroy();
 	for (u32 f = 0; f < 6; ++f)
 	{
@@ -2757,6 +2748,8 @@ void CRenderTarget::CollectPrewarmPasses(R5PrewarmEmitFn emit, void* ctx)
 		}
 	}
 
+	//	The console may have moved since the targets were built; the rain passes compile the map's size in.
+	update_rain_smap();
 	r5_accum_collect_prewarm(*this, emit, ctx);
 	r5_ssfx_collect_prewarm(*this, emit, ctx);
 	r5_pp_collect_prewarm(*this, emit, ctx);
@@ -2772,6 +2765,10 @@ void CRenderTarget::phase_frame_begin()
 {
 	if (!Valid())
 		return;
+
+	//	Here and nowhere later: render_scene_static fits the shelter box to the map's texel grid, and the
+	//	rest of the frame has to see the same size.
+	update_rain_smap();
 
 	//	New frame: the sky-velocity producer has not run yet, so
 	//	phase_scene_begin below must clear the motion-vector slot unless it
