@@ -356,8 +356,10 @@ dxRender_Visual* CModelPool::CreateChild(LPCSTR name, IReader* data)
 	if (strext(low_name)) *strext(low_name) = 0;
 
 	// 1. Search for already loaded model
-	// A duplicating find takes the base reference before the copy
-	dxRender_Visual* Base = Instance_Find(low_name, t_allow_children_duplicate != FALSE);
+	// A duplicating find takes the base reference before the copy. Inside Create the child is handed to the model
+	// being loaded, which releases and deletes it, so it is loaded anew even when its name (a skeleton's LOD file)
+	// is registered: that base belongs to Models.
+	dxRender_Visual* Base = t_allow_children_duplicate ? Instance_Find(low_name, true) : nullptr;
 	//.	if (0==Base) Base	 	= Instance_Load(name,data,FALSE);
 	if (0 == Base)
 	{

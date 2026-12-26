@@ -171,6 +171,18 @@ extern float r__dtex_range;
 //RFLAG_HOM_DYNAMIC
 Flags32 ps_r__common_flags = {0}; // All renders
 
+//	Lua render_get_graphics_api(). The renderer token cannot tell Vulkan from DX11 (R5 registers as renderer_r4).
+LPCSTR r_graphics_api_name()
+{
+#if defined(USE_DX11)
+	return "dx11";
+#elif defined(USE_DX10)
+	return "dx10";
+#else
+	return "dx9";
+#endif
+}
+
 //int		ps_r__Supersample			= 1		;
 int ps_r__LightSleepFrames = 10;
 
@@ -868,7 +880,23 @@ public:
 
 	virtual void Execute(LPCSTR args)
 	{
-		CCC_Token::Execute(args);
+		//	CCC_Token::Execute's own stricmp walk leaves *value untouched
+		//	on an unmatched token and still calls InvalidSyntax, but this
+		//	class's switch below runs unconditionally afterward - on an
+		//	invalid token *value still holds the PREVIOUS mode, so the switch
+		//	silently re-applies it instead of leaving state alone as the
+		//	invalid-syntax report implies. Doing the same stricmp lookup
+		//	(get_token_id, case-insensitive, matching CCC_Token's own walk)
+		//	up front and returning before the switch on a miss keeps state
+		//	untouched on invalid input while still reaching the switch for a
+		//	valid same-value repeat.
+		const int id = get_token_id(tokens, args);
+		if (id < 0)
+		{
+			InvalidSyntax();
+			return;
+		}
+		*value = (u32)id;
 
 		switch (*value)
 		{
@@ -966,7 +994,7 @@ public :
 		u64 m_lmaps = 0;
 		u32 c_lmaps = 0;
 
-		const bool textures_measured = dxRenderDeviceRender::Instance().ResourcesGetMemoryUsage(m_base, c_base, m_lmaps, c_lmaps);
+		const bool textures_measured = Device.m_pRender->ResourcesGetMemoryUsage(m_base, c_base, m_lmaps, c_lmaps);
 
 		Msg("memory usage  mb \t \t video    \t managed      \t system \n");
 
@@ -1634,7 +1662,7 @@ public:
 };
 
 #ifdef USE_DX11
-#include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "GpuTimeline.h"
 
 class CCC_GpuTimeline : public IConsole_Command
 {

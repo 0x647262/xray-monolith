@@ -113,3 +113,15 @@ namespace xrProfiler
 #	define PROF_TAG(Name, Value)
 #	define PROF_EVENT_DYNAMIC(...) {};
 #endif
+
+// Extras a backend may define above. Without one they are empty, and code can call them under any backend
+#ifndef PROF_PLOT
+namespace xrProfiler
+{
+	// Whether a viewer is recording
+	constexpr bool IsConnected() { return false; }
+}
+#	define PROF_PLOT(Name, Value)
+#	define PROF_MSG_C(Text, Color)
+#	define PROF_FRAME_NAMED(Name)
+#endif

@@ -84,6 +84,15 @@ void CStringTable::Init()
 #ifdef DEBUG
 	Msg("StringTable: loaded %d files", fset.size());
 #endif // #ifdef DEBUG
+
+	// The options menu labels the renderer with "ui_mm_lst_<token>". The Vulkan exe registers as renderer_r4 (see
+	// CEngineAPI::CreateRendererList), so point that key at its own label; without the label string, DX11's stays.
+	if (LPCSTR label_id = Engine.External.RendererLabelId())
+	{
+		const auto label = pData->m_StringTable.find(label_id);
+		if (label != pData->m_StringTable.end())
+			pData->m_StringTable["ui_mm_lst_renderer_r4"] = label->second;
+	}
 	//---
 	ReparseKeyBindings();
 

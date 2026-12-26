@@ -180,6 +180,7 @@
     globals {
         string dik_to_keyname(number dik, boolean localize)
         int get_modded_exes_version() // Returns modded exes version in integer format
+        string render_get_graphics_api() // "vulkan", "dx11", "dx10" or "dx9" (the DX8 exe too). nil in exes without it: test before calling. The renderer console value is renderer_r4 on both Vulkan and DX11
         table get_string_table() // Returns all translated strings in [string id] = string text format
         player_hud* get_player_hud()
         void set_sound_ai_range(number snd_type, float min_m, float max_m) // Global per-type clamp of the AI reach a sound takes at emitter start: reach = clamp(file max_ai_dist x snd_max_ai_distance_multiplier, min_m, max_m), keyed by the exact play-time type (snd_type.weapon_reload, snd_type.item_use, snd_type.monster_step...). A side <= 0 leaves that side alone, both <= 0 removes the entry. One value feeds the hearing query radius, every listener's cutoff and the power curve. Not serialized, set once per session.

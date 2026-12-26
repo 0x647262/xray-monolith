@@ -1,20 +1,10 @@
 #pragma once
 #include "r__dsgraph_types.h"
 #include "r__sector.h"
+#include "r_sun_ray.h"
 
 namespace sun
 {
-	struct ray
-	{
-		ray() = default;
-		ray(Fvector3 const& _P, Fvector3 const& _D): P(_P), D(_D)
-		{
-		}
-		~ray() = default;
-
-		Fvector3 D;
-		Fvector3 P;
-	};
 
 	struct cascade
 	{
