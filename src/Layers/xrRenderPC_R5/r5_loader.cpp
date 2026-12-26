@@ -1201,8 +1201,9 @@ struct R5LevelWarm
 
 			if (VK_FORMAT_UNDEFINED != sdepth)
 			{
-				//	Fvisual::Render draws the shadow pass from the slim position-only mesh when the level has one,
-				//	so that mesh's declaration is the one the shadow pipeline is keyed on.
+				//	Fvisual::Render and FProgressive::Render draw the shadow pass from the slim position-only mesh when
+				//	the level has one, so that mesh's declaration is the one the shadow pipeline is keyed on. A
+				//	tessellated pass is the exception: it draws from the full mesh.
 				const SDeclaration* shadow_decl = decl;
 				if (MT_NORMAL == V->Type || MT_PROGRESSIVE == V->Type)
 				{
@@ -1217,7 +1218,9 @@ struct R5LevelWarm
 					{
 						if (!E->passes[p])
 							continue;
-						r5_warm_pass(*E->passes[p], shadow_decl, 0, nullptr, sdepth, seen, false, queue, R5W_BASE);
+						SPass& P = *E->passes[p];
+						const bool tessellated = P.hs && P.hs->sh;
+						r5_warm_pass(P, tessellated ? decl : shadow_decl, 0, nullptr, sdepth, seen, false, queue, R5W_BASE);
 						++attempted;
 					}
 			}
