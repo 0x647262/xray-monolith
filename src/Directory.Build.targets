@@ -2,14 +2,14 @@
   <!-- Tracy profiler (3rd party\tracy, client built by 3rd party\tracy-proj\tracy.vcxproj) is switched on for:
          - any configuration when /p:XrProfiler=true is passed;
          - the profiled / verified PROJECT configurations. These are the names after the solution mapping in
-           engine-vs2026.sln: ProfiledDX11 / ProfiledVK for engine and render layers, Profiled (luabind) and
-           ProfiledNew (xrPhysics) for projects with their own profiled configuration, each with an -AVX twin,
-           Verified for libraries and VerifiedDX11 / VerifiedDX8 / VerifiedDX9 for xrEngine.
+           engine-vs2026.sln: every configuration whose name starts with Profiled (ProfiledDX11 for most projects,
+           Profiled for luabind, ProfiledNew for xrPhysics, each with an -AVX twin), Verified for libraries and
+           VerifiedDX11 / VerifiedDX8 / VerifiedDX9 for xrEngine.
        VerifiedDX11ASAN stays Tracy-free unless /p:XrProfiler=true is given. Every other configuration compiles no Tracy code.
        /p:TracyRemote=true lifts the localhost-only restriction of the Tracy listener. -->
   <PropertyGroup>
     <XrTracyActive Condition="'$(XrProfiler)'=='true'">true</XrTracyActive>
-    <XrTracyActive Condition="'$(XrTracyActive)'=='' and ('$(Configuration)'=='ProfiledDX11' or '$(Configuration)'=='ProfiledDX11-AVX' or '$(Configuration)'=='ProfiledVK' or '$(Configuration)'=='ProfiledVK-AVX' or '$(Configuration)'=='Profiled' or '$(Configuration)'=='Profiled-AVX' or '$(Configuration)'=='ProfiledNew' or '$(Configuration)'=='ProfiledNew-AVX' or '$(Configuration)'=='Verified' or '$(Configuration)'=='VerifiedDX11' or '$(Configuration)'=='VerifiedDX8' or '$(Configuration)'=='VerifiedDX9')">true</XrTracyActive>
+    <XrTracyActive Condition="'$(XrTracyActive)'=='' and ($(Configuration.StartsWith('Profiled')) or '$(Configuration)'=='Verified' or '$(Configuration)'=='VerifiedDX11' or '$(Configuration)'=='VerifiedDX8' or '$(Configuration)'=='VerifiedDX9')">true</XrTracyActive>
     <XrTracyDefines>XRCORE_PROFILER=1;TRACY_ENABLE;TRACY_ON_DEMAND</XrTracyDefines>
     <XrTracyDefines Condition="'$(TracyRemote)'!='true'">$(XrTracyDefines);TRACY_ONLY_LOCALHOST</XrTracyDefines>
   </PropertyGroup>
