@@ -43,7 +43,8 @@ void VK_ConstantBufferShadow::Write(u32 offset, const void* src, u32 bytes, LPCS
     //	A write of the bytes already there must not dirty the block: binders rewrite most constants every draw
     //	and each dirty block costs a ring upload. Bitwise, so -0 and NaN payloads compare as the GPU reads them.
     //	Only a write inside the bound block can be skipped; one past it goes through Access() so its log fires.
-    if (offset + bytes <= m_size && 0 == memcmp(m_data.data() + offset, src, bytes))
+    //	A block already marked changed uploads whatever this write holds, so the compare could save nothing.
+    if (!m_changed && offset + bytes <= m_size && 0 == memcmp(m_data.data() + offset, src, bytes))
         return;
     if (void* it = Access(offset, bytes, who))
         memcpy(it, src, bytes);
@@ -165,7 +166,8 @@ void VK_ConstantBufferShadow::set_bytes(R_constant* C, R_constant_load& L, const
 
     //	Value compare first: the bus rewrites every lane for every draw and a write that changes nothing must
     //	not re-upload the block. An out-of-block offset falls through so Access() logs it once and drops the write.
-    if (offset + size <= m_size)
+    //	Skipped on a block already marked changed, as in Write().
+    if (!m_changed && offset + size <= m_size)
     {
         const u8* cur = m_data.data() + offset;
         bool same = !copied || memcmp(cur, data, copied) == 0;
