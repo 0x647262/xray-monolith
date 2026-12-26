@@ -230,9 +230,9 @@ void CRender::HemiGrid::query(const Fvector& p, float reach, xr_vector<u32>& out
 //
 // Not warmed, deliberately: the UI apart from the 3D icons; the ssfx water override until its first draw
 // resolves it, because Target->s_ssfx_water is created lazily; the object mask of a model loaded before a
-// mod's mask came on, of mask particles, of hidden objects, and of a pass with a geometry or tessellation
-// stage. Models created after this walk are warmed by r5_prewarm_model; anything else first seen later
-// builds in-frame.
+// mod's mask came on, of mask particles, of hidden objects, of a 3DSS back lens, and of a pass with a geometry
+// or tessellation stage. Models created after this walk are warmed by r5_prewarm_model; anything else first seen
+// later builds in-frame.
 //
 // Threading: every pass walks on the thread that calls PrewarmPipelines (the level-load thread, straight
 // after Details->Load()), because shaders, passes, declarations and render-target formats are resolved
