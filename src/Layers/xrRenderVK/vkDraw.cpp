@@ -974,7 +974,9 @@ struct R5_DrawPrep
 //	Every CBackend / scope value LookupAndBindPipeline turns into the pipeline key (and its skip conditions), read in
 //	the same terms the key uses. Keep in step with that function: an input read there and not here would let the
 //	memo hide a change. What it does NOT read: the constant table (only on a pipeline-cache miss, for the layout; the
-//	key never names it, so a table change cannot change which pipeline the key finds), shader names (messages only).
+//	key never names it, so a table change cannot change which pipeline the key finds), shader names (messages only),
+//	r3_depth_clip (a console value, not draw state: a change in the middle of a recording may miss the draws that
+//	repeat the current inputs, and the next command buffer starts with the memo empty).
 void R5_DrawPrep::GatherPipeInputs(const CBackend& be, R5_PipeInputs& in)
 {
 	memset(&in, 0, sizeof(in));
@@ -1109,6 +1111,7 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 		key.color[i] = RenderScopeVK.ColorFormat(i);
 	key.depth = RenderScopeVK.DepthFormat();
 	key.samples = RenderScopeVK.Samples();
+	key.depth_clamp = r5_depth_clamp_key();
 
 	//	A batch's draws all carry the same key and the manager's answer is a pure function of it, so the
 	//	previous answer stands. This saves the lookup more than the bind: hashing the key byte by byte and

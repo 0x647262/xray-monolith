@@ -287,8 +287,8 @@ struct R5WarmQueue
 //	One key exactly as PrepareDrawVK builds it, from data available at load. The pass supplies the shader
 //	modules, the state object and the constant table; the visual the declaration; the caller the phase's
 //	formats. The remaining key fields are CBackend overrides that set_States seeds from the state object,
-//	plus the topology class: TRIANGLE for every level visual (Fvisual::Render and FTreeVisual::Render both
-//	issue D3DPT_TRIANGLELIST).
+//	the r3_depth_clip setting, and the topology class: TRIANGLE for every level visual (Fvisual::Render and
+//	FTreeVisual::Render both issue D3DPT_TRIANGLELIST).
 //
 //	Returns true when it queued a GetGraphics call (into q.items, or q.repeats for a pass-1 repeat).
 //	`skip_dup` false still records the key, so pass 1, which never skips, seeds the set the later passes
@@ -335,6 +335,7 @@ static bool r5_warm_pass(SPass& P, const SDeclaration* decl,
 		key.color[i] = (i < color_count) ? color[i] : VK_FORMAT_UNDEFINED;
 	key.depth = depth;
 	key.samples = VK_SAMPLE_COUNT_1_BIT;
+	key.depth_clamp = r5_depth_clamp_key();
 
 	const bool fresh = seen.insert(key).second;
 	if (!fresh && skip_dup)
@@ -398,6 +399,7 @@ static bool r5_warm_raw_pass(const R5PrewarmPassDesc& d, R5WarmSeen& seen, R5War
 		key.color[i] = (i < d.color_count) ? d.color[i] : VK_FORMAT_UNDEFINED;
 	key.depth = d.depth;
 	key.samples = VK_SAMPLE_COUNT_1_BIT;
+	key.depth_clamp = r5_depth_clamp_key();
 	if (!seen.insert(key).second)
 		return false;
 

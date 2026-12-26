@@ -761,6 +761,11 @@ bool VK_PipelineManager::PsoPlan::SetTopology(const VK_PipelineKey& key, const V
 	return true;
 }
 
+u32 r5_depth_clamp_key()
+{
+	return (0 == ps_r3_depth_clip && HWVK.has_depth_clamp) ? 1u : 0u;
+}
+
 //	Viewport, rasterization, multisample and depth-stencil state.
 void VK_PipelineManager::PsoPlan::SetRasterAndDepthState(const VK_PipelineKey& key)
 {
@@ -776,7 +781,9 @@ void VK_PipelineManager::PsoPlan::SetRasterAndDepthState(const VK_PipelineKey& k
 	rs.cullMode = VK_CULL_MODE_BACK_BIT;
 	rs.frontFace = R5_FRONT_FACE;
 	rs.lineWidth = 1.0f;
-	rs.depthClampEnable = VK_FALSE;
+	//	TRUE also turns near/far clipping off (no VkPipelineRasterizationDepthClipStateCreateInfoEXT is chained), which together
+	//	is D3D11's DepthClipEnable = FALSE.
+	rs.depthClampEnable = key.depth_clamp ? VK_TRUE : VK_FALSE;
 	rs.rasterizerDiscardEnable = VK_FALSE;
 	rs.depthBiasEnable = VK_FALSE;
 

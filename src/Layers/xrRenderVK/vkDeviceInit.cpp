@@ -1297,9 +1297,9 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 	//	- samplerMirrorClampToEdge: D3D's D3DTADDRESS_MIRRORONCE.
 	//	- shaderImageGatherExtended: Gather with non-constant/offset operands (HLSL
 	//	  GatherRed(sampler, uv, offset)) compiles to ImageGatherExtended.
-	//	- depthClamp: enabled when reported, but no pipeline sets depthClampEnable. D3D11 R4 never clears
-	//	  DepthClipEnable (dx10StateUtils.cpp, dx10StateCache.cpp, tss_def.cpp), so R5 shadow casters stay
-	//	  depth-clipped like DX11; turning clamp on would diverge.
+	//	- depthClamp: r3_depth_clip 0, where R4 clears DepthClipEnable on every rasterizer state
+	//	  (dx10StateManager::ApplyDepthClipOverride) and R5 sets depthClampEnable on every pipeline
+	//	  (r5_depth_clamp_key). At the default 1 both renderers clip everywhere, shadow casters included.
 	//	- fragmentStoresAndAtomics: pixel-shader UAV writes.
 	//	- robustImageAccess (Vulkan 1.3 core): out-of-bounds image access is well defined rather than UB;
 	//	  near-free, unlike robustBufferAccess.
@@ -1308,7 +1308,8 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 	s.f2.features.textureCompressionBC = s.supported.textureCompressionBC;
 	s.f2.features.shaderImageGatherExtended = s.supported.shaderImageGatherExtended;
 	has_shader_image_gather_extended = s.supported.shaderImageGatherExtended ? TRUE : FALSE;
-	s.f2.features.depthClamp = s.supported.depthClamp;
+	has_depth_clamp = s.supported.depthClamp ? TRUE : FALSE;
+	s.f2.features.depthClamp = has_depth_clamp;
 	has_multi_draw_indirect = s.supported.multiDrawIndirect ? TRUE : FALSE;
 	s.f2.features.multiDrawIndirect = s.supported.multiDrawIndirect;   // shadow groups: one vkCmdDrawIndexedIndirect per (pass, geometry)
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
