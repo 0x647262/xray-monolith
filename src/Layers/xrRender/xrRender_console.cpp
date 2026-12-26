@@ -1036,7 +1036,9 @@ public :
 		Msg("memory usage  mb \t \t video    \t managed      \t system \n");
 
 #if defined(USE_VK)
-		//	Vulkan has no pools: buffers and images are device-local, the textures' managed column is what the loader keeps in RAM.
+		//	Vulkan has no pools. As on DX11, the managed column holds the vertex and index buffers stats_manager counts (not the
+		//	level's static geometry) and the image bytes of the resource manager's textures. The textures' video column is the
+		//	texture registry's count, which includes those same images: the two overlap.
 		const stats_manager& stats = HWVK.stats_manager;
 		const float mb = 1.f / 1024 / 1024;
 		const float vb_video = stats.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_DEFAULT] * mb;
@@ -1051,7 +1053,10 @@ public :
 
 		const float textures_video = float(TexturesVK.SnapshotMemory().live_bytes) * mb;
 		const float textures_managed = float(m_base + m_lmaps) * mb;
-		Msg("textures          \t \t %f \t %f \t %f ", textures_video, textures_managed, 0.f);
+		if (textures_measured)
+			Msg("textures          \t \t %f \t %f \t %f ", textures_video, textures_managed, 0.f);
+		else
+			Msg("textures          \t \t %f \t unavailable \t %f ", textures_video, 0.f);
 
 		const float rt_video = float(RenderTargetsVK.SnapshotMemory().live_bytes) * mb;
 		Msg("R-Targets         \t \t %f \t %f \t %f ", rt_video, 0.f, 0.f);
