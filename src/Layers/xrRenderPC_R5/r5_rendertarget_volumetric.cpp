@@ -931,7 +931,7 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 	}
 }
 
-//	One light's volumetric cone: the census tallies, the opt-in gate, then either the lv
+//	One light's volumetric cone: the census tallies, the admission gate, then either the lv
 //	pass or the slice march, ending with the light accumulator and scissor restored.
 void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, CLight_R5* L)
 {
@@ -944,20 +944,19 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 		++af.n_vol_considered;
 		if (al.shadowed)
 			++af.n_vol_shadowed;
-		if (L->get_volumetric())
+		if (L->draws_volumetric_cone())
 			++af.n_vol_capable;
 	}
 	else
 	{
 		++af.n_vol_point_considered;
-		if (L->get_volumetric())
+		if (L->draws_volumetric_cone())
 			++af.n_vol_point_capable;
 	}
 	//	Admission, as R4: R4 reaches its volumetric cone from exactly one place, the shadowed-spot
 	//	block, so a light it never flagged shadowing gets no cone however its volumetric flag is set.
 	//	is_shadowing() is that term, a per-light configuration flag.
-	if (!(L->is_shadowing() && m_vol_spot_ready && L->get_volumetric() &&
-	      ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS)))
+	if (!(L->is_shadowing() && m_vol_spot_ready && L->draws_volumetric_cone()))
 		return;
 	//	Every arm below samples a depth map of this frame: the spot's own tile, or a point light's
 	//	rendered faces. A light without one draws nothing, so it must not bind (and clear) the cone

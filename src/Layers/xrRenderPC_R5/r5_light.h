@@ -191,8 +191,8 @@ private:
 	shared_str m_texture_name;
 	ref_texture m_texture;
 
-	//	Volumetric cone state, set by the IRender_Light virtuals below. Only designated lights (the player flashlight, some
-	//	lamps) get set_volumetric(true) from their config: a per-light opt-in.
+	//	Volumetric cone state, set by the IRender_Light virtuals below. Not every owner calls set_volumetric, so m_volumetric
+	//	alone does not say whether the light draws a cone: draws_volumetric_cone() does.
 	//	R4 initialises the distance to 0.1f, where it is the shadow projection's near plane; same default here.
 	float m_virtual_size = 0.1f;
 
@@ -373,9 +373,8 @@ public:
 		return get_LOD() > ps_r2_shadow_lod_min;
 	}
 	//	All three discard the caller's value as R4 does: storing the config value faithfully produces a visibly different game.
-	//	  * set_volumetric: R4 forces b TRUE for every light whenever ps_ssfx_volumetric.x > 0 (shipped at 1.0), so on R4
-	//	    essentially every light is volumetric. Honouring the per-light flag leaves a camp full of lamps with a single
-	//	    volumetric light, the player's torch.
+	//	  * set_volumetric: R4 forces b TRUE whenever ps_ssfx_volumetric.x > 0 (shipped at 1.0), so a call with false switches
+	//	    the cone on as well. An owner that never calls it keeps false; draws_volumetric_cone() covers R4's call for those.
 	//	  * set_volumetric_intensity: R4 ignores the argument and re-reads the global ps_ssfx_volumetric.y for every shadowed
 	//	    light each frame, so nothing is stored and the volumetric pass reads the global (r5_rendertarget_volumetric.cpp).
 	//	  * set_volumetric_distance: R4 pins 1.0 unconditionally, regardless of the config key.
@@ -519,7 +518,18 @@ public:
 	//	matches the budget the sets were built with. Called once per drawn face of an admitted shadowed POINT, or once with
 	//	INDIRECT_WHOLE for a spot or unshadowed point, per frame; gated on R2FLAG_GI before this is reached.
 	const xr_vector<Indirect>& gi_resolve_indirect(u32 slot = INDIRECT_WHOLE) const;
+	//	The stored flag, for the occlusion query of a spot, where R4 tests just that. Whether a cone is drawn is
+	//	draws_volumetric_cone().
 	bool get_volumetric() const { return m_volumetric; }
+	//	R4 draws the cone of a shadowed light whose flag is set while r2_volumetric_lights is on. For a shadowed point light,
+	//	light::export_ calls set_volumetric on all six faces every frame, and that setter forces the flag on while
+	//	ps_ssfx_volumetric.x > 0, so a campfire or a muzzle flash has a cone although its owner never asked for one. A spot
+	//	keeps what its owner set. Shadowing is the caller's test.
+	bool draws_volumetric_cone() const
+	{
+		return ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS) &&
+		       (m_volumetric || (POINT == m_type && ps_ssfx_volumetric.x > 0.f));
+	}
 	float get_volumetric_quality() const { return m_volumetric_quality; }
 	float get_volumetric_distance() const { return m_volumetric_distance; }
 	virtual bool get_hud_mode() { return m_hud; }
