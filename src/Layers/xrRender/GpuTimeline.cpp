@@ -144,7 +144,7 @@ namespace
 		float hub;
 		float gpu;
 		float task[task_count];
-		// Render thread blocked on GPU or swapchain progress: the frame-slot wait plus the swapchain image acquire
+		// Render thread blocked on the GPU or the swapchain, as the renderer reports it
 		float wait;
 		bool presented;
 	};
