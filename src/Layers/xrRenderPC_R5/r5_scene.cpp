@@ -952,8 +952,7 @@ void CRender::render_post_chain(const R5RenderFrame& ctx)
 		{
 			R5_PHASE(R5P_ssfx_taa);
 			//	An SVP frame resolves nothing: m_history_valid stays true across it, so TAA here would blend
-			//	the scope image against the main camera's rt_prev_color and overwrite rt_ssfx_taa and
-			//	rt_prev_color with it.
+			//	the scope image against the main camera's rt_prev_color and overwrite rt_prev_color with it.
 			if (!m_svp_frame && RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0.f)
 				Target->phase_ssfx_taa();
 		}

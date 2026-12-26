@@ -757,8 +757,8 @@ void CRenderTarget::create_gbuffer_targets()
 		    FS.exist(fn, "$game_shaders$", "r3\\ssfx_3dss_border", ".s"))
 			rt_ssfx_3dssmask.create("$user$3dssmask", m_out_width, m_out_height, D3DFMT_L8);
 	}
-	//	R4's registry aliases/size/format, see rt_ssfx_taa in r5_rendertarget.h. rt_ssfx_taa carries
-	//	R4's TAA data role (r2_RT_ssfx_taa_data), which R4 creates only under o.ssfx_core;
+	//	R4's registry aliases/size/format, see rt_ssfx_taa in r5_rendertarget.h. rt_ssfx_taa has R4's
+	//	TAA data name (r2_RT_ssfx_taa_data), which R4 creates only under o.ssfx_core;
 	//	rt_ssfx_accum is unconditional there too, like rt_ssfx_volumetric/rt_ssfx_rain.
 	if (RImplementation.o.ssfx_core)
 		rt_ssfx_taa.create(r2_RT_ssfx_taa_data, m_out_width, m_out_height, D3DFMT_A16B16G16R16F);

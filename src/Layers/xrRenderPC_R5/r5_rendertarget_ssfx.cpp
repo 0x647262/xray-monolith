@@ -449,9 +449,8 @@ BOOL CRenderTarget::ssfx_3dss_fix_init()
 //	without jitter and, with 3DSS on, the reticle meshes' silhouette under the mask shader.
 //	The upscaled-position pass reads the colour as s_fullres_hud (z > 0.05 = HUD pixel,
 //	position and depth replaced with the HUD's own); the 3DSS reticle and afterupscaling
-//	draws depth-test against the depth. TAA has already consumed rt_ssfx_taa this frame
-//	(E[1] reads it before this runs); only next frame's E[0] history read sees this pass's
-//	output instead of the TAA copy, which is R4's own behaviour.
+//	draws depth-test against the depth. TAA's E[0] has already read rt_ssfx_taa this frame;
+//	next frame's E[0] reads this pass's output as its history, as on R4.
 //	The scope is opened here with both clears even when nothing is queued - the target must
 //	be defined for the passes below.
 BOOL CRenderTarget::phase_ssfx_hudfull()
@@ -3321,10 +3320,10 @@ static R5Pass<> g_ssfxtaa_prep;
 //	has moved yet.
 static R5Pass<> g_ssfxtaa_resolve;
 static R5Pass<> g_ssfxtaa_sharp;
-//	Source lists only, drawn by the shared copy stage: [0] reads rt_ssfx_accum,
-//	[1] refreshes rt_prev_color from the PRE-sharpen resolve, between E[1] and
-//	E[2] (see phase_ssfx_taa at that copy).
-static R5Pass<STextureList*[2]> g_ssfxtaa_copy;
+//	Source list only, drawn by the shared copy stage: refreshes rt_prev_color
+//	from the PRE-sharpen resolve, between E[1] and E[2] (see phase_ssfx_taa at
+//	that copy).
+static R5Pass<> g_ssfxtaa_copy;
 
 BOOL CRenderTarget::ssfxtaa_init()
 {
@@ -3372,7 +3371,7 @@ BOOL CRenderTarget::ssfxtaa_init()
 	{
 		STextureList& list = *g_ssfxtaa_resolve.tex;
 		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_previous", rt_prev_color);
-		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_motion_vectors", rt_ssfx_taa);
+		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_motion_vectors", rt_ssfx_accum);
 		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_mv", rt_MotionVectors);
 		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_depth", rt_Position);
 		r5_bind_rt(list, g_ssfxtaa_resolve.table, "s_previous_depth", rt_ssfx_prevPos);
@@ -3397,22 +3396,17 @@ BOOL CRenderTarget::ssfxtaa_init()
 		//	"Debug" in R4's blender: dead in the deployed ssfx_taa_sharp.ps body; bound if present.
 	r5_bind_rt(*g_ssfxtaa_sharp.tex, g_ssfxtaa_sharp.table, "s_motion_vectors", rt_MotionVectors);
 
-		//	E[0]'s tail copy (R4's CopyResource(rt_ssfx_taa_data, rt_ssfx_accum),
-		//	rendertarget_phase_smaa.cpp): the shared "ssfx copy" shader/state/table with a source
-		//	list bound to rt_ssfx_accum.
+		//	The draw fallback of the resolve->history copy: the shared "ssfx copy"
+		//	shader/state/table with a source list bound to rt_ssfx_generic_temp.
 	r5_stage_ensure(m_ssfx_copy_ready, m_ssfx_copy_failed, [&] { return ssfx_copy_init(); });
 	if (m_ssfx_copy_ready)
 	{
 		R_constant* c_copy_img = g_ssfx_copy.table.get("s_image");
 		if (c_copy_img)
 		{
-			xr_delete(g_ssfxtaa_copy.tex[0]);
-			g_ssfxtaa_copy.tex[0] = xr_new<STextureList>();
-			r5_bind_tex(*g_ssfxtaa_copy.tex[0], *c_copy_img, rt_ssfx_accum->pTexture);
-
-			xr_delete(g_ssfxtaa_copy.tex[1]);
-			g_ssfxtaa_copy.tex[1] = xr_new<STextureList>();
-			r5_bind_tex(*g_ssfxtaa_copy.tex[1], *c_copy_img, rt_ssfx_generic_temp->pTexture);
+			xr_delete(g_ssfxtaa_copy.tex);
+			g_ssfxtaa_copy.tex = xr_new<STextureList>();
+			r5_bind_tex(*g_ssfxtaa_copy.tex, *c_copy_img, rt_ssfx_generic_temp->pTexture);
 		}
 	}
 
@@ -3433,36 +3427,25 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		//	Frame-start contract ("first frame contains no garbage", "reset... clear[s] history
 		//	correctly"): the same gate every temporal consumer here uses. Skipping the pass leaves
 		//	rt_scene as the combine stages left it: no TAA that frame, rather than a blend against
-		//	invalid rt_prev_color/rt_ssfx_taa.
+		//	invalid rt_prev_color/rt_ssfx_taa. The scene was still drawn with the camera jitter: a
+		//	sub-pixel offset for the one frame after a load, a menu or a reset.
 	if (!RImplementation.m_history_valid)
 		return FALSE;
 
 	RCache.set_VS(g_ssfxtaa_prep.vs);
 
-		//	E[0]: prepare -> rt_ssfx_accum, then copy into rt_ssfx_taa (R4's two-step shape; a
-		//	direct write would read and write the same resource in one draw, since s_ssfx_taa
-		//	reads LAST frame's value). All three full-resolution draws of this pass write every
-		//	pixel opaque through a blend-off, depth-off state with no discard in the mounted
-		//	bodies, so each opens through r5_open_overwrite (discard) instead of a zero clear.
+		//	E[0]: prepare -> rt_ssfx_accum, which E[1] samples. R4 copies it into its
+		//	rt_ssfx_taa_data first and samples the copy; the pixels are the same. It cannot go
+		//	straight into rt_ssfx_taa, which this draw reads (s_ssfx_taa, LAST frame's value).
+		//	All three full-resolution draws of this pass write every pixel opaque through a
+		//	blend-off, depth-off state with no discard in the mounted bodies, so each opens
+		//	through r5_open_overwrite (discard) instead of a zero clear.
 	r5_set_single_RT(rt_ssfx_accum->pRT, nullptr);
 	r5_open_overwrite(rt_ssfx_accum, "ssfx_taa prepare");
 	r5_set_pass(g_ssfxtaa_prep.state, g_ssfxtaa_prep.ps, "r5_ssfx_taa_prep", &g_ssfxtaa_prep.table,
 	            g_ssfxtaa_prep.tex);
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255));
-
-	if (!r5_ssfx_copy_direct(rt_ssfx_accum, rt_ssfx_taa))
-	{
-		//	The lists exist only when the copy stage came up; without them the
-		//	pass stops before it writes anything the pp chain reads.
-		if (!g_ssfxtaa_copy.tex[0] || !g_ssfxtaa_copy.tex[1])
-			return FALSE;
-		RCache.set_VS(g_comp_vs);
-		r5_set_single_RT(rt_ssfx_taa->pRT, nullptr);
-		r5_open_overwrite(rt_ssfx_taa, "ssfx_taa prep copy");
-		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table, g_ssfxtaa_copy.tex[0]);
-		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
-	}
 
 		//	E[1]: resolve. taa_src is the current-image pointer the later stages read: this pass
 		//	runs before the pp chain and SMAA, so it is always rt_scene, and E[2] sharpens straight
@@ -3509,13 +3492,15 @@ BOOL CRenderTarget::phase_ssfx_taa()
 		//	is told not to overwrite it this frame.
 	if (!r5_ssfx_copy_direct(rt_ssfx_generic_temp, rt_prev_color))
 	{
-		if (!g_ssfxtaa_copy.tex[1])
+		//	Not latched as a failed stage: the two targets share size and format, so the direct
+		//	copy only declines when there is no frame to draw into.
+		if (!g_ssfxtaa_copy.tex)
 			return FALSE;
 		RCache.set_VS(g_comp_vs);
 		r5_set_single_RT(rt_prev_color->pRT, nullptr);
 		r5_open_overwrite(rt_prev_color, "ssfx_taa resolve->history copy");
 		r5_set_pass(g_ssfx_copy.state, g_ssfx_copy.ps, "r5_ssfx_copy", &g_ssfx_copy.table,
-		            g_ssfxtaa_copy.tex[1]);
+		            g_ssfxtaa_copy.tex);
 		RCache.Render(D3DPT_TRIANGLELIST, 0, 1);
 	}
 	RImplementation.m_taa_history_fresh = TRUE;
