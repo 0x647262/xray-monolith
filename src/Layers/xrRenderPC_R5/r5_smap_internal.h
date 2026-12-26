@@ -99,7 +99,8 @@ inline const R5MdiFrame& r5_mdi_frame()
 
 //	Pass-level legality: no cl_LOD binder (set_LOD would write a per-draw constant) and an order-independent
 //	depth state (z test + write, LESS or LESSEQUAL), so reordering a group cannot change the depth result. A pass
-//	with no state at all is ineligible, never assumed legal.
+//	with no state at all is ineligible, never assumed legal. The cl_LOD test is also what keeps tessellated shadow
+//	passes out (their hull shader reads triLOD); vk_resolve_draw relies on that and always picks the slim mesh.
 inline u8 r5_mdi_pass_why(SPass* p)
 {
 	if (!p)
