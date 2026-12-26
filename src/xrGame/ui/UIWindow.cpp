@@ -258,7 +258,6 @@ void CUIWindow::Draw(float x, float y)
 
 void CUIWindow::Update()
 {
-	PROF_EVENT("CUIWindow::Update", PROF_CAT(UI));
 	CUIDialogWnd* TIR = CurrentGameUI() ? CurrentGameUI()->TopInputReceiver() : nullptr;
 
 	if (GetUICursor().IsVisible() || (TIR && !TIR->NeedCursor()))
