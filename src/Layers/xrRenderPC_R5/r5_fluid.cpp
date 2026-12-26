@@ -1027,6 +1027,7 @@ void r5_fluid_draw(u32 index)
 	RCache.set_VS(s_vs_raydata_back.svs);
 	RCache.set_States(s_t_raydata_back.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_raydata_back.ps, "r5_fluid_raydata_back");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&s_t_raydata_back.combined);
 	fluid_bind(s_t_raydata_back, {{"sceneDepthTex", scene_depth}});
 	RCache.set_Textures(s_t_raydata_back.tex);
@@ -1038,6 +1039,7 @@ void r5_fluid_draw(u32 index)
 	RCache.set_VS(s_vs_raydata_front.svs);
 	RCache.set_States(s_t_raydata_front.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_raydata_front.ps, "r5_fluid_raydata_front");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&s_t_raydata_front.combined);
 	fluid_bind(s_t_raydata_front, {{"sceneDepthTex", scene_depth}});
 	RCache.set_Textures(s_t_raydata_front.tex);
@@ -1050,6 +1052,7 @@ void r5_fluid_draw(u32 index)
 	RCache.set_VS(s_vs_raycast_quad.svs);
 	RCache.set_States(s_t_raydatacopy.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_raydatacopy.ps, "r5_fluid_raydatacopy");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&s_t_raydatacopy.combined);
 	fluid_bind(s_t_raydatacopy, {{"rayDataTex", s_rt_raydata->pTexture}});
 	RCache.set_Textures(s_t_raydatacopy.tex);
@@ -1061,6 +1064,7 @@ void r5_fluid_draw(u32 index)
 	RCache.set_VS(s_vs_edge_detect.svs);
 	RCache.set_States(s_t_edge.state);
 	RCache.set_PS((ID3DPixelShader*)s_t_edge.ps, "r5_fluid_edge_detect");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&s_t_edge.combined);
 	fluid_bind(s_t_edge, {{"rayDataTexSmall", s_rt_raydata_small->pTexture}});
 	RCache.set_Textures(s_t_edge.tex);
@@ -1092,6 +1096,7 @@ void r5_fluid_draw(u32 index)
 	RCache.set_VS(s_vs_raycast_quad.svs);
 	RCache.set_States(t_cast.state);
 	RCache.set_PS((ID3DPixelShader*)t_cast.ps, is_fire ? "r5_fluid_raycast_fire" : "r5_fluid_raycast_fog");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&t_cast.combined);
 	fluid_bind(t_cast, binds);
 	RCache.set_Textures(t_cast.tex);
@@ -1109,6 +1114,7 @@ void r5_fluid_draw(u32 index)
 	RCache.set_VS(s_vs_raycast_quad.svs);
 	RCache.set_States(t_copy.state);
 	RCache.set_PS((ID3DPixelShader*)t_copy.ps, is_fire ? "r5_fluid_raycastcopy_fire" : "r5_fluid_raycastcopy_fog");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&t_copy.combined);
 	fluid_bind(t_copy, binds);
 	RCache.set_Textures(t_copy.tex);

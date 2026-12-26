@@ -669,6 +669,9 @@ namespace
 	{
 		RCache.set_VS(p.vs->svs);
 		RCache.set_GS((ID3DGeometryShader*)p.gs->gs, p.name);
+		//	Not clear_GS_HS_DS: the simulation draws through its own geometry shader.
+		RCache.set_HS(nullptr);
+		RCache.set_DS(nullptr);
 		RCache.set_PS((ID3DPixelShader*)p.ps, p.name);
 		RCache.set_States(p.state);
 		RCache.set_Constants(&p.combined);

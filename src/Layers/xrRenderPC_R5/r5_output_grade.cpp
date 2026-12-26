@@ -341,6 +341,7 @@ void r5_output_grade_apply()
 	RCache.set_States(g_state);
 	RCache.set_VS(g_vs);
 	RCache.set_PS((ID3DPixelShader*)g_ps, "r5_output_grade_ps");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&g_table);
 	RCache.set_Textures(&g_tex_list);
 	// EPS is xrCore's 1e-5 constant, the same guard R4's gamma divide uses. Min/MaxConvertedValue are the DXGI

@@ -1286,6 +1286,7 @@ void CRenderTarget::phase_volumetric_sun()
 	RCache.set_States(pass.state);
 	RCache.set_VS(pass.vs);
 	RCache.set_PS((ID3DPixelShader*)pass.ps, "r5_volumetric_sun");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&pass.table);
 	RCache.set_Textures(pass.tex);
 	RCache.set_Geometry(g_vol_sun_geom);
@@ -1436,6 +1437,7 @@ void CRenderTarget::phase_volumetric_spot()
 	RCache.set_VS(g_vol_spot_combine.vs);
 	RCache.set_States(g_vol_spot_combine.state);
 	RCache.set_PS((ID3DPixelShader*)g_vol_spot_combine.ps, "r5_combine_vol_spot");
+	RCache.clear_GS_HS_DS();
 	RCache.set_Constants(&g_vol_spot_combine.table);
 	//	[m_lum_cur ^ 1], the SAME entry phase_composite reads. The flip happens in phase_luminance,
 	//	nested inside phase_bloom, which runs AFTER this pass, so here m_lum_cur still names the entry

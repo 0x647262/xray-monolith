@@ -133,6 +133,13 @@ ICF void CBackend::set_DS(ID3D11DomainShader* _ds, LPCSTR _n)
 	}
 }
 
+ICF void CBackend::clear_GS_HS_DS()
+{
+	set_GS(nullptr);
+	set_HS(nullptr);
+	set_DS(nullptr);
+}
+
 ICF void CBackend::set_CS(ID3D11ComputeShader* _cs, LPCSTR _n)
 {
 	if (cs != _cs)

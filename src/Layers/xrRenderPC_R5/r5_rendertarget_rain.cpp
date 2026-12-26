@@ -452,6 +452,7 @@ void CRenderTarget::phase_rain()
 		RCache.set_Geometry(g_rain_geom);
 		RCache.set_VS(vs);
 		RCache.set_PS((ID3DPixelShader*)ps, dbg);
+		RCache.clear_GS_HS_DS();
 		RCache.set_Constants(&table);
 		RCache.set_Textures(tex);
 		common_constants();
