@@ -156,6 +156,32 @@ void VK_ShaderCache::ComputeKey(
     r5_key_to_hex(key, outKey);
 }
 
+static const u64 R5_FILETIME_DAY = 24ull * 3600 * 10000000ull; // FILETIME ticks (100 ns)
+
+static u64 r5_filetime_ticks(const FILETIME& ft)
+{
+    return (u64(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// Marks a cached module as used: moves its write time to now once it is more than a day old, so the prune
+// (R5_SPV_PRUNE_MIN_AGE) counts from the last use and not from the compile, at one touch per file and day.
+// `written` is the time read from the handle the module was loaded through. Attribute access asks nothing of
+// the file's other openers and works on a read-only file; a refusal only leaves the old time, and the next
+// load tries again. Several threads touching one file all write the same thing.
+static void r5_spv_touch(LPCSTR path, const FILETIME& written)
+{
+    FILETIME now;
+    ::GetSystemTimeAsFileTime(&now);
+    if (r5_filetime_ticks(now) < r5_filetime_ticks(written) + R5_FILETIME_DAY)
+        return;
+    const HANDLE file = ::CreateFileA(path, FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (INVALID_HANDLE_VALUE == file)
+        return;
+    ::SetFileTime(file, nullptr, nullptr, &now);
+    ::CloseHandle(file);
+}
+
 // ---------------------------------------------------------------------------
 void* VK_ShaderCache::Load(LPCSTR cacheKey, u32& outSize)
 {
@@ -204,6 +230,8 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
         return nullptr;
     }
     const size_t got = fread(data, 1, (size_t)fileSize, f);
+    FILETIME written;
+    const bool haveWritten = 0 != ::GetFileTime((HANDLE)_get_osfhandle(_fileno(f)), nullptr, nullptr, &written);
     fclose(f);
 
     if (got != (size_t)fileSize)
@@ -253,6 +281,9 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
         xr_free(data);
         return nullptr;
     }
+
+    if (haveWritten)
+        r5_spv_touch(cachePath, written);
 
     // Hand back the SPIR-V alone, at the start of the allocation the caller will xr_free.
     memmove(data, payload, header.size);
@@ -1264,12 +1295,13 @@ bool VK_ShaderCache::OnRecipeThread()
 //     identity and option fingerprint (any other file is discarded whole by r5_manifest_load_locked) and
 //     entries are only added, so it names every module the current key has loaded or compiled, and the
 //     finished pass has just added every recipe's;
-//   - its write time is at least 14 days old: the release and profiled exes share this directory with
-//     different keys, and a rollback must still find its files; a file Store wrote moments ago is never
-//     eligible.
+//   - its write time is at least 14 days old, which means not loaded for about that long: Store sets it and
+//     Load moves it forward (r5_spv_touch). The release and profiled exes share this directory with
+//     different keys, and a rollback or a return to another mod profile must still find its files; a file
+//     Store wrote moments ago is never eligible.
 // A cancelled pass, or an empty or unloaded manifest, prunes nothing: the referenced set would be
 // incomplete.
-static const u64 R5_SPV_PRUNE_MIN_AGE = 14ull * 24 * 3600 * 10000000ull; // FILETIME ticks (100 ns)
+static const u64 R5_SPV_PRUNE_MIN_AGE = 14 * R5_FILETIME_DAY;
 
 static bool r5_spv_file_key(LPCSTR name, u64& outKey)
 {
@@ -1323,7 +1355,7 @@ static void r5_prune_spv_cache()
 
     FILETIME nowFt;
     ::GetSystemTimeAsFileTime(&nowFt);
-    const u64 now = (u64(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime;
+    const u64 now = r5_filetime_ticks(nowFt);
 
     u32 scanned = 0, referencedKept = 0, tooNew = 0, removed = 0, failed = 0;
     u64 removedBytes = 0;
@@ -1344,7 +1376,7 @@ static void r5_prune_spv_cache()
             ++referencedKept;
             continue;
         }
-        const u64 written = (u64(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        const u64 written = r5_filetime_ticks(fd.ftLastWriteTime);
         if (written > now || now - written < R5_SPV_PRUNE_MIN_AGE)
         {
             ++tooNew;

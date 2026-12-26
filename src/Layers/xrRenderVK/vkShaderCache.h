@@ -54,7 +54,9 @@ class VK_ShaderCache
 {
 public:
     // Try to load cached SPIR-V for the given key. Returns nullptr on miss.
-    // Caller must free the returned buffer with xr_free().
+    // Caller must free the returned buffer with xr_free(). A hit on a file whose
+    // write time is over a day old moves that time to now, which is what the
+    // prune (see StartRecipeWarm) reads as last use.
     static void* Load(LPCSTR cacheKey, u32& outSize);
 
     // Store SPIR-V bytecode in the disk cache. The file is a small header (magic,
@@ -209,9 +211,9 @@ public:
     // line per pass. The thread never touches the Vulkan device.
     //
     // A pass that ran to the end also prunes shaders_cache\vk\ on the same thread: a <16 hex>.spv that the
-    // manifest does not reference and whose write time is more than 14 days old is deleted (the release and
-    // profiled exes share the directory, so recent files stay for a rollback). One DedicatedOnly line reports
-    // what went.
+    // manifest does not reference and whose write time is more than 14 days old, so no Load in about that
+    // time, is deleted (the release and profiled exes share the directory, so files in use stay for a
+    // rollback). One DedicatedOnly line reports what went.
     static void StartRecipeWarm(VK_RecipeCompileFn compile);
 
     // TRUE on the recipe thread, FALSE everywhere else. The compiler asks it to
