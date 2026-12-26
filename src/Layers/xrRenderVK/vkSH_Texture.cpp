@@ -1791,6 +1791,7 @@ void CTexture::Unload()
 	TexturesVK.Release(pSurface);
 	pSurface = nullptr;
 
+	flags.MemoryUsage = 0;
 	flags.bLoaded = FALSE;
 	desc_cache = nullptr;
 	desc.Width = 0;

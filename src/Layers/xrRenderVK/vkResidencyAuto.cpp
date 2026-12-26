@@ -2453,8 +2453,8 @@ void r5_vk_residency_tick()
 		else
 			++r5_vk_demotion_publishes;
 		t->surface_set((ID3DBaseTexture*)c.candidate);
-		// The footprint the budget/eviction accounting reads (_GetMemoryUsage, _DumpMemoryUsage,
-		// EvictStalledTextures) must follow the resident image, not the size it first loaded at.
+		// The footprint the memory reports read (_GetMemoryUsage, _DumpMemoryUsage, EvictStalledTextures'
+		// log line) must follow the resident image, not the size it first loaded at.
 		t->flags.MemoryUsage = c.mem_usage;
 		t->invalidate_desc_cache();
 		TexturesVK.Release(c.candidate);
