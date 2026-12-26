@@ -57,8 +57,8 @@
 //
 //	R5 keeps a device-local mirror of the latest submitted pre-grade frame (s_mirror_pregrade), refreshed
 //	by r5_screenshot_mirror_update_pregrade() in CRenderDeviceRenderR5::End() only on frames something
-//	wants it (r5_screenshot_mirror_wanted(): an armed async latch, a queued screenshot, the main
-//	menu's save-game thumbnail settle window, or a running demo_record), so steady-state gameplay
+//	wants it (r5_screenshot_mirror_wanted(): an armed async latch, a queued screenshot, a save-game
+//	thumbnail the main menu is about to take, or a running demo_record), so steady-state gameplay
 //	records no copy. ScreenshotImpl and TakeScreenshotImpl (main thread) and ScreenshotAsyncEnd (its
 //	caller's thread) read the mirror synchronously, at call time, through a standalone one-shot command buffer
 //	(HWVK.upload_pool + the upload timeline semaphore, the API the load-time uploads use): no parking, no
@@ -77,10 +77,11 @@
 //	runs against it (r5_screenshot_service_pending). The captured frame is the one being presented when
 //	the key was handled or the next one, never an older one. Screenshot() called off the main thread and
 //	every TakeScreenshot() queue as well: scripts also run on the game task beside End(), where only the
-//	locked queue may be touched. A save-game thumbnail taken with the menu open does not queue: its
-//	settle window is visible to the renderer through the main menu's flag, so the mirror is already
-//	current when CMainMenu::OnFrame calls Screenshot(). With the menu closed (quicksave, autosave,
-//	console `save`) it queues like any other request. demo_record does not queue, see
+//	locked queue may be touched. A save-game thumbnail runs at the call, with the menu open or closed:
+//	the renderer sees the main menu's pending flag and mirrors the frames in between, so the mirror is
+//	current when CMainMenu::OnFrame calls Screenshot(). That matters because the same OnFrame removes the
+//	level or shows the console again, and a later frame would hold that. Only when no frame was presented
+//	in between (minimized window) does it queue. demo_record does not queue either, see
 //	r5_demo_record_active().
 //
 //	WRITERS. D3DX11SaveTextureToMemory has no Vulkan counterpart and the engine has no
@@ -550,18 +551,17 @@ bool r5_demo_record_active()
 }
 
 //	TRUE when this frame's pre-grade copy has a reader: an armed async latch (it copies out of the
-//	mirror in the same End()), a queued request awaiting a mirror, a running demo_record,
-//	or the main menu's save-game thumbnail settle window. The renderer sees that window through
-//	IMainMenu as "menu active but not skipping scene rendering" (CMainMenu::Screenshot() sets the flag
-//	before re-adding the level for a settle frame; CMainMenu::OnFrame clears it in the call that invokes
-//	Screenshot()), so the settle frames are mirrored and the mirror is current when the synchronous call
-//	arrives.
+//	mirror in the same End()), a queued request awaiting a mirror, a running demo_record, or a save-game
+//	thumbnail the main menu is about to take. CMainMenu::Screenshot() sets that flag, with the menu open
+//	or closed, and hides the console; CMainMenu::OnFrame clears it a frame or two later in the call that
+//	invokes Screenshot() and shows the console again. Mirroring the frames in between makes the mirror
+//	current for that call, so the thumbnail holds a frame without the console.
 bool r5_screenshot_mirror_wanted()
 {
 	if (s_async_latch_pending || r5_screenshot_queued() || r5_demo_record_active())
 		return true;
 	IMainMenu* menu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
-	return menu && menu->IsActive() && !menu->CanSkipSceneRendering();
+	return menu && menu->SaveScreenshotPending();
 }
 
 //	TRUE when a synchronous reader can take s_mirror_pregrade now and get the frame on screen. Main
