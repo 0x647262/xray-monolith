@@ -34,11 +34,14 @@
 // frame-loop rule "the current worker only waits on GPU submission it already made" does not apply, but
 // no-lock-across-a-wait does.
 // ---------------------------------------------------------------------------
-// Returns true when nothing further is owed to the request (task enqueued, or the texture is already
-// loaded / inside Load()); false when it was dropped (admission gated off, Device not ready, or a stale
-// pending entry exists). Callers that merely bind again later (create, apply_load) may ignore it;
-// CTexture::surface_get_for_bind restores its consumed evicted marker on false. `evicted_reload` only
-// labels the wait diagnostics of profiled builds.
+// Returns true when a task was enqueued, or the texture is already loaded or inside Load(). That does not promise an
+// image: while CTexture::Unload tears the texture down the answer is true as well (bLoaded or bLoading is still set)
+// and nothing loads it, so the caller has to ask again at its next bind or frame. A caller that used up state for its
+// request must hold m_ram_materializing across the call, which keeps the teardown out; CTexture::surface_get_for_bind
+// does, and restores its consumed evicted marker on false.
+// Returns false when the request was dropped (admission gated off, Device not ready, or a stale pending entry exists).
+// Callers that merely bind again later (create, apply_load) may ignore the result. `evicted_reload` only labels the
+// wait diagnostics of profiled builds.
 bool r5_texture_task_admit_load(CTexture* t, bool evicted_reload = false);
 void r5_texture_tasks_resume();
 void r5_texture_tasks_stop_and_wait();
@@ -56,6 +59,8 @@ bool r5_texture_task_pending(CTexture* t);
 // vk_wait_for_load_to_settle. A load whose task no worker has started yet is run on the calling thread
 // instead of waiting for the pool to reach it (the task then no-ops when dequeued); a load already inside
 // Load() on a worker is waited out. Never runs a load for a stale epoch or while admission is stopped.
+// An Unload() that holds bLoading is waited out too; the texture can then be left without an image until a later
+// bind loads it.
 // The caller must own a reference to `t`. allow_inline_load = false keeps the plain wait, for callers
 // inside state that Load() itself updates.
 void r5_texture_wait_loading(CTexture* t, bool allow_inline_load = true);

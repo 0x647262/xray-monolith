@@ -1754,11 +1754,15 @@ void CTexture::Unload()
 	//	the claim is what makes them cooperate with a concurrent bind. Released at the tail; nothing below
 	//	re-enters the materialisation path.
 	ram_materializing_claim(m_ram_materializing);
-	//	A bind's evicted-texture reload holds this claim while it admits a load task, and that admission can
-	//	land after the wait above passed. The claim now excludes any further one, so this second wait drains
-	//	the last task before teardown starts. Load() only tries for the claim (surface_get_for_bind) and goes on
-	//	without it, so waiting on Load() here cannot deadlock.
-	while (flags.bLoading || r5_texture_task_pending(this))
+	//	CLAIM bLoading too, as DX11's Unload does, so no Load() runs during the teardown. A task admitted since the wait
+	//	above (a bind's evicted-texture reload, or a create on another thread) is drained first, and a Load() that still
+	//	gets in before the claim is waited out by it. While the claim is held Load() returns at once; the next bind
+	//	asks again.
+	//	Load() only tries for m_ram_materializing, and nobody else who holds that waits for bLoading, so this order
+	//	cannot deadlock.
+	while (r5_texture_task_pending(this))
+		SwitchToThread();
+	for (bool idle = false; !flags.bLoading.compare_exchange_weak(idle, true); idle = false)
 		SwitchToThread();
 	VK_TexturePayload* payload = nullptr;
 	{
@@ -1804,6 +1808,8 @@ void CTexture::Unload()
 	//	starts its own backoff clean rather than inheriting an unrelated earlier failure's attempt count.
 	r5_texture_retry_clear(this);
 
+	//	Both before r5_vk_residency_unload_end: its lock is held by the publisher while it waits for these two flags.
+	flags.bLoading.store(false, std::memory_order_release);
 	ram_materializing_release(m_ram_materializing);
 
 	//	Clear the Unloading marker set at the top: a request landing after this point re-validates
