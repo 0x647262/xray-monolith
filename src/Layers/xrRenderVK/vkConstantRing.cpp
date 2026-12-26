@@ -199,6 +199,15 @@ void VK_ConstantRing::Grow()
 
 	HWVK.RegisterStaticBuffer(old_buffer, old_alloc);
 	HWVK.DestroyStaticBuffer(old_buffer);
+#if XR_PROFILER_ENABLED
+	if (xrProfiler::IsConnected())
+	{
+		char msg[256];
+		xr_sprintf(msg, "ConstantRing grew %llu KB -> %llu KB per frame",
+		           (unsigned long long)(old_slice / 1024), (unsigned long long)(slice_size / 1024));
+		PROF_MSG_C(msg, 0xFFA040);
+	}
+#endif
 	RendererLog(ELogCategory::Descriptor, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    "VK_ConstantRing: grew %llu KB -> %llu KB per frame", old_slice / 1024,
 	    slice_size / 1024);
@@ -270,6 +279,14 @@ BOOL VK_ConstantRing::EnsureSpill(VkDeviceSize need)
 	HWVK.SetObjectName(VK_OBJECT_TYPE_BUFFER, u64(uintptr_t(spill_buffer)), "constant ring spill");
 	spill_mapped = (u8*)ai.pMappedData;
 	spill_size = want;
+#if XR_PROFILER_ENABLED
+	if (xrProfiler::IsConnected())
+	{
+		char msg[256];
+		xr_sprintf(msg, "ConstantRing spill buffer %llu KB", (unsigned long long)(spill_size / 1024));
+		PROF_MSG_C(msg, 0xFF6040);
+	}
+#endif
 	//	spill_cursor tracks position within `spill_buffer`, which just
 	//	became a brand-new, entirely unused buffer, so it restarts at 0.
 	spill_cursor = 0;

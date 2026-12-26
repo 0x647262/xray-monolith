@@ -622,10 +622,11 @@ void CDetailManager::Render()
     PROF_EVENT("Render details", PROF_CAT(Rendering));
 
 #ifndef _EDITOR
-    if (0 == dtSlots)
+    if (0 == dtSlots || !psDeviceFlags.is(rsDetails))
+    {
+        PROF_PLOT("grass blades", 0); // without a sample the plot keeps its last value
         return;
-    if (!psDeviceFlags.is(rsDetails))
-        return;
+    }
 #endif
 
     xrCriticalSectionGuard render_guard(m_render_guard);
@@ -634,6 +635,21 @@ void CDetailManager::Render()
     // On a frame after a menu or Alt-Tab gap, MT_CALC skips because m_frame_rendered
     // lags behind dwFrame by more than one.
     PrepareVisibility();
+
+#if XR_PROFILER_ENABLED
+    // What the main view is about to draw. Shadow passes call hw_Render directly and do not come through here
+    if (::xrProfiler::IsConnected() && RImplementation.phase == CRender::PHASE_NORMAL)
+    {
+        u32 blades = 0;
+        if (RImplementation.is_sector_visible(RImplementation.pOutdoorSector))
+        {
+            for (const vis_list& list : m_visibles)
+                for (const VisibleSlotList& vis : list)
+                    blades += vis.total_items();
+        }
+        PROF_PLOT("grass blades", blades);
+    }
+#endif
 
     RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
     g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 1.0f;

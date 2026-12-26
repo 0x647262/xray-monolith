@@ -33,6 +33,7 @@
 #include "../xrRenderVK/vkResidency.h" // r5_vk_residency_resume/_stop_and_wait/_tick
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkDraw.h"
+#include "../xrRenderVK/vkDrawTimer.h"
 // DEV: the CResourceManager accessor the shared layer reaches through, so the standard-binder attach consults
 // the same per-renderer setup list CBlender_Compile::SetMapping walks.
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -502,6 +503,14 @@ static void r5_reset_episode_emit(ER5ResetPhase phase, u32 ordinal, u64 entry_ti
 // r5_loader.cpp: ends the per-model pipeline builds and forgets their memo.
 void r5_model_warm_reset_seen();
 
+#if XR_PROFILER_ENABLED
+//	Per-frame diagnostic drains owned by the modules they describe, read by PlotFrameTelemetry.
+void r5_vk_take_desc_push_diag(u64& pushed, u64& baseline, u64& calls);                                    // vkDraw.cpp
+void r5_vk_take_prepare_memo_diag(u64& pipe_hits, u64& pipe_full, u64& dyn_hits, u64& dyn_full);            // vkDraw.cpp
+void r5_smap_take_hoist_diag(u64& direct_draws, u64& set_element, u64& demand_draws, u64& demand_touches); // r5_smap.cpp
+u64 r5_detail_take_ring_bytes();    // r5_detail_manager_vs.cpp
+u32 r5_vol_take_point_cone_faces(); // r5_rendertarget_volumetric.cpp
+#endif
 
 //	pureAppActivate/pureAppDeactivate: the display-mode fullscreen is a plain ChangeDisplaySettingsEx(CDS_FULLSCREEN)
 //	switch with no DXGI exclusive-mode machinery, so nothing hands the desktop back when the player Alt-Tabs
@@ -1324,6 +1333,221 @@ public:
 		return true;
 	}
 
+#if XR_PROFILER_ENABLED
+	//	Per-frame Tracy plots (VK/*), emitted once at the end of End() after EndFrame, so the submit/present edge
+	//	ticks are this frame's. The per-frame counters are drained every frame so they never carry over into the
+	//	first connected frame; every other query (VMA budget, residency telemetry, which takes its owner lock) runs
+	//	only while a viewer is connected. edge_wait/acquire/submit are filled whenever
+	//	RenderDebug::Enabled() or xrProfiler::IsConnected() (VK_FrameLoop).
+	//	`offscreen`: a second viewport (scope) frame. It is plotted like any other, except for the acquire and present
+	//	times, since it does neither. CRenderDevice::End marks it with the plot "second viewport frame".
+	static void PlotFrameTelemetry(bool offscreen)
+	{
+		static bool s_plots_configured = false;
+		if (!s_plots_configured)
+		{
+			s_plots_configured = true;
+			using xrProfiler::PlotFormat;
+			PROF_PLOT_CONFIG("VK/VRAM Usage", PlotFormat::Memory, false, true, 0);
+			PROF_PLOT_CONFIG("VK/VRAM Target", PlotFormat::Memory, true, false, 0);
+			PROF_PLOT_CONFIG("VK/VRAM Raw Budget", PlotFormat::Memory, true, false, 0);
+			PROF_PLOT_CONFIG("second viewport frame", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("draws", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("polys", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/PSO Misses", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/PushDescriptor Calls", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Set0 Fallback Allocs", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Barriers (Barrier2)", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Render Scopes", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Undefined Transitions", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Descriptor Push Skipped %", PlotFormat::Percentage, false, false, 0);
+			PROF_PLOT_CONFIG("VK/Ring Grass Reserved", PlotFormat::Memory, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Ring Constants", PlotFormat::Memory, false, true, 0);
+			PROF_PLOT_CONFIG("VK/ConstantRing Slice", PlotFormat::Memory, true, false, 0);
+			PROF_PLOT_CONFIG("VK/ConstantRing Spill", PlotFormat::Memory, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Staging Uploaded", PlotFormat::Memory, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Staging Capacity", PlotFormat::Memory, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Lights Point", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Lights Spot", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Lights Shadowing", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Lights Dropped No Casters", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Lights Dropped Occluded", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Spot Shadow Maps", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Point Shadow Lights", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Point Shadow Faces", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Cone Point Faces", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Residency Pending Workers", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Residency Promotions", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Residency Demotions", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Residency Emergency Evictions", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Wait (ms)", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Acquire (ms)", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Submit (ms)", PlotFormat::Number, false, true, 0);
+			//	Present path (async by default, -vksyncpresent opts out): Wait is the render thread's block on the
+			//	previous frame's present job, CPU the time inside vkQueuePresentKHR (when async, on the worker and for
+			//	the previous present).
+			PROF_PLOT_CONFIG("VK/Present Wait (us)", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Present CPU (us)", PlotFormat::Number, false, true, 0);
+			//	Counts drained from a per-frame counter, filled like the other per-frame counts.
+			PROF_PLOT_CONFIG("VK/Desc Buffer Writes Pushed", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Desc Buffer Writes Baseline", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Desc Buffer Push Calls", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Prepare Pipe Memo Hits", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Prepare Pipe Full", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Prepare Dyn Memo Hits", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Prepare Dyn Full", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/PSO L1 Misses", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Desc Way Switches", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Desc Way Misses", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Desc Way Evictions", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("VK/Desc Partial Walks", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Draw Timer Mode", PlotFormat::Number, true, false, 0);
+			PROF_PLOT_CONFIG("R5/Constant Table Switches", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Constant Handlers Run", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Constant Entries Skipped", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Constant Plan Builds", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Smap Direct Draws", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Smap SetElement Calls", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Smap Demand Draws", PlotFormat::Number, false, true, 0);
+			PROF_PLOT_CONFIG("R5/Smap Demand Touches", PlotFormat::Number, false, true, 0);
+		}
+
+		const vkGpuProfiler::FrameCounters c = vkGpuProfiler::TakeFrameCounters();
+		const u64 staging_uploaded = HWVK.StagingTakeAcquiredBytes();
+		u64 desc_pushed = 0, desc_baseline = 0, desc_calls = 0;
+		r5_vk_take_desc_push_diag(desc_pushed, desc_baseline, desc_calls);
+		u64 memo_pipe_hits = 0, memo_pipe_full = 0, memo_dyn_hits = 0, memo_dyn_full = 0;
+		r5_vk_take_prepare_memo_diag(memo_pipe_hits, memo_pipe_full, memo_dyn_hits, memo_dyn_full);
+		u64 smap_direct = 0, smap_set_element = 0, smap_demand_draws = 0, smap_demand_touches = 0;
+		r5_smap_take_hoist_diag(smap_direct, smap_set_element, smap_demand_draws, smap_demand_touches);
+		const R5_ConstantSwitchCounters cs = r5_take_constant_switch_counters();
+		const R5_DrawCacheDiag draw_cache = r5_vk_take_draw_cache_diag();
+		r5_draw_timer_frame(xrProfiler::IsConnected());
+		const u64 ring_grass = r5_detail_take_ring_bytes();
+		const u32 point_cone_faces = r5_vol_take_point_cone_faces();
+		//	Taken like the counters, so that a menu or loading frame plots zeroes and not the last level's figures. The
+		//	rs_stats screen has read them by now.
+		const R5FrameStats stats = RImplementation.frame_stats;
+		RImplementation.frame_stats = R5FrameStats();
+		//	False until a connected frame has seen the residency totals, so that the first sample after a viewer connects is
+		//	0 and not everything since launch.
+		static bool s_residency_seen = false;
+		if (!xrProfiler::IsConnected())
+		{
+			s_residency_seen = false;
+			return;
+		}
+
+		// Geometry / draws
+		PROF_PLOT("draws", RCache.stat.calls);
+		PROF_PLOT("polys", RCache.stat.polys);
+
+		// Pipeline / state
+		PROF_PLOT("VK/PSO Misses", c.pso_misses);
+		PROF_PLOT("VK/PushDescriptor Calls", c.push_descriptors);
+		PROF_PLOT("VK/Set0 Fallback Allocs", c.set0_fallback_allocs);
+		PROF_PLOT("VK/Barriers (Barrier2)", c.barriers);
+		PROF_PLOT("VK/Render Scopes", c.render_scopes);
+		PROF_PLOT("VK/Undefined Transitions", c.undefined_transitions);
+		const u64 total_desc = c.desc_push_none + c.desc_push_buffers + c.desc_push_all;
+		PROF_PLOT_F("VK/Descriptor Push Skipped %", total_desc ? 100.0 * double(c.desc_push_none) / double(total_desc) : 0.0);
+		//	Narrowed buffer pushes: Baseline is what a whole-leading-run push would have written on the same draws.
+		PROF_PLOT("VK/Desc Buffer Writes Pushed", desc_pushed);
+		PROF_PLOT("VK/Desc Buffer Writes Baseline", desc_baseline);
+		PROF_PLOT("VK/Desc Buffer Push Calls", desc_calls);
+		//	PrepareDrawVK memo: Full should track pass runs, Hits the draws inside them.
+		PROF_PLOT("VK/Prepare Pipe Memo Hits", memo_pipe_hits);
+		PROF_PLOT("VK/Prepare Pipe Full", memo_pipe_full);
+		PROF_PLOT("VK/Prepare Dyn Memo Hits", memo_dyn_hits);
+		PROF_PLOT("VK/Prepare Dyn Full", memo_dyn_full);
+		//	Caches behind the memo. Evictions alone argue for more ways: a first use is also a miss.
+		PROF_PLOT("VK/PSO L1 Misses", draw_cache.l1_misses);
+		PROF_PLOT("VK/Desc Way Switches", draw_cache.way_switches);
+		PROF_PLOT("VK/Desc Way Misses", draw_cache.way_misses);
+		PROF_PLOT("VK/Desc Way Evictions", draw_cache.way_evictions);
+		PROF_PLOT("VK/Desc Partial Walks", draw_cache.partial_walks);
+		//	set_Constants: Skipped is the table walk saved by the plan.
+		PROF_PLOT("R5/Constant Table Switches", cs.switches);
+		PROF_PLOT("R5/Constant Handlers Run", cs.handlers_run);
+		PROF_PLOT("R5/Constant Entries Skipped", cs.entries_skipped);
+		PROF_PLOT("R5/Constant Plan Builds", cs.plan_builds);
+		//	Shadow caster loops: draws vs set_Element actually issued, stamps vs touches actually issued.
+		PROF_PLOT("R5/Smap Direct Draws", smap_direct);
+		PROF_PLOT("R5/Smap SetElement Calls", smap_set_element);
+		PROF_PLOT("R5/Smap Demand Draws", smap_demand_draws);
+		PROF_PLOT("R5/Smap Demand Touches", smap_demand_touches);
+
+		// Constant ring. End() runs before the next frame's OnFrameBegin resets the cursor, so cursor and spill_used
+		// still hold this frame's fill. The two plots add up to it. Constants is everything but instanced blades: uniform
+		// blocks, bone palettes and the blades of a shader that reads them as a uniform array. A frame that was never
+		// submitted leaves its blades to the next one, hence the test.
+		const u64 ring_used = ConstantRingVK.cursor + ConstantRingVK.spill_used;
+		PROF_PLOT_MEM("VK/Ring Grass Reserved", ring_grass);
+		PROF_PLOT_MEM("VK/Ring Constants", ring_used > ring_grass ? ring_used - ring_grass : 0);
+		PROF_PLOT_MEM("VK/ConstantRing Slice", ConstantRingVK.slice_size);
+		PROF_PLOT_MEM("VK/ConstantRing Spill", ConstantRingVK.spill_used);
+
+		// Light and shadow load, written once per scene frame by phase_accumulate. Point/Spot count lights
+		// that were accumulated. Shadowing counts every shadow-requesting light that passed the screen culls,
+		// including spots dropped afterwards for having no casters or being occlusion-hidden; those never reach
+		// Point/Spot, and the two Dropped plots count them (whole lights; point lights are never dropped, only
+		// individual faces). Spot Shadow Maps is spot only; point lights are in Point Shadow Lights (at least one
+		// cube face captured) and Point Shadow Faces (faces captured, up to 6 per light).
+		PROF_PLOT("VK/Lights Point", stats.l_point);
+		PROF_PLOT("VK/Lights Spot", stats.l_spot);
+		PROF_PLOT("VK/Lights Shadowing", stats.l_shadowing);
+		PROF_PLOT("VK/Lights Dropped No Casters", stats.l_spot_dropped_no_casters);
+		PROF_PLOT("VK/Lights Dropped Occluded", stats.l_spot_dropped_occluded);
+		PROF_PLOT("VK/Spot Shadow Maps", stats.l_smap_rendered);
+		PROF_PLOT("VK/Point Shadow Lights", stats.l_point_smap_lights);
+		PROF_PLOT("VK/Point Shadow Faces", stats.l_point_smap_faces);
+		//	Volumetric cones of point lights: one draw per face, so cost per face = 'vol/cone point' over this.
+		PROF_PLOT("VK/Cone Point Faces", point_cone_faces);
+
+		// VRAM / residency
+		u64 target = 0, usage = 0, raw_budget = 0, staging_current = 0;
+		if (HWVK.DeviceLocalStreamingBudget(target, usage, &raw_budget, nullptr, nullptr, nullptr, nullptr, nullptr,
+		                                    &staging_current))
+		{
+			PROF_PLOT_MEM("VK/VRAM Usage", usage);
+			PROF_PLOT_MEM("VK/VRAM Target", target);
+			PROF_PLOT_MEM("VK/VRAM Raw Budget", raw_budget);
+			PROF_PLOT_MEM("VK/Staging Capacity", staging_current);
+		}
+		PROF_PLOT_MEM("VK/Staging Uploaded", staging_uploaded);
+		VK_ResidencyTelemetry rt;
+		r5_vk_residency_telemetry(rt);
+		PROF_PLOT("VK/Residency Pending Workers", rt.pending_worker_textures);
+		static u32 s_promotions = 0, s_demotions = 0; // totals at the previous plot
+		if (!s_residency_seen)
+		{
+			s_residency_seen = true;
+			s_promotions = rt.promotions;
+			s_demotions = rt.demotions;
+		}
+		PROF_PLOT("VK/Residency Promotions", rt.promotions - s_promotions);
+		PROF_PLOT("VK/Residency Demotions", rt.demotions - s_demotions);
+		s_promotions = rt.promotions;
+		s_demotions = rt.demotions;
+		PROF_PLOT("VK/Residency Emergency Evictions", c.emergency_evictions);
+
+		// Frame pacing (ms)
+		const double to_ms = 1000.0 / double(CPU::qpc_freq);
+		PROF_PLOT_F("VK/Wait (ms)", double(FrameLoopVK.edge_wait) * to_ms);
+		PROF_PLOT_F("VK/Submit (ms)", double(FrameLoopVK.edge_submit) * to_ms);
+		if (!offscreen)
+		{
+			PROF_PLOT_F("VK/Acquire (ms)", double(FrameLoopVK.edge_acquire) * to_ms);
+		}
+		VK_FrameLoop::PresentPlot present_plot;
+		if (FrameLoopVK.TakePresentPlot(present_plot))
+		{
+			const double to_us = 1000000.0 / double(CPU::qpc_freq);
+			PROF_PLOT_F("VK/Present Wait (us)", double(present_plot.wait_ticks) * to_us);
+			PROF_PLOT_F("VK/Present CPU (us)", double(present_plot.cpu_ticks) * to_us);
+		}
+	}
+#endif
 
 	//	The frame was established by GetDeviceState(); the engine reaches this only after dsOK. The sampler
 	//	generation moves only on a console r__tf_aniso/r__tf_mipbias change, so it is checked once here, with the
@@ -1369,6 +1593,10 @@ public:
 		const BOOL submitted = FrameLoopVK.EndFrame();
 		if (ps_r__gpu_timeline && !was_offscreen)
 			gpu_timeline::frame_presented();
+#if XR_PROFILER_ENABLED
+		if (submitted)
+			PlotFrameTelemetry(0 != was_offscreen);
+#endif
 		const BOOL mirror_submitted = submitted && !was_offscreen;
 		r5_screenshot_mirror_commit(mirror_submitted);
 		r5_bus_readback_commit(submitted);

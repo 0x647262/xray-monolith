@@ -1051,7 +1051,8 @@ LPCWSTR r5_phase_wname(u32 id)
 	return k_names[id];
 }
 
-//	Narrow display names for the log; one entry per eR5Phase slot, same names as above.
+//	Narrow display names and category colours for the profiler's GPU timeline (R5ProfPhase in r5_phase.h); one entry per eR5Phase
+//	slot, same names as above.
 LPCSTR r5_phase_name(u32 id)
 {
 	static const LPCSTR k_names[] = {
@@ -1063,10 +1064,89 @@ LPCSTR r5_phase_name(u32 id)
 		"ssfxTaa", "upscale", "prevPos", "comb2", "flares", "pp", "ui3d", "ppui",
 	};
 	static_assert(sizeof(k_names) / sizeof(k_names[0]) == R5P_COUNT,
-	              "eR5Phase and the narrow phase name list are out of step");
+	              "eR5Phase and the phase profiler name list are out of step");
 	return k_names[id];
 }
 
+u32 r5_phase_color(u32 id)
+{
+	using xrProfiler::Category;
+	Category c = Category::GPU_Scene;
+	switch (id)
+	{
+	case R5P_smap:
+	case R5P_rain:
+	case R5P_smap_spot:
+	case R5P_smap_point:
+		c = Category::GPU_Shadows;
+		break;
+	case R5P_ssfx_sss:
+	case R5P_accum:
+	case R5P_vol_spot:
+	case R5P_emissive:
+	case R5P_ssao:
+	case R5P_ssfx_ao:
+	case R5P_ssfx_ao_blur:
+	case R5P_ssfx_il:
+	case R5P_composite:
+	case R5P_ssfx_ssr:
+	case R5P_volsun:
+	case R5P_shafts:
+		c = Category::GPU_Lighting;
+		break;
+	case R5P_water:
+	case R5P_distort:
+	case R5P_ssfx_water:
+		c = Category::GPU_Water;
+		break;
+	case R5P_ssfx_rain:
+	case R5P_lum:
+	case R5P_bloom:
+	case R5P_ssfx_fog:
+	case R5P_ssfx_mblur:
+	case R5P_3dss_reticle:
+	case R5P_ppchain:
+	case R5P_smaa:
+	case R5P_ssfx_taa:
+	case R5P_upscale:
+	case R5P_prevpos:
+	case R5P_combine2:
+	case R5P_flares:
+	case R5P_pp:
+		c = Category::GPU_PostFX;
+		break;
+	case R5P_ui3d:
+	case R5P_ppui:
+		c = Category::GPU_UI;
+		break;
+	default:
+		break;
+	}
+	return static_cast<u32>(c);
+}
+
+#if XR_PROFILER_ENABLED
+//	CPU zone locations for R5ProfPhase, one per eR5Phase slot, named "R5P <phase name>". Built once; Tracy keeps the
+//	pointers, so the storage is static.
+const xrProfiler::SrcLoc* r5_phase_srcloc(u32 id)
+{
+	struct Table
+	{
+		char names[R5P_COUNT][40];
+		xrProfiler::SrcLoc locs[R5P_COUNT];
+		Table()
+		{
+			for (u32 i = 0; i < R5P_COUNT; ++i)
+			{
+				xr_sprintf(names[i], "R5P %s", r5_phase_name(i));
+				locs[i] = { names[i], "R5_PHASE", __FILE__, 0, r5_phase_color(i) };
+			}
+		}
+	};
+	static const Table table;
+	return &table.locs[id];
+}
+#endif
 
 //	RENDER_SCOPE: a debug label region plus, while the gpu_timeline window records, a GPU timestamp scope. Begin returns the
 //	nesting depth it opened at and End closes only the scope at the top of the stack, so a scope that neither feature could

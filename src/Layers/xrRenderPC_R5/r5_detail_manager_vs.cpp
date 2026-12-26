@@ -527,6 +527,18 @@ static SVkDetailInvariantStamp s_invariant_stamp[8];
 static u32 s_invariant_next = 0;
 static u32 s_dump_call = 0;
 
+#if XR_PROFILER_ENABLED
+//	Constant ring bytes taken for instanced blades. Reserved, not drawn: a deferred gather takes its upper bound. Render
+//	thread only.
+static u64 s_diag_ring_bytes = 0;
+u64 r5_detail_take_ring_bytes()
+{
+	const u64 bytes = s_diag_ring_bytes;
+	s_diag_ring_bytes = 0;
+	return bytes;
+}
+#endif
+
 namespace
 {
 using SlotItem = CDetailManager::SlotItem;
@@ -972,6 +984,9 @@ void upload_detail_instances(DetailGatherScratch& scratch, const DetailInstance*
 		void* rows = ConstantRingVK.Alloc(VkDeviceSize(total_written) * sizeof(DetailInstance), block.offset, block.buffer);
 		if (rows)
 		{
+#if XR_PROFILER_ENABLED
+			s_diag_ring_bytes += u64(total_written) * sizeof(DetailInstance);
+#endif
 			//	Sequential writes into write-combined memory, each object's blades contiguous in sorted slot order.
 			u32 next = 0;
 			u32 last_object = u32(-1);
@@ -1104,8 +1119,11 @@ struct DetailAsyncFill
 		if (!dump_count)
 			return;
 		{
-			PROF_EVENT("R5::DetailFillJoin", PROF_CAT(Wait));
+			PROF_EVENT("R5::DetailFillMain", PROF_CAT(Rendering));
 			drain();
+		}
+		{
+			PROF_EVENT("R5::DetailFillJoin", PROF_CAT(Wait));
 			group.wait();
 		}
 		//	Demand is this thread's alone, so it is stamped once the sizes are in.
@@ -1139,6 +1157,9 @@ void defer_detail_instances(const CDetailManager::DetailVec& objects, CDetailMan
 			stamp_skipped_detail_demand(objects, list, lod_id);
 		return;
 	}
+#if XR_PROFILER_ENABLED
+	s_diag_ring_bytes += u64(total_max_blades) * sizeof(DetailInstance);
+#endif
 	block.count = total_max_blades;
 	for (const GatherChunk& c : scratch.chunks)
 	{

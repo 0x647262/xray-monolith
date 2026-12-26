@@ -1271,6 +1271,8 @@ void CRender::Render()
 		//	as it walks, so the walk timer cannot be separated from the draw time it contains.
 
 		const R5StatScope dump_scope(Device.Statistic->RenderDUMP);
+		//	Marks a second viewport frame on the GPU timeline. An empty zone, so that no scene zone gets a new parent.
+		{ R5_GPU_SUBZONE_W(m_svp_frame ? L"frame/svp" : nullptr); }
 		render_frame_start();
 		render_sky_motion_vectors();
 		render_gbuffer_geometry();

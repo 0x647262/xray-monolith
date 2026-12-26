@@ -753,6 +753,18 @@ static R5VolBudget r5_vol_slice_budget(CLight_R5* L, BOOL is_spot, float intensi
 	return {L_clr, slices, quality};
 }
 
+#if XR_PROFILER_ENABLED
+//	Point light faces drawn as cones, by either volumetric mode. Their cost scales with faces, not lights. Render thread
+//	only.
+static u32 s_diag_point_cone_faces = 0;
+u32 r5_vol_take_point_cone_faces()
+{
+	const u32 faces = s_diag_point_cone_faces;
+	s_diag_point_cone_faces = 0;
+	return faces;
+}
+#endif
+
 //	One slice march per rendered face of a shadowed point light, each sampling its own face map and
 //	clipped to that face's frustum. Returns the number of sub-volumes drawn.
 static u32 r5_vol_draw_point_faces(CRenderTarget& rt, R5AccumFrame& af, R5AccumLight& al, CLight_R5* L,
@@ -813,6 +825,9 @@ static u32 r5_vol_draw_point_faces(CRenderTarget& rt, R5AccumFrame& af, R5AccumL
 				kv.second = rt.rt_spot_smap->pTexture;
 				break;
 			}
+#if XR_PROFILER_ENABLED
+	s_diag_point_cone_faces += point_face_draws;
+#endif
 	return point_face_draws;
 }
 
@@ -902,6 +917,9 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 		{
 			++af.n_vol_point;
 			++af.n_vol_point_shadowed;
+#if XR_PROFILER_ENABLED
+			s_diag_point_cone_faces += lv_draws;
+#endif
 		}
 	}
 }
@@ -969,6 +987,7 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	//	its own sphere's, as in the slice pass.
 	if (1 == ps_pfx_volumetric_mode && m_vol_lv_ready)
 	{
+		R5_GPU_SUBZONE_W(al.is_spot ? L"vol/cone spot" : L"vol/cone point");
 		vol_cones_bind();
 		accum_volumetric_lv(af, al, L, intensity);
 		return;
@@ -977,6 +996,8 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	const R5VolBudget budget = r5_vol_slice_budget(L, al.is_spot, intensity);
 	if (budget.slices <= 0)
 		return;
+	//	Below every early return, so a light that draws no cone leaves no empty zone
+	R5_GPU_SUBZONE_W(al.is_spot ? L"vol/cone spot" : L"vol/cone point");
 	vol_cones_bind();
 	//	The light's distance fade for the single-volume spot arm below. A shadowed point light's
 	//	sub-volumes do NOT use it: R4 runs accum_volumetric once per OMNIPART child, so each wedge

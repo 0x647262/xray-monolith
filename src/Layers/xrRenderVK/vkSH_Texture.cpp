@@ -123,6 +123,7 @@ namespace
 	{
 		while (_InterlockedCompareExchange(&flag, 1, 0) != 0)
 		{
+			PROF_EVENT("VK::TexMaterializeWait", PROF_CAT(Wait));
 			LONG held = 1;
 			WaitOnAddress(&flag, &held, sizeof(LONG), INFINITE);
 		}
@@ -135,6 +136,7 @@ namespace
 			LONG held = _InterlockedCompareExchange(&flag, 0, 0);
 			if (!held)
 				return;
+			PROF_EVENT("VK::TexMaterializeWait", PROF_CAT(Wait));
 			WaitOnAddress(&flag, &held, sizeof(LONG), INFINITE);
 		}
 	}
@@ -281,6 +283,14 @@ static void r5_ram_payload_release_victims(xr_vector<VK_TexturePayload*>& victim
 	}
 	static volatile LONG s_events = 0;
 	const LONG n = _InterlockedIncrement(&s_events);
+#if XR_PROFILER_ENABLED
+	if (xrProfiler::IsConnected())
+	{
+		char msg[128];
+		xr_sprintf(msg, "VK ram payload evicted: %u payloads, %llu MB", u32(victims.size()), (unsigned long long)(bytes >> 20));
+		PROF_MSG_C(msg, 0xFFA040);
+	}
+#endif
 	if (n <= 8 || 0 == (n & 63))
 	{
 		char cap_text[32];
@@ -491,6 +501,7 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 	VkImage img;
 	{
 		PROF_EVENT("VK::TexCreateImage", PROF_CAT(Rendering));
+		PROF_TEXT(cName.c_str(), strlen(cName.c_str()));
 		img = TexturesVK.CreatePrepared(cName.c_str(), *payload, mem,
 			pressure_skip, admission, &effective_skip);
 		if (!img && pressure_skip >= 4 && payload->original_mips > 1 &&
@@ -1149,6 +1160,7 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content
 {
 	mem = 0;
 	PROF_EVENT("VK::TexLoadDDS", PROF_CAT(IO));
+	PROF_TEXT(name, strlen(name));
 	string_path fname, fn;
 	R5TexSource kind = R5TexSource::Asset;
 	if (!r5_resolve_dds_path(name, fname, fn, &kind))
@@ -1220,6 +1232,7 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content
 static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 {
 	PROF_EVENT("VK::TexPrepareDDS", PROF_CAT(IO));
+	PROF_TEXT(name, strlen(name));
 	string_path fname, fn;
 	R5TexSource kind = R5TexSource::Asset;
 	if (!r5_resolve_dds_path(name, fname, fn, &kind))
@@ -1415,6 +1428,7 @@ void CTexture::Load()
 	}
 
 	PROF_EVENT("CTexture::Load", PROF_CAT(Streaming));
+	PROF_TEXT(cName.c_str(), strlen(cName.c_str()));
 
 	// $user$ textures are engine-generated surfaces (render targets, video frames); there is nothing on
 	// disk to open.
@@ -1695,6 +1709,17 @@ void CTexture::Load()
 	flags.bLoading = false;
 }
 
+//	Yields while `busy()` holds. The zone opens only when there is something to wait for.
+template <class Busy> static void r5_unload_wait_while(Busy&& busy)
+{
+	if (!busy())
+		return;
+	PROF_EVENT("CTexture unload wait", PROF_CAT(Wait));
+	do
+		SwitchToThread();
+	while (busy());
+}
+
 void CTexture::Unload()
 {
 	//	Mark this texture Unloading and cancel any in-flight vk_residency build FIRST, before anything below
@@ -1718,8 +1743,8 @@ void CTexture::Unload()
 	// r5_vk_residency_task_pending extends the wait to an in-flight vk_residency worker: its read of
 	// t->surface_get_raw() (r5_vk_residency_build, vkResidency.cpp) is the same class of cross-thread
 	// pSurface access as Load()'s worker.
-	while (flags.bLoading || r5_texture_task_pending(this) || r5_vk_residency_task_pending(this))
-		SwitchToThread();
+	r5_unload_wait_while([this]
+	                     { return flags.bLoading || r5_texture_task_pending(this) || r5_vk_residency_task_pending(this); });
 	//	CLAIM m_ram_materializing rather than only wait for it to read 0: a bind-time materialisation
 	//	(surface_get_for_bind_impl) starting between a plain wait and the teardown below would publish a
 	//	fresh pSurface into a texture this Unload is dismantling. Both evictors reach this body
@@ -1733,10 +1758,8 @@ void CTexture::Unload()
 	//	asks again.
 	//	Load() only tries for m_ram_materializing, and nobody else who holds that waits for bLoading, so this order
 	//	cannot deadlock.
-	while (r5_texture_task_pending(this))
-		SwitchToThread();
-	for (bool idle = false; !flags.bLoading.compare_exchange_weak(idle, true); idle = false)
-		SwitchToThread();
+	r5_unload_wait_while([this] { return r5_texture_task_pending(this); });
+	r5_unload_wait_while([this] { bool idle = false; return !flags.bLoading.compare_exchange_strong(idle, true); });
 	VK_TexturePayload* payload = nullptr;
 	{
 		xrCriticalSectionGuard guard(s_ram_payload_guard);

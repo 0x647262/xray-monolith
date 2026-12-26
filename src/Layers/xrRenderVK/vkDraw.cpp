@@ -2,7 +2,7 @@
 
 #include "stdafx.h"
 
-//	_BitScanForward64 / _BitScanReverse64, for the span of a narrowed buffer push.
+//	_BitScanForward64 / _BitScanReverse64, for the span of a narrowed buffer push, and the draw timer's clock.
 #include <intrin.h>
 
 #include "../xrRenderVK/vkDebugGate.h"
@@ -29,6 +29,7 @@ float r5_vp_depth_max = 1.f;
 #include "vkRenderTarget.h"
 #include "vkLog.h"
 #include "vkGpuProfiler.h" // push-descriptor / barrier counters
+#include "vkDrawTimer.h"
 #include "vkDraw_internal.h"
 
 VK_DrawStats DrawStatsVK;
@@ -117,6 +118,49 @@ static VK_BlendConstants r5_blend_constants_current()
 	return s_blend_constants_frame == Device.dwFrame ? s_blend_constants : zero;
 }
 
+#if XR_PROFILER_ENABLED
+//	Per-frame diagnostics for the narrowed DescPush_Buffers push, drained once a frame by the telemetry
+//	plot (r5_device_render.cpp). `pushed` counts every write handed to the driver, so it includes the unchanged
+//	writes that lie between two changed ones. `baseline` is what a push of the whole leading run would write for
+//	the same draws, so baseline - pushed is the parse work saved. Render thread only, like the draw cache.
+static u64 s_diag_buffer_writes_pushed = 0;
+static u64 s_diag_buffer_writes_baseline = 0;
+static u64 s_diag_buffer_push_calls = 0;
+
+void r5_vk_take_desc_push_diag(u64& pushed, u64& baseline, u64& calls)
+{
+	pushed = s_diag_buffer_writes_pushed;
+	baseline = s_diag_buffer_writes_baseline;
+	calls = s_diag_buffer_push_calls;
+	s_diag_buffer_writes_pushed = s_diag_buffer_writes_baseline = s_diag_buffer_push_calls = 0;
+}
+
+//	Per-frame counters for the two input-signature memos in PrepareDrawVK (R5_PipeInputs / R5_DynInputs below):
+//	a "hit" skipped the step, a "full" ran it. Drained once a frame by the telemetry plot. Render thread only.
+static u64 s_diag_pipe_hits = 0;
+static u64 s_diag_pipe_full = 0;
+static u64 s_diag_dyn_hits = 0;
+static u64 s_diag_dyn_full = 0;
+
+void r5_vk_take_prepare_memo_diag(u64& pipe_hits, u64& pipe_full, u64& dyn_hits, u64& dyn_full)
+{
+	pipe_hits = s_diag_pipe_hits;
+	pipe_full = s_diag_pipe_full;
+	dyn_hits = s_diag_dyn_hits;
+	dyn_full = s_diag_dyn_full;
+	s_diag_pipe_hits = s_diag_pipe_full = s_diag_dyn_hits = s_diag_dyn_full = 0;
+}
+
+//	Misses of the caches below (vkDrawTimer.h). Render thread only.
+static R5_DrawCacheDiag s_diag_cache;
+
+R5_DrawCacheDiag r5_vk_take_draw_cache_diag()
+{
+	const R5_DrawCacheDiag out = s_diag_cache;
+	s_diag_cache = R5_DrawCacheDiag();
+	return out;
+}
+#endif
 
 //	Input signatures of the two per-draw steps that are pure functions of backend state: the pipeline
 //	resolve and the dynamic-state record. Each holds by value every input the step reads (the list is the
@@ -861,6 +905,9 @@ static VK_PipelineManager::Entry r5_pso_l1_get(const VK_PipelineKey& key, u64 pu
 	R5_PsoL1Slot& slot = s_pso_l1[r5_pso_l1_index(key)];
 	if (slot.valid && slot.key == key)
 		return slot.entry;
+#if XR_PROFILER_ENABLED
+	++s_diag_cache.l1_misses;
+#endif
 	slot.entry = PipelineManagerVK.GetGraphics(key, info);
 	slot.key = key;
 	//	A VK_NULL_HANDLE is either a permanent failure, which the manager caches
@@ -1578,6 +1625,9 @@ ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 			r5_report_gap("canonical sampler set unavailable - draw skipped");
 			return FALSE;
 		}
+#if XR_PROFILER_ENABLED
+		++s_diag_pipe_hits;
+#endif
 	}
 	else
 	{
@@ -1588,6 +1638,9 @@ ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 		memcpy(&c.pipe_inputs, &pipe_in, sizeof(pipe_in));
 		c.pipe_tessellated = p.tessellated ? TRUE : FALSE;
 		c.pipe_inputs_valid = TRUE;
+#if XR_PROFILER_ENABLED
+		++s_diag_pipe_full;
+#endif
 	}
 	return TRUE;
 }
@@ -1600,12 +1653,18 @@ ICF void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	R5_DrawPrep::GatherDynInputs(p.be, dyn_in);
 	if (c.dyn_inputs_valid && 0 == memcmp(&c.dyn_inputs, &dyn_in, sizeof(dyn_in)))
 	{
+#if XR_PROFILER_ENABLED
+		++s_diag_dyn_hits;
+#endif
 	}
 	else
 	{
 		R5_DrawPrep::EmitDynamicState(p);
 		memcpy(&c.dyn_inputs, &dyn_in, sizeof(dyn_in));
 		c.dyn_inputs_valid = TRUE;
+#if XR_PROFILER_ENABLED
+		++s_diag_dyn_full;
+#endif
 	}
 }
 
@@ -1660,6 +1719,16 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 			if ((w_free && !v_free) || (w_free == v_free && w.stamp < v.stamp))
 				victim = k;
 		}
+#if XR_PROFILER_ENABLED
+		if (restored)
+			++s_diag_cache.way_switches;
+		else
+		{
+			++s_diag_cache.way_misses;
+			if (way_usable(s_desc_hdr[victim]))
+				++s_diag_cache.way_evictions;
+		}
+#endif
 		way_index = victim;
 		s_desc_mru = way_index;
 	}
@@ -2224,6 +2293,9 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 
 		if (dd.stale_count)
 		{
+#if XR_PROFILER_ENABLED
+			++s_diag_cache.partial_walks;
+#endif
 			//	Same shader (ctable/layout/samplers/state/sampler generation), so the write list's shape is unchanged
 			//	and only what some entries name has moved: the partial walk re-resolves the failed entries (sampled
 			//	images, samplers, buffer resources) in place and writes the storage-image entries again. Anything that
@@ -2296,6 +2368,7 @@ BOOL R5_DrawPrep::RefreshDescriptorList(R5_DescDraw& dd)
 	//	an image/sampler entry is reused untouched when its fingerprint still matches; the full walk runs only
 	//	when the shader changed or a failed entry could not be re-resolved in place.
 	RevalidateDescriptorWay(dd);
+	R5_DRAW_MARK(Way);
 	return CommitDescriptorList(dd);
 }
 
@@ -2367,9 +2440,16 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 			_BitScanForward64(&first, changed);
 			_BitScanReverse64(&last, changed);
 			const u32 push_count = u32(last - first) + 1;
+			R5_DRAW_MARK(Push);
 			HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso.layout,
 			                            R5_SET_GRAPHICS_DRAW, push_count, dc.writes + first);
+			R5_DRAW_MARK(Driver);
 			vkGpuProfiler::NotePushDescriptor();
+#if XR_PROFILER_ENABLED
+			s_diag_buffer_writes_pushed += push_count;
+			++s_diag_buffer_push_calls;
+			s_diag_buffer_writes_baseline += buffer_writes;
+#endif
 			c.BuffersRecorded(dc.writes, changed);
 		}
 		else if (VK_DrawStateCache::DescPush_All == push)
@@ -2397,8 +2477,10 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 			}
 			else
 			{
+				R5_DRAW_MARK(Push);
 				HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso.layout,
 				                            R5_SET_GRAPHICS_DRAW, dc.write_count, dc.writes);
+				R5_DRAW_MARK(Driver);
 				vkGpuProfiler::NotePushDescriptor();
 			}
 			c.DescriptorsRecorded(pso.layout, dc.writes, dc.write_count, buffer_writes);
@@ -2411,6 +2493,8 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 
 BOOL CBackend::PrepareDrawVK(BOOL indexed)
 {
+	R5_DRAW_MARK(Front);
+
 	//	A palette set by vk_skin_bones_begin is for this draw only: cleared on every
 	//	return path, so it can never reach the draw after this one.
 	struct R5_SkinPendingGuard
@@ -2438,16 +2522,19 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 
 	// --- dynamic state -----------------------------------------------------
 	R5_DrawPrep::RecordDynamicState(dp);
+	R5_DRAW_MARK(State);
 
 	// --- descriptor assembly (constants + textures/samplers) ---------------
 	R5_DescDraw dd = R5_DrawPrep::SelectDescriptorWay(dp);
 	if (!R5_DrawPrep::RefreshDescriptorList(dd))
 		return FALSE;
+	R5_DRAW_MARK(Blocks);
 
 	// --- set 0 (canonical samplers) / per-draw push set --------------------------
 	R5_DrawPrep::BindCanonSet(dp);
 	if (!R5_DrawPrep::PushDescriptors(dd))
 		return FALSE;
+	R5_DRAW_MARK(Push);
 
 	// --- geometry ----------------------------------------------------------
 	R5_DrawPrep::BindGeometry(dp, indexed);
@@ -2466,6 +2553,7 @@ void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed)
 		vkCmdDrawIndexed(cmd, count, 1, first, base, 0);
 	else
 		vkCmdDraw(cmd, count, 1, base, 0);
+	R5_DRAW_ISSUED();
 
 	++DrawStatsVK.draws;
 }
@@ -2478,6 +2566,7 @@ void vk_submit_draw_instanced(u32 indexCount, u32 firstIndex, u32 baseVertex, u3
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 	const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, baseVertex);
 	vkCmdDrawIndexed(cmd, indexCount, instanceCount, firstIndex, base, firstInstance);
+	R5_DRAW_ISSUED();
 
 	++DrawStatsVK.draws;
 }
@@ -2539,3 +2628,152 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 
 	DrawStatsVK.draws += n;
 }
+
+#if XR_PROFILER_ENABLED
+// ---------------------------------------------------------------------------
+// The draw timer. See vkDrawTimer.h.
+// ---------------------------------------------------------------------------
+static constexpr u32 R5_DrawKinds = u32(R5DrawKind::Count);
+static constexpr u32 R5_DrawParts = u32(R5DrawPart::Count);
+//	A prime, so the samples do not lock onto a repeating draw order.
+static constexpr u32 R5_DrawSamplePeriod = 17;
+//	About 20 us at 4 GHz. A longer sample held a thread switch, a pipeline build or an allocation.
+static constexpr u64 R5_DrawSampleMaxTicks = 80000;
+
+struct R5_DrawTicks
+{
+	u64 ticks[R5_DrawParts];
+	u32 marks[R5_DrawParts];
+	u32 draws;
+};
+
+R5DrawTimer g_r5_draw_timer;
+
+static struct
+{
+	bool fenced;
+	u32 mode;                        // of the frame being recorded: 0 off, 1 plain, 2 off, 3 fenced
+	double mark_ticks;               // what one mark adds to its part
+	u64 last;                        // clock at the last mark
+	R5DrawKind kind;
+	R5_DrawTicks open;               // the sample being taken
+	R5_DrawTicks sums[R5_DrawKinds]; // this frame's samples
+	u32 dropped;                     // samples without a draw, and samples over the limit
+} s_draw_timer;
+
+static ICF u64 r5_draw_clock()
+{
+	if (s_draw_timer.fenced)
+		_mm_lfence();
+	return __rdtsc();
+}
+
+void R5DrawTimer::begin(R5DrawKind kind)
+{
+	s_draw_timer.kind = kind;
+	s_draw_timer.open = R5_DrawTicks();
+	armed = true;
+	s_draw_timer.last = r5_draw_clock();
+}
+
+void R5DrawTimer::hit(R5DrawPart part)
+{
+	const u64 now = r5_draw_clock();
+	s_draw_timer.open.ticks[u32(part)] += now - s_draw_timer.last;
+	++s_draw_timer.open.marks[u32(part)];
+	s_draw_timer.last = now;
+}
+
+void R5DrawTimer::issued()
+{
+	hit(R5DrawPart::Driver);
+	++s_draw_timer.open.draws;
+}
+
+void R5DrawTimer::end()
+{
+	hit(R5DrawPart::Front);
+	armed = false;
+	countdown = R5_DrawSamplePeriod;
+
+	const R5_DrawTicks& open = s_draw_timer.open;
+	u64 total = 0;
+	for (u64 t : open.ticks)
+		total += t;
+	if (!open.draws || total > R5_DrawSampleMaxTicks)
+	{
+		++s_draw_timer.dropped;
+		return;
+	}
+	R5_DrawTicks& sum = s_draw_timer.sums[u32(s_draw_timer.kind)];
+	for (u32 i = 0; i < R5_DrawParts; ++i)
+	{
+		sum.ticks[i] += open.ticks[i];
+		sum.marks[i] += open.marks[i];
+	}
+	sum.draws += open.draws;
+}
+
+#define R5_DRAW_PART_NAMES(Kind) \
+	{ "R5/Draw " Kind " Front (ns)", "R5/Draw " Kind " Const (ns)", "R5/Draw " Kind " State (ns)", \
+	  "R5/Draw " Kind " Way (ns)", "R5/Draw " Kind " Blocks (ns)", "R5/Draw " Kind " Push (ns)", \
+	  "R5/Draw " Kind " Driver (ns)" }
+
+void r5_draw_timer_frame(bool connected)
+{
+	static const char* const part_names[R5_DrawKinds][R5_DrawParts] =
+		{ R5_DRAW_PART_NAMES("Repeat"), R5_DRAW_PART_NAMES("First"), R5_DRAW_PART_NAMES("Dynamic") };
+	static const char* const sample_names[R5_DrawKinds] =
+		{ "R5/Draw Repeat Samples", "R5/Draw First Samples", "R5/Draw Dynamic Samples" };
+	//	The clock's rate is taken over the whole time since the first call.
+	static const u64 tsc0 = __rdtsc(), qpc0 = CPU::QPC();
+
+	if (connected)
+	{
+		PROF_PLOT("R5/Draw Timer Mode", s_draw_timer.mode);
+	}
+	if (connected && (s_draw_timer.mode & 1))
+	{
+		const double ns_per_tick =
+			1e9 * double(CPU::QPC() - qpc0) / double(CPU::qpc_freq) / double(__rdtsc() - tsc0);
+		for (u32 k = 0; k < R5_DrawKinds; ++k)
+		{
+			const R5_DrawTicks& sum = s_draw_timer.sums[k];
+			PROF_PLOT(sample_names[k], sum.draws);
+			if (!sum.draws)
+				continue;
+			for (u32 i = 0; i < R5_DrawParts; ++i)
+			{
+				const double ticks = double(sum.ticks[i]) - double(sum.marks[i]) * s_draw_timer.mark_ticks;
+				PROF_PLOT_F(part_names[k][i], ticks * ns_per_tick / double(sum.draws));
+			}
+		}
+		PROF_PLOT("R5/Draw Samples Dropped", s_draw_timer.dropped);
+	}
+	memset(s_draw_timer.sums, 0, sizeof(s_draw_timer.sums));
+	s_draw_timer.dropped = 0;
+
+	const u32 next_frame = Device.dwFrame + 1;
+	const u32 mode = connected ? (next_frame >> 6) & 3 : 0;
+	if (mode != s_draw_timer.mode && (mode & 1))
+	{
+		//	The cost of a mark, with the test in front of it: the best of four runs, as an interrupt only adds.
+		s_draw_timer.fenced = 3 == mode;
+		s_draw_timer.mark_ticks = 1e9;
+		constexpr u32 marks = 64;
+		for (u32 run = 0; run < 4; ++run)
+		{
+			g_r5_draw_timer.begin(R5DrawKind::Repeat);
+			for (u32 i = 0; i < marks; ++i)
+				R5_DRAW_MARK(Front);
+			g_r5_draw_timer.armed = false;
+			s_draw_timer.mark_ticks = _min(s_draw_timer.mark_ticks,
+				double(s_draw_timer.open.ticks[u32(R5DrawPart::Front)]) / double(marks));
+		}
+	}
+	s_draw_timer.mode = mode;
+	//	The start moves with the frame, so every place in a list that repeats gets its turn.
+	g_r5_draw_timer.countdown = (mode & 1) ? 1 + next_frame % R5_DrawSamplePeriod : R5DrawTimer::never;
+}
+#undef R5_DRAW_PART_NAMES
+#endif

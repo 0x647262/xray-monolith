@@ -59,9 +59,10 @@ namespace CDB { class MODEL; }
 // The previous frame's scene and light figures for the rs_stats screen
 // (CRender::Statistics). The scene walk and phase_accumulate overwrite these
 // fields once per frame with values they already count, unconditionally (the
-// debug census keeps its own copies); the stats screen only reads them. Light,
-// shadow-map and occlusion-query figures that live on the lights themselves are
-// read from them when the screen is drawn.
+// debug census keeps its own copies); the stats screen only reads them. With the
+// profiler built in, PlotFrameTelemetry clears them after every submitted frame.
+// Light, shadow-map and occlusion-query figures that live on the lights themselves
+// are read from them when the screen is drawn.
 struct R5FrameStats
 {
 	// Camera-seeded portal walk of render_scene_static.
@@ -72,7 +73,7 @@ struct R5FrameStats
 	// Local lights as phase_accumulate admitted them.
 	u32 l_point = 0, l_spot = 0, l_shadowing = 0, l_behind = 0, l_offscreen = 0;
 	u32 l_smap_rendered = 0, l_smap_casters = 0, l_smap_draws = 0, l_vol_spot = 0, l_vol_point = 0;
-	// Telemetry only, kept apart from the rs_stats fields above so
+	// Telemetry only (Tracy plots), kept apart from the rs_stats fields above so
 	// their R4-format meaning is untouched. l_smap_rendered is spot-only; the point
 	// counts are lights with at least one cube face captured and the faces captured.
 	// The two drop counts are spot lights counted in l_shadowing that never reached

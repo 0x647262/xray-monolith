@@ -4,7 +4,7 @@
 #pragma once
 
 // ---------------------------------------------------------------------------
-// Frame phases. Each slot names one GPU timeline entry (gpu_timeline window, `VK gpu` line).
+// Frame phases. Each slot names one GPU timeline entry (gpu_timeline window, `VK gpu` line) and one Tracy zone.
 enum eR5Phase
 {
 	R5P_hom,        // HOM.MT_RENDER - occluder rasterisation
@@ -88,18 +88,57 @@ void r5_phase_marker(u32 id);
 //	Static storage; `id` < R5P_COUNT.
 LPCWSTR r5_phase_wname(u32 id);
 
-//	The same display name, narrow, for the log. Static storage; `id` < R5P_COUNT.
+//	The same display name, narrow, and a category colour (0xRRGGBB: shadows / scene / lighting / water / postfx / ui) for the
+//	Tracy "Vulkan Graphics" GPU timeline (vkGpuProfiler). Static storage; `id` < R5P_COUNT.
 LPCSTR r5_phase_name(u32 id);
+u32 r5_phase_color(u32 id);
 
-//	Brackets one phase for the capture-tool marker and the GPU timer
+//	Brackets phase `id` on the profiler's GPU timeline, independently of
+//	RenderDebug::Enabled() / r__gpu_timeline, and opens a CPU zone of the same name on the
+//	calling thread whether or not a frame is recording. The command buffer is
+//	latched in the constructor so Enter and Leave land on the same one even if
+//	the frame is torn down in between. Compiles away without XR_PROFILER_ENABLED.
+#if XR_PROFILER_ENABLED
+const xrProfiler::SrcLoc* r5_phase_srcloc(u32 id);
+
+struct R5ProfPhase
+{
+	// First member: opened before and closed after the GPU bracket.
+	xrProfiler::ScopedSrcZone cpu_zone;
+	VkCommandBuffer cmd;
+	ICF explicit R5ProfPhase(u32 i) : cpu_zone(r5_phase_srcloc(i)), cmd(VK_NULL_HANDLE)
+	{
+		if (FrameLoopVK.m_frame_valid)
+		{
+			cmd = FrameLoopVK.current().cmd;
+			vkGpuProfiler::EnterPhase(cmd, i, r5_phase_name(i), r5_phase_color(i));
+		}
+	}
+	ICF ~R5ProfPhase()
+	{
+		if (VK_NULL_HANDLE != cmd)
+			vkGpuProfiler::LeavePhase(cmd);
+	}
+	R5ProfPhase(const R5ProfPhase&) = delete;
+	R5ProfPhase& operator=(const R5ProfPhase&) = delete;
+};
+#else
+struct R5ProfPhase
+{
+	ICF explicit R5ProfPhase(u32) {}
+};
+#endif
+
+//	Brackets one phase for the Tracy zone (R5ProfPhase), the capture-tool marker and the GPU timer
 //	(vkGpuPhaseTimer.h). The GPU timer runs under -vkdebug and while the gpu_timeline window records
 //	(r__gpu_timeline), either of which can toggle at any frame, so the decision is latched in the
 //	constructor and the destructor acts on the latched value only: Enter and Leave cannot diverge.
 struct R5PhaseScope
 {
 	bool gpu_timed;
+	R5ProfPhase prof;
 	ICF R5PhaseScope(u32 i)
-	    : gpu_timed(RenderDebug::Enabled() || 0 != ps_r__gpu_timeline)
+	    : gpu_timed(RenderDebug::Enabled() || 0 != ps_r__gpu_timeline), prof(i)
 	{
 		if (RenderDebug::MarkersEnabled())
 			r5_phase_marker(i);

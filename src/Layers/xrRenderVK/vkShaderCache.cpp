@@ -1419,6 +1419,15 @@ static void r5_prune_spv_cache()
         "%u could not be deleted, of %u in %.0f ms%s",
         removed, removedMB, referencedKept, tooNew, failed, scanned, wall.GetElapsed_ms_f(),
         cancelled ? " (CANCELLED)" : "");
+#if XR_PROFILER_ENABLED
+    PROF_TAG("removed", removed);
+    PROF_TAG("kept referenced", referencedKept);
+    PROF_TAG("kept recent", tooNew);
+    char buf[160];
+    xr_sprintf(buf, sizeof(buf), "VK cache prune: removed %u .spv (%.1f MB), kept %u referenced + %u recent, %u failed",
+        removed, removedMB, referencedKept, tooNew, failed);
+    PROF_MSG_C(buf, 0x66CC66);
+#endif
 }
 
 static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
@@ -1482,6 +1491,22 @@ static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
     if (partial)
         RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
             "VK recipes: %s after %u of %u", cancelled ? "cancelled" : "stopped", visited, u32(list.size()));
+#if XR_PROFILER_ENABLED
+    PROF_TAG("compiled", compiled);
+    PROF_TAG("cached", cached);
+    PROF_TAG("skipped stale", selection.staleSkipped);
+    PROF_TAG("dropped failed", failed);
+    PROF_TAG("dropped expired", selection.expired);
+    PROF_TAG("kept transient", transient);
+    PROF_TAG("kept unsupported", unsupported);
+    char buf[384];
+    xr_sprintf(buf, sizeof(buf),
+        "VK recipes: %u compiled, %u cached, %u stale skipped, %u dropped (%u failed, %u expired), %u kept transient, "
+        "%u kept unsupported (DXC < 1.9)%s",
+        compiled, cached, selection.staleSkipped, failed + selection.expired, failed, selection.expired, transient,
+        unsupported, cancelled ? ", cancelled" : (abortedOnTransient ? ", stopped (compiler unusable)" : ""));
+    PROF_MSG_C(buf, (transient || unsupported) ? 0xFFA500 : 0x66CC66);
+#endif
     if (!partial)
         r5_prune_spv_cache();
 }
@@ -1546,7 +1571,10 @@ void VK_ShaderCache::StopRecipeWarm()
     std::unique_lock<std::mutex> lock(s_warm.m);
     s_warm.wantRun = false;
     s_warm.cancel.store(true, std::memory_order_release);
-    s_warm.cv.wait(lock, [] { return !s_warm.running; });
+    {
+        PROF_EVENT("VK::RecipeStopWait", PROF_CAT(Wait));
+        s_warm.cv.wait(lock, [] { return !s_warm.running; });
+    }
     lock.unlock();
     // Also the end of a load that stopped short: what the batching still holds goes out here.
     FlushManifest();

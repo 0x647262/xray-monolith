@@ -186,6 +186,15 @@ struct R5MdiReplay
 	void finish() { flush(); }
 };
 
+#if XR_PROFILER_ENABLED
+//	Per-frame diagnostics for R5SmapRun, drained once a frame by the telemetry plot (r5_device_render.cpp).
+//	`direct_draws` and `demand_draws` count the draws the per-draw path would issue; `set_element` and
+//	`demand_touches` count what the run hoists actually issued. Render thread only.
+inline u64 r5_diag_direct_draws = 0;
+inline u64 r5_diag_set_element = 0;
+inline u64 r5_diag_demand_draws = 0;
+inline u64 r5_diag_demand_touches = 0;
+#endif
 
 //	Per-pass-run hoists for the serial caster replay loops (sun cascade, rain, frozen and fresh local-light
 //	lists), the same two the flat static loop (render_scene_static) does. Both are pure functions of the SPass:
@@ -210,10 +219,16 @@ struct R5SmapRun
 	void bind_direct(ShaderElement* E, u32 iPass)
 	{
 		SPass* p = E->passes[iPass]._get();
+#if XR_PROFILER_ENABLED
+		++r5_diag_direct_draws;
+#endif
 		if (p == elem_p)
 			return;
 		RCache.set_Element(E, iPass);
 		elem_p = p;
+#if XR_PROFILER_ENABLED
+		++r5_diag_set_element;
+#endif
 	}
 
 	//	The grouped replay took this draw; its own set_Element now owns RCache.
@@ -222,6 +237,9 @@ struct R5SmapRun
 	//	Accumulate one draw's stamp into the open run of `pass`; a different pass closes the run first.
 	void demand(SPass* pass, float ssa, u32 flags)
 	{
+#if XR_PROFILER_ENABLED
+		++r5_diag_demand_draws;
+#endif
 		if (pass != demand_p)
 		{
 			flush_demand();
@@ -236,6 +254,9 @@ struct R5SmapRun
 		if (demand_p)
 		{
 			r5_vk_demand_touch_pass(demand_p, demand_ssa, demand_flags, EVkDemandPath::SmapStatic);
+#if XR_PROFILER_ENABLED
+			++r5_diag_demand_touches;
+#endif
 		}
 		demand_p = nullptr;
 		demand_ssa = 0.f;

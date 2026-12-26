@@ -338,6 +338,7 @@ void VK_TextureRegistry::DemotedStats(u32& images, u64& bytes) const
 
 BOOL VK_TextureRegistry::Init()
 {
+	PROF_LOCK_NAME(m_guard, "Lock: VK textures");
 	// The unbound-SRV stand-in: 1x1 transparent black, what D3D11 returns for an unbound slot.
 	const u32 black = 0;
 	const void* mip0 = &black;

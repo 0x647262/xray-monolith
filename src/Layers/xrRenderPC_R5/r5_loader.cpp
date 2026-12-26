@@ -1558,6 +1558,20 @@ struct R5LevelWarm
 		    PipelineManagerVK.builds - before.builds, PipelineManagerVK.failures - before.failures,
 		    t_total.GetElapsed_ms_f(), collect_ms, t.GetElapsed_ms_f(),
 		    budget_hit ? " (BUDGET REACHED - the rest build in-frame)" : "");
+#if XR_PROFILER_ENABLED
+		if (budget_hit)
+		{
+			size_t drained_items = 0;
+			for (u32 n : executed)
+				drained_items += n;
+			char msg[256];
+			xr_sprintf(msg, sizeof(msg), "VK prewarm budget hit: %u built, %zu of %zu queued left, %u visuals walked",
+			    PipelineManagerVK.builds - before.builds,
+			    size_t(queue.items.size()) - std::min<size_t>(drained_items, queue.items.size()), size_t(queue.items.size()),
+			    visited);
+			PROF_MSG_C(msg, 0xFFA500);
+		}
+#endif
 		//	Passes 2-4 are counted here, not in the line above: that line's
 		//	"attempted combinations" stays pass 1's, and its misses/built/failed
 		//	deltas already cover every pass. These are GetGraphics calls after
@@ -1662,6 +1676,21 @@ void CRender::PrewarmPipelines()
 static bool r5_shader_has_scene_element(Shader* sh)
 {
 	return sh && (sh->E[SE_R2_NORMAL_HQ]._get() || sh->E[SE_R1_LMODELS]._get());
+}
+
+//	The FXC register linkage totals since launch, sent once per level load: they move only while pipelines are linked.
+static void r5_prof_fxc_link_msg()
+{
+#if XR_PROFILER_ENABLED
+	const VK_HW::FxcLinkStats fx = HWVK.GetFxcLinkStats();
+	char msg[384];
+	xr_sprintf(msg, sizeof(msg),
+	    "VK FXC link totals: pipelines retargeted %u, filled after DS/GS %u | pairs retargeted %u, unresolved %u | "
+	    "compiles %u, cache hits %u, failures %u | gate builtin %u, interp %u | inputs parked %u",
+	    fx.pipelines_retargeted, fx.pipelines_filled_after_ds_gs, fx.pairs_retargeted, fx.pairs_unresolved,
+	    fx.fxc_compiles, fx.fxc_cache_hits, fx.fxc_failures, fx.gate_builtin, fx.gate_interp, fx.inputs_parked);
+	PROF_MSG_C(msg, 0x44CCFF);
+#endif
 }
 
 void CRender::level_Load(IReader* fs)
@@ -1892,6 +1921,7 @@ void CRender::level_Load(IReader* fs)
 	ZeroMemory(m_dyn_gap_type, sizeof(m_dyn_gap_type));
 	m_dyn_gap_last = 0;
 	TexturesVK.ResetProbes();
+	r5_prof_fxc_link_msg();
 	b_loaded = TRUE;
 }
 
@@ -1909,6 +1939,7 @@ void CRender::level_Unload()
 		return;
 	if (!b_loaded)
 		return;
+	PROF_MSG_C("R5: level unload", 0xF5B74C); // IGame_Level::Load names the level that loads
 
 	// Close texture-task admission and drain textures_load_tasks before any teardown below: the Visuals[]
 	// release can drop a material's last ref_texture and destroy a CTexture, and

@@ -23,6 +23,7 @@
 #pragma once
 
 #include "vkConstantBuffer.h"
+#include "vkDrawTimer.h"
 
 class ECORE_API R_constants
 {
@@ -41,29 +42,35 @@ public:
 	template <typename T>
 	ICF void set(R_constant* C, const T& A)
 	{
+		R5_DRAW_MARK(Front);
 		if (C->destination & RC_dest_pixel) { set(C, C->ps, A, BT_PixelBuffer); }
 		if (C->destination & RC_dest_vertex) { set(C, C->vs, A, BT_VertexBuffer); }
 		if (C->destination & RC_dest_geometry) { set(C, C->gs, A, BT_GeometryBuffer); }
 		if (C->destination & RC_dest_hull) { set(C, C->hs, A, BT_HullBuffer); }
 		if (C->destination & RC_dest_domain) { set(C, C->ds, A, BT_DomainBuffer); }
 		if (C->destination & RC_dest_compute) { set(C, C->cs, A, BT_Compute); }
+		R5_DRAW_MARK(Const);
 	}
 
 	//	The vertex stage's copy alone, for a value the stages of one pass must read differently.
 	ICF void set_vertex(R_constant* C, const Fvector4& A)
 	{
+		R5_DRAW_MARK(Front);
 		if (C->destination & RC_dest_vertex) { set(C, C->vs, A, BT_VertexBuffer); }
+		R5_DRAW_MARK(Const);
 	}
 
 	template <typename T>
 	ICF void seta(R_constant* C, u32 e, const T& A)
 	{
+		R5_DRAW_MARK(Front);
 		if (C->destination & RC_dest_pixel) { seta(C, C->ps, e, A, BT_PixelBuffer); }
 		if (C->destination & RC_dest_vertex) { seta(C, C->vs, e, A, BT_VertexBuffer); }
 		if (C->destination & RC_dest_geometry) { seta(C, C->gs, e, A, BT_GeometryBuffer); }
 		if (C->destination & RC_dest_hull) { seta(C, C->hs, e, A, BT_HullBuffer); }
 		if (C->destination & RC_dest_domain) { seta(C, C->ds, e, A, BT_DomainBuffer); }
 		if (C->destination & RC_dest_compute) { seta(C, C->cs, e, A, BT_Compute); }
+		R5_DRAW_MARK(Const);
 	}
 
 	ICF void set(R_constant* C, float x, float y, float z, float w)
@@ -85,12 +92,14 @@ public:
 	//	as set(); see VK_ConstantBufferShadow::set_bytes for the dirty rule.
 	ICF void set_bytes(R_constant* C, const void* data, u32 bytes)
 	{
+		R5_DRAW_MARK(Front);
 		if (C->destination & RC_dest_pixel) { GetCBuffer(C, BT_PixelBuffer).set_bytes(C, C->ps, data, bytes); }
 		if (C->destination & RC_dest_vertex) { GetCBuffer(C, BT_VertexBuffer).set_bytes(C, C->vs, data, bytes); }
 		if (C->destination & RC_dest_geometry) { GetCBuffer(C, BT_GeometryBuffer).set_bytes(C, C->gs, data, bytes); }
 		if (C->destination & RC_dest_hull) { GetCBuffer(C, BT_HullBuffer).set_bytes(C, C->hs, data, bytes); }
 		if (C->destination & RC_dest_domain) { GetCBuffer(C, BT_DomainBuffer).set_bytes(C, C->ds, data, bytes); }
 		if (C->destination & RC_dest_compute) { GetCBuffer(C, BT_Compute).set_bytes(C, C->cs, data, bytes); }
+		R5_DRAW_MARK(Const);
 	}
 
 	//	Bulk float4-array write (CBackend::set_ca_rows): `row_count` elements
@@ -99,16 +108,19 @@ public:
 	//	declared constant (VK_ConstantBufferShadow::seta_rows).
 	ICF void seta_rows(R_constant* C, u32 e, const Fvector4* rows, u32 row_count)
 	{
+		R5_DRAW_MARK(Front);
 		if (C->destination & RC_dest_pixel) { GetCBuffer(C, BT_PixelBuffer).seta_rows(C, C->ps, e, rows, row_count); }
 		if (C->destination & RC_dest_vertex) { GetCBuffer(C, BT_VertexBuffer).seta_rows(C, C->vs, e, rows, row_count); }
 		if (C->destination & RC_dest_geometry) { GetCBuffer(C, BT_GeometryBuffer).seta_rows(C, C->gs, e, rows, row_count); }
 		if (C->destination & RC_dest_hull) { GetCBuffer(C, BT_HullBuffer).seta_rows(C, C->hs, e, rows, row_count); }
 		if (C->destination & RC_dest_domain) { GetCBuffer(C, BT_DomainBuffer).seta_rows(C, C->ds, e, rows, row_count); }
 		if (C->destination & RC_dest_compute) { GetCBuffer(C, BT_Compute).seta_rows(C, C->cs, e, rows, row_count); }
+		R5_DRAW_MARK(Const);
 	}
 
 	ICF void access_direct(R_constant* C, u32 DataSize, void** ppVData, void** ppGData, void** ppPData)
 	{
+		R5_DRAW_MARK(Front);
 		if (ppPData)
 		{
 			if (C->destination & RC_dest_pixel) { access_direct(C, C->ps, ppPData, DataSize, BT_PixelBuffer); }
@@ -124,6 +136,7 @@ public:
 			if (C->destination & RC_dest_geometry) { access_direct(C, C->gs, ppGData, DataSize, BT_GeometryBuffer); }
 			else *ppGData = 0;
 		}
+		R5_DRAW_MARK(Const);
 	}
 
 private:

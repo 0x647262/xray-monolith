@@ -10,6 +10,7 @@
 #include "../../xrEngine/environment.h"
 #include "../xrRender/flod.h"
 #include "../xrRenderVK/vkLog.h"
+#include "../xrRenderVK/vkDrawTimer.h"
 #include "r5_internal.h"
 
 R5FullDetail r5_full_detail_latch()
@@ -289,6 +290,7 @@ namespace
 	struct FlatSortStats
 	{
 		u32 groups;
+		u32 max_bucket;
 	};
 } // namespace
 
@@ -303,8 +305,8 @@ static FlatSortStats r5_flat_sort(xr_vector<CRender::FlatDraw>& draws)
 	typedef CRender::FlatDraw FlatDraw;
 	const u32 n = u32(draws.size());
 	if (n < 2)
-		return {n};
-	FlatSortStats stats = {0};
+		return {n, n};
+	FlatSortStats stats = {0, 0};
 
 	const auto hash = [](const SPass* p, u16 pass) -> u64
 	{
@@ -392,6 +394,8 @@ static FlatSortStats r5_flat_sort(xr_vector<CRender::FlatDraw>& draws)
 		FlatGroup& g = groups[order[r]];
 		g.start = g.cursor = running;
 		running += g.count;
+		if (g.count > stats.max_bucket)
+			stats.max_bucket = g.count;
 	}
 	stats.groups = group_count;
 
@@ -613,6 +617,7 @@ void CRender::render_static_camera_walk(R5StaticFrame& ctx)
 //	render_scene_static: the admission loop - routes each walked visual to a stash, a reject counter or m_flat_draws.
 void CRender::render_static_admit(R5StaticFrame& ctx)
 {
+	PROF_EVENT("R5::StaticAdmit", PROF_CAT(Visibility));
 	const u32 loop_n = u32(m_camera_walk_vis.size());
 	const R5FullDetail full_detail = r5_full_detail_latch();
 	for (u32 loop_i = 0; loop_i < loop_n; ++loop_i)
@@ -964,12 +969,16 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 		PROF_EVENT("R5::FlatSort");
 		[[maybe_unused]] const u32 sort_entries = u32(m_flat_draws.size());
 		[[maybe_unused]] const FlatSortStats sort_stats = r5_flat_sort(m_flat_draws);
-		//	groups/entries is the sort's premise (a few hundred distinct passes against thousands of entries).
+		//	groups/entries is the sort's premise (a few hundred distinct passes against thousands of
+		//	entries); max bucket is the size of the largest per-group std::sort, the only comparison sort left.
 		PROF_TAG("entries", sort_entries);
 		PROF_TAG("groups", sort_stats.groups);
 		PROF_PLOT("R5/Flat Sort Entries", sort_entries);
 		PROF_PLOT("R5/Flat Sort Groups", sort_stats.groups);
+		PROF_PLOT("R5/Flat Sort Max Bucket", sort_stats.max_bucket);
 	}
+
+	PROF_EVENT("R5::StaticRecord", PROF_CAT(Rendering));
 
 	SPass* cur_P = nullptr;
 	//	Fresh per loop: the first run always applies (see apply_lmaterial_tracked).
@@ -990,6 +999,7 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 
 	for (const FlatDraw& d : m_flat_draws)
 	{
+		R5_DRAW_SAMPLE(d.p != cur_P ? R5DrawKind::First : R5DrawKind::Repeat);
 		//	No constant-ring budget here: a draw that finds the primary slice full takes its constants from
 		//	the ring's spill buffer (VK_ConstantRing::Alloc) and the slice grows for the next frame, so no
 		//	material is dropped and the passes after this one keep their constants.
@@ -1255,8 +1265,11 @@ void CRender::render_scene_static()
 	static xr_set<u64> seen_tiny, seen_lod;
 	R5StaticFrame ctx(seen_tiny, seen_lod);
 
-	render_static_camera_sectors(ctx);
-	render_static_camera_walk(ctx);
+	{
+		PROF_EVENT("R5::StaticWalk", PROF_CAT(Visibility));
+		render_static_camera_sectors(ctx);
+		render_static_camera_walk(ctx);
+	}
 	render_static_admit(ctx);
 	render_static_draw(ctx);
 	render_static_report_profile(ctx);
