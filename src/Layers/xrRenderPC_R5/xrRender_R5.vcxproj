@@ -1,6 +1,14 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="ProfiledVK|x64">
+      <Configuration>ProfiledVK</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="ProfiledVK-AVX|x64">
+      <Configuration>ProfiledVK-AVX</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
     <ProjectConfiguration Include="Release-AVX|x64">
       <Configuration>Release-AVX</Configuration>
       <Platform>x64</Platform>
@@ -23,6 +31,12 @@
     <CharacterSet>MultiByte</CharacterSet>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='ProfiledVK|x64'" Label="Configuration">
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='ProfiledVK-AVX|x64'" Label="Configuration">
+    <WholeProgramOptimization>false</WholeProgramOptimization>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
@@ -59,6 +73,21 @@
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <InlineFunctionExpansion>Default</InlineFunctionExpansion>
       <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='ProfiledVK|x64'">
+    <ClCompile>
+      <OmitFramePointers>false</OmitFramePointers>
+      <FunctionLevelLinking>false</FunctionLevelLinking>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='ProfiledVK-AVX|x64'">
+    <ClCompile>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions</EnableEnhancedInstructionSet>
+      <OmitFramePointers>false</OmitFramePointers>
+      <FunctionLevelLinking>false</FunctionLevelLinking>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -169,6 +198,7 @@
     <ClInclude Include="..\xrRenderVK\vkReShade.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw.h" />
     <ClInclude Include="..\xrRenderVK\vkDraw_internal.h" />
+    <ClInclude Include="..\xrRenderVK\vkDrawTimer.h" />
     <ClInclude Include="..\xrRenderVK\vkDStreams.h" />
     <ClInclude Include="..\xrRenderVK\vkSkinBones.h" />
   </ItemGroup>
@@ -210,6 +240,7 @@
     <ClCompile Include="..\xrRenderVK\vkConstantRing.cpp" />
     <ClCompile Include="..\xrRender\GpuTimeline.cpp" />
     <ClCompile Include="..\xrRenderVK\vkGpuPhaseTimer.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkGpuProfiler.cpp" />
     <ClCompile Include="..\xrRenderVK\vkUpscalerFsr.cpp" />
     <ClCompile Include="..\xrRenderVK\vkStreamline.cpp" />
     <ClCompile Include="..\xrRenderVK\vkWsi.cpp" />
