@@ -2155,6 +2155,11 @@ namespace
 		if (!auto_scan_take_batch(batch, now))
 			return;
 
+		// VMA re-reads the driver's budget only here or after 30 allocations and frees, so without this a
+		// settled scene would not see another process take video memory. The frame index has no other
+		// use in VMA. Without VK_EXT_memory_budget the call only stores the index.
+		if (VK_NULL_HANDLE != HWVK.vma_allocator)
+			vmaSetCurrentFrameIndex(HWVK.vma_allocator, now);
 		const AutoPressureSnapshot pressure = r5_vk_residency_auto_pressure();
 		// Scan coverage: the classification loop below is pure texture-state bookkeeping and never reads
 		// `pressure`, so it needs no valid snapshot to run. pressure_ok gates only the
