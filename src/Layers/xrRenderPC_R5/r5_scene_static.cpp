@@ -233,8 +233,9 @@ u32 r5_staged_color_count()
 	return count;
 }
 
-//	Sort keys for FlatDraw (see its declaration). Free functions so the collect loop stays readable; both
-//	are called once per appended entry.
+//	Clusters passes that share shaders and state (see FlatGroup). High 32 bits = hash of (vs, ps), low 32 = hash of
+//	the state. A hash, not an ordering of the pointers: it only has to be equal for equal inputs. A collision at worst
+//	interleaves two clusters; it cannot break the order because p still follows it in the comparison.
 static u64 r5_flat_pipe_key(const SPass* P)
 {
 	const auto mix = [](u64 x)
@@ -251,6 +252,7 @@ static u64 r5_flat_pipe_key(const SPass* P)
 	return (shader & 0xFFFFFFFF00000000ULL) | (mix(st) >> 32);
 }
 
+//	FlatDraw::depth_q, computed once per visual at collect time.
 static u16 r5_flat_depth_q(float dist_sq)
 {
 	float d = _sqrt(dist_sq);
@@ -262,18 +264,20 @@ static u16 r5_flat_depth_q(float dist_sq)
 	return u16(d * 2.f);
 }
 
-//	Flat draw sort (see the draw phase of render_scene_static for the key order and why it is legal). pass, pipe_key,
-//	ctable_key and tex_key are pure functions of (pass, p) filled from the SPass at collect time. A frame has only
-//	~250-330 distinct (pass, p) pairs against thousands of entries, so the pairs are ranked once with the full comparator
-//	and entries bucketed by rank; only (depth_q, v) is left to a per-bucket std::sort. The result equals std::sort over
-//	(pass, pipe_key, ctable_key, tex_key, p, depth_q, v), a total order on distinct entries ((pass, v) is unique). Scratch
-//	is file-static and kept, so a steady-state frame allocates nothing.
+//	Flat draw sort (see the draw phase of render_scene_static for the key order and why it is legal). pipe_key,
+//	ctable_key and tex_key are pure functions of p, so they are read from the SPass once, when its group is created. A
+//	frame has only ~250-330 distinct (pass, p) pairs against thousands of entries, so the pairs are ranked once with the
+//	full comparator and entries bucketed by rank; only (depth_q, v) is left to a per-bucket std::sort. The result equals
+//	std::sort over (pass, pipe_key, ctable_key, tex_key, p, depth_q, v), a total order on distinct entries ((pass, v) is
+//	unique). Scratch is file-static and kept, so a steady-state frame allocates nothing.
 namespace
 {
 	struct FlatGroup
 	{
 		SPass* p;
-		u64 pipe_key;
+		u64 pipe_key; // r5_flat_pipe_key(p)
+		//	p->constants and p->T, compared by address only. They rank between pipe_key and p so distinct SPasses that share
+		//	a constant table or a texture list land adjacent and set_Constants / set_Textures early-out between them.
 		const void* ctable_key;
 		const void* tex_key;
 		u32 count;
@@ -334,7 +338,8 @@ static FlatSortStats r5_flat_sort(xr_vector<CRender::FlatDraw>& draws)
 			{
 				s_flat_group_table[slot] = u32(groups.size()) + 1;
 				s_flat_group_of[i] = u32(groups.size());
-				groups.push_back({d.p, d.pipe_key, d.ctable_key, d.tex_key, 1, 0, 0, d.pass});
+				groups.push_back({d.p, r5_flat_pipe_key(d.p), static_cast<const void*>(d.p->constants._get()),
+				                  static_cast<const void*>(d.p->T._get()), 1, 0, 0, d.pass});
 				break;
 			}
 			FlatGroup& g = groups[e - 1];
@@ -893,10 +898,7 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 			SPass* P = E->passes[iPass]._get();
 			if (P == nullptr)
 				continue;
-			m_flat_draws.push_back({E, V, P, u16(iPass), pass_issues == 0, ssa,
-			                        r5_flat_pipe_key(P), depth_q,
-			                        static_cast<const void*>(P->constants._get()),
-			                        static_cast<const void*>(P->T._get())});
+			m_flat_draws.push_back({E, V, P, u16(iPass), pass_issues == 0, ssa, depth_q});
 			if (hist_on)
 			{
 				++ctx.static_ssa_hist[hist_ssa_b];
@@ -953,11 +955,11 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 	//	Key order is (pass, pipe_key, ctable_key, tex_key, p, depth_q, v). `pass` leads so every element's pass 0 draws
 	//	before its pass 1 (a 2-pass shader such as r2_terrain_z_prepass, depth write then ZFUNC EQUAL, must not have pass 1
 	//	land in an earlier pipe_key run). pipe_key (hash of VS/PS, then SState), ctable_key (p->constants) and tex_key
-	//	(p->T) are pure functions of p copied in at collect time, so p-runs stay contiguous (the run boundary is
+	//	(p->T) are pure functions of p, read once per distinct (pass, p), so p-runs stay contiguous (the run boundary is
 	//	`d.p != cur_P`) while passes sharing shaders/state cluster, then a constant table, then a texture list, which lets
 	//	set_Constants/set_Textures early-out across run boundaries and the apply_lmaterial tracker skip runs. depth_q orders
-	//	front-to-back only inside one p-run (identical state), so it never adds a state change. Every key is an integer
-	//	computed at append time: total order by construction, no NaN, no allocation.
+	//	front-to-back only inside one p-run (identical state), so it never adds a state change. Every key is an integer or
+	//	an address: total order by construction, no NaN, no allocation.
 	{
 		PROF_EVENT("R5::FlatSort");
 		[[maybe_unused]] const u32 sort_entries = u32(m_flat_draws.size());
