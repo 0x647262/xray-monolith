@@ -247,6 +247,7 @@ void CRender::UnloadSectors()
 	pOutdoorSector = nullptr;
 	//	See the matching LoadSectors comment above.
 	++m_sectors_generation;
+	m_faded_portals.clear();
 	m_sectors.clear();
 	m_portals.clear();
 }
@@ -413,6 +414,19 @@ namespace
 		SectorTraverseStats counters;
 	};
 
+	//	R4 keys its stash by portal, so a second insert replaces the first. A portal is met again when its sector is
+	//	entered through another portal; stored twice, it would blend twice. The list holds a few entries at most.
+	void stash_faded_portal(xr_vector<FadedPortal>& faded, CPortal_R5* portal, float ssa)
+	{
+		for (FadedPortal& fp : faded)
+			if (fp.portal == portal)
+			{
+				fp.ssa = ssa;
+				return;
+			}
+		faded.push_back({portal, ssa});
+	}
+
 	void traverse_recurse(CSector_R5* sector, const CFrustum& F, const Fvector& vBase,
 	                       const Fmatrix& mFullXFORM, const SectorVisitor& visit,
 	                       TraverseState& state, u32 depth)
@@ -495,7 +509,7 @@ namespace
 								//	R4's fade_portal applies HOM.visible to the portal's unclipped bounding SPHERE;
 								//	applied here before the stash.
 				if (state.out_faded && RImplementation.HOM.visible(portal->sphere))
-					state.out_faded->push_back({portal, 1.f});
+					stash_faded_portal(*state.out_faded, portal, 1.f);
 			}
 			else if (state.options & TQ_SSA)
 			{
@@ -521,7 +535,7 @@ namespace
 					{
 						++state.counters.portals_ssa_faded;
 						if (state.out_faded && RImplementation.HOM.visible(portal->sphere))
-							state.out_faded->push_back({portal, ssa});
+							stash_faded_portal(*state.out_faded, portal, ssa);
 					}
 
 					if (ssa < r_ssaLOD_B)
@@ -884,8 +898,8 @@ bool CRender::light_visible_from_sectors(CLight_R5* L)
 //
 //	No critical-section guard, unlike R4's f_portals member (pushed to from several threads
 //	under R1's threaded object update): m_faded_portals is filled synchronously by exactly
-//	one TraverseSectors call per frame and drained by exactly one call to this function later
-//	the same frame. No second writer may exist.
+//	one TraverseSectors call per frame and drained by at most one call to this function later
+//	the same frame (the G-buffer visualiser skips it). No second writer may exist.
 void CRender::fade_portals_render()
 {
 	if (m_faded_portals.empty())

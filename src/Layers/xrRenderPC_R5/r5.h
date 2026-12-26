@@ -1001,8 +1001,9 @@ public:
 
 	//	This frame's collected fading-portal list: R4's dsgraph-manager f_portals (a critical-section-guarded member) as a plain
 	//	CRender member. No lock: render_scene_static's one TraverseSectors call passes &m_faded_portals as out_faded and fills it
-	//	synchronously, unlike R4's set_object entry points, which can call fade_portal from several threads. Drained and cleared
-	//	every frame by fade_portals_render(), so no pointer outlives the frame that filled it (as m_camera_sector_frustums).
+	//	synchronously, unlike R4's set_object entry points, which can call fade_portal from several threads. Holds a portal once
+	//	per walk. Drained and cleared by fade_portals_render(); a frame that skips the forward pass (the G-buffer visualiser)
+	//	leaves it to the next render_static_reset(), and UnloadSectors() clears it with the portals it points into.
 	xr_vector<FadedPortal> m_faded_portals;
 
 	//	R4 creates its shader/geometry pair when its dsgraph manager initializes. Here, as for every other ad-hoc R5
