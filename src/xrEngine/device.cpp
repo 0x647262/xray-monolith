@@ -156,6 +156,8 @@ void CRenderDevice::End(void)
     // Present goes here, so call OA Frame end.
     if (g_SASH.IsBenchmarkRunning())
         g_SASH.DisplayFrame(Device.fTimeGlobal);
+    // Splits scope frames from main frames in averages
+    PROF_PLOT("second viewport frame", m_SecondViewport.IsSVPFrame() ? 1 : 0);
     m_pRender->End();
 
 #ifdef INGAME_EDITOR
@@ -358,6 +360,20 @@ void CRenderDevice::on_idle()
     }
 
     PROF_FRAME("Main Thread");
+
+#if XR_PROFILER_ENABLED
+    // Messages sent before a viewer attaches are lost, so each new one gets the settings here. They are sent again when a
+    // loaded level starts to play, also after a restart that precaches, because the options menu and scripts change
+    // settings without a typed command
+    static uint64_t reported_connection = 0;
+    static bool reported_playing = false;
+    const uint64_t connection = xrProfiler::ConnectionId();
+    const bool playing = g_pGameLevel && g_pGameLevel->bReady && g_loading_events.empty() && !dwPrecacheFrame;
+    if (connection != reported_connection || (playing && !reported_playing))
+        profiler_report_session();
+    reported_connection = connection;
+    reported_playing = playing;
+#endif
 
 #ifdef DEDICATED_SERVER
     u32 FrameStartTime = TimerGlobal.GetElapsed_ms();
