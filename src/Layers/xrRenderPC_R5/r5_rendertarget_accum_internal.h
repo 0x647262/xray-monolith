@@ -223,13 +223,13 @@ struct R5AccumFrame
 	//	Counted at the same two sites as n_vol_spot, so the two are always equal.
 	u32 n_vol_spot_shadowed_draws = 0;
 	//	Breakdown of the volumetric-cone gate (L->is_shadowing() && m_vol_spot_ready &&
-	//	L->get_volumetric() && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS)): n_vol_spot alone
-	//	says how many cones drew, not which term dropped the rest.
+	//	L->get_volumetric() && ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS), then a shadow map this
+	//	frame, n_vol_shadowed): n_vol_spot alone says how many cones drew, not which term dropped the
+	//	rest.
 	u32 n_vol_considered = 0, n_vol_shadowed = 0, n_vol_capable = 0;
-	//	Point-volumetric shadow parity, shaped like the spot counters but without a pre-draw
-	//	'shadowed' gate term (neither light type's cone draw gate reads 'shadowed') and with a
-	//	post-draw sample term: n_vol_point_shadowed counts cones whose per-face point shadow maps
-	//	(rt_point_smap[6]) drove the march's spot_shadow() term, not the unshadowed fallback.
+	//	Point-volumetric shadow parity, shaped like the spot counters with n_vol_point_shadowed in
+	//	place of a 'shadowed' term. It counts the same lights as n_vol_point: a point cone is drawn
+	//	only from its faces' own shadow maps.
 	u32 n_vol_point = 0, n_vol_point_considered = 0, n_vol_point_capable = 0, n_vol_point_shadowed = 0;
 	//	Colour-clear consumptions so far this frame. The accumulator and volumetric clears are
 	//	already consumed; the light loop must add ZERO. Any additional clear means a clear armed

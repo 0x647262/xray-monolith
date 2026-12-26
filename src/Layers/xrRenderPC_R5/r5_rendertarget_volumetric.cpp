@@ -935,9 +935,7 @@ void CRenderTarget::accum_volumetric_lv(R5AccumFrame& af, R5AccumLight& al, CLig
 //	pass or the slice march, ending with the light accumulator and scissor restored.
 void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, CLight_R5* L)
 {
-	//	Volumetric cone, for both light types. The light's own opt-in is the only per-light gate: a
-	//	shadow map is NOT a prerequisite for either type, since the shadow term is a multiplier
-	//	inside the pass, not a condition on whether the volume draws.
+	//	Volumetric cone, for both light types.
 	//
 	//	The draw MUST happen here, not in the combine phase: rt_spot_smap still holds THIS light's
 	//	tile at this point in the loop, and the next pack's atlas clear overwrites it.
@@ -957,13 +955,14 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	}
 	//	Admission, as R4: R4 reaches its volumetric cone from exactly one place, the shadowed-spot
 	//	block, so a light it never flagged shadowing gets no cone however its volumetric flag is set.
-	//	is_shadowing() is that term: a stable per-light configuration flag, NOT this frame's shadow
-	//	outcome. Gating on the frame's outcome would couple the cone to whether the light won a
-	//	shadow map, so a light that loses one mid-frame loses its entire shaft and regains it when
-	//	the camera turns away (a hard on/off with view angle that reads as a cull). What actually
-	//	draws is decided by the per-type branches below.
+	//	is_shadowing() is that term, a per-light configuration flag.
 	if (!(L->is_shadowing() && m_vol_spot_ready && L->get_volumetric() &&
 	      ps_r2_ls_flags.test(R2FLAG_VOLUMETRIC_LIGHTS)))
+		return;
+	//	Every arm below samples a depth map of this frame: the spot's own tile, or a point light's
+	//	rendered faces. A light without one draws nothing, so it must not bind (and clear) the cone
+	//	target.
+	if (al.is_spot ? !al.shadowed : !(al.point_shadow_active && al.point_any_face))
 		return;
 	R5_PHASE(R5P_vol_spot); // doubles as the point-cone timer - see r5_phase.h's R5P_vol_spot comment
 	//	R4's legacy distance fade (accum_spot, both SSFX arms), live whenever ps_ssfx_volumetric.x is
@@ -988,28 +987,23 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	}
 	if (!volumetric)
 		return;
-	vol_cones_bind();
 
-	//	pfx_volumetric_mode 1: R4's accum_volumetric_lv in place of the slice stack, for exactly the
-	//	lights the slice pass would have drawn a shadowed volume for (a spot with its map, or the point
-	//	faces that rendered one). The colour composes as R4's lv body does (colour * intensity *
-	//	distance * LOD * 0.33, the 0.33 being its comparability scale against the SSFX volumetric, with
-	//	no slice-quality or dim term), and the LOD fade rides in Ldynamic_color.w, where the body reads
-	//	it. A face's LOD is its own sphere's, as in the slice pass.
-	if (1 == ps_pfx_volumetric_mode && m_vol_lv_ready &&
-	    ((al.is_spot && al.shadowed) || (!al.is_spot && al.point_shadow_active && al.point_any_face)))
+	//	pfx_volumetric_mode 1: R4's accum_volumetric_lv in place of the slice stack, for the same
+	//	lights. The colour composes as R4's lv body does (colour * intensity * distance * LOD * 0.33,
+	//	the 0.33 being its comparability scale against the SSFX volumetric, with no slice-quality or
+	//	dim term), and the LOD fade rides in Ldynamic_color.w, where the body reads it. A face's LOD is
+	//	its own sphere's, as in the slice pass.
+	if (1 == ps_pfx_volumetric_mode && m_vol_lv_ready)
 	{
+		vol_cones_bind();
 		accum_volumetric_lv(af, al, L, intensity);
 		return;
 	}
 
 	const R5VolBudget budget = r5_vol_slice_budget(L, al.is_spot, intensity);
 	if (budget.slices <= 0)
-	{
-		//	The cone target was bound above; the rest of the light loop expects the light accumulator.
-		r5_vol_restore_accumulator(al, rt_Accumulator, rt_Depth);
 		return;
-	}
+	vol_cones_bind();
 	//	The light's distance fade for the single-volume spot arm below. A shadowed point light's
 	//	sub-volumes do NOT use it: R4 runs accum_volumetric once per OMNIPART child, so each wedge
 	//	fades by its own face sphere (r5_vol_draw_point_faces).
@@ -1024,21 +1018,17 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 	const float att_factor = (att_R > EPS_S) ? 1.f / (att_R * att_R) : 0.f;
 	const Fvector& posWS = L->get_position();
 
-	//	n_vol_point/n_vol_point_shadowed count only a light that issued at least one real
-	//	r5_vol_draw_slices call this iteration: point_shadow_active/point_any_face say a face's capture
-	//	ran, not that its sub-volume draw fired.
-	u32 point_face_draws = 0;
-	//	Likewise n_vol_spot counts only a cone that ACTUALLY drew: the is_spot branch can be entered
-	//	with shadowed==FALSE (never shadow-configured, or dropped on a genuinely empty capture) and
-	//	drop through to the common tail with no draw at all.
-	bool spot_face_drawn = false;
-	if (!al.is_spot && al.point_shadow_active && al.point_any_face)
+	if (!al.is_spot)
 	{
-		point_face_draws = r5_vol_draw_point_faces(*this, af, al, L, budget, att_factor);
-		if (point_face_draws > 0)
+		//	Counted only when at least one face issued a real r5_vol_draw_slices call: point_any_face
+		//	says a face's capture ran, not that its sub-volume draw fired.
+		if (r5_vol_draw_point_faces(*this, af, al, L, budget, att_factor) > 0)
+		{
+			++af.n_vol_point;
 			++af.n_vol_point_shadowed;
+		}
 	}
-	else if (al.is_spot && al.shadowed)
+	else
 	{
 		STextureList* vol_sp_tex = g_vol_spot.tex[g_vol_spot_tex_cur];
 		g_vol_spot_tex_cur ^= 1;
@@ -1056,16 +1046,11 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 		                   float(rt_spot_smap->dwWidth), al.tile,
 		                   posWS, sphere_P, sphere_R, vol_distance, budget.quality, budget.slices,
 		                   al.posVS, spot_dir_vs, att_factor, L_clr, L_spec);
+		++af.n_vol_spot;
 		++af.n_vol_spot_shadowed_draws;
-		spot_face_drawn = true;
 	}
 
-
 	r5_vol_restore_accumulator(al, rt_Accumulator, rt_Depth);
-	if (al.is_spot && spot_face_drawn)
-		++af.n_vol_spot;
-	else if (!al.is_spot && point_face_draws > 0)
-		++af.n_vol_point;
 }
 
 //	VOLUMETRIC SUN SHAFTS. The pass draws the corpus pass pair R4 selects for volumetric sun shafts
