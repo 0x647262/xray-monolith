@@ -103,6 +103,7 @@ CDetailManager::CDetailManager()
 
     m_frame_calc = 0;
     m_frame_rendered.store(0, std::memory_order_relaxed);
+    PROF_LOCK_NAME(m_mt_calc_guard, "Lock: grass");
 
 #ifdef DETAIL_RADIUS
     // KD: variable detail radius
@@ -610,10 +611,11 @@ void CDetailManager::Render(CBackend& cmd_list, u32 phase, float pass_fade_dista
     PROF_EVENT("Render details", PROF_CAT(Rendering));
 
 #ifndef _EDITOR
-    if (0 == dtSlots)
+    if (0 == dtSlots || !psDeviceFlags.is(rsDetails))
+    {
+        PROF_PLOT("grass blades", 0); // without a sample the plot keeps its last value
         return;
-    if (!psDeviceFlags.is(rsDetails))
-        return;
+    }
 #endif
 
     // Detail rendering updates shared animation/instance state. It must not be
@@ -626,6 +628,21 @@ void CDetailManager::Render(CBackend& cmd_list, u32 phase, float pass_fade_dista
     // Always ensure per-frame detail visibility/cache are prepared before drawing.
     // In MT mode this acts as a synchronization point with the worker task.
     MT_CALC();
+
+#if XR_PROFILER_ENABLED
+    // What the main view is about to draw. The sun cascades also come through here and reuse the same lists
+    if (::xrProfiler::IsConnected() && RImplementation.phase == RImplementation.PHASE_NORMAL)
+    {
+        u32 blades = 0;
+        if (RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector))
+        {
+            for (const vis_list& list : m_visibles)
+                for (const VisibleSlotList& vis : list)
+                    blades += vis.total_items();
+        }
+        PROF_PLOT("grass blades", blades);
+    }
+#endif
 
     RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
 
@@ -677,8 +694,6 @@ void CDetailManager::InvalidateVisibility()
 
 void CDetailManager::PrepareVisibility(bool early)
 {
-    PROF_EVENT("MT_CALC details", PROF_CAT(Visibility));
-
 #ifndef _EDITOR
     if (0 == RImplementation.Details)
         return; // possibly deleted
