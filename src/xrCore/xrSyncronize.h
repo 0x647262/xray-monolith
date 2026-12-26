@@ -20,6 +20,10 @@ void XRCORE_API set_add_profile_portion(add_profile_portion_callback callback);
 # define MUTEX_PROFILE_ID(a) STRINGIZER(CONCATENIZE(MUTEX_PROFILE_PREFIX_ID,a))
 #endif // PROFILE_CRITICAL_SECTIONS
 
+#ifdef TRACY_ENABLE
+namespace tracy { struct SourceLocationData; }
+#endif
+
 // Desc: Simple wrapper for critical section
 class XRCORE_API xrCriticalSection : xray::noncopyable
 {
@@ -53,6 +57,11 @@ public:
 	BOOL TryEnter();
 
 	bool IsValid() { return pmutex != nullptr; }
+
+#ifdef TRACY_ENABLE
+	// Use PROF_LOCK_NAME. The location must have static storage
+	void SetProfilerZone(const ::tracy::SourceLocationData* location);
+#endif
 };
 
 class xrCriticalSectionGuard : xray::noncopyable
