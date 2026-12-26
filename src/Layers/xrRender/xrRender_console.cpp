@@ -11,6 +11,16 @@
 #include "FSR3Wrapper.h"
 #endif
 
+#if defined(USE_VK)
+//	vkHW.h first: it defines VK_USE_PLATFORM_WIN32_KHR before vulkan.h, and
+//	whichever include reaches vulkan.h first fixes the platform surface for
+//	the whole translation unit.
+#include "../xrRenderVK/vkHW.h"
+#include "../xrRenderVK/vkSamplerCache.h"
+#include "../xrRenderVK/vkRenderTarget.h"
+#include "../xrRenderVK/vkTexture.h"
+#endif
+
 u32 ps_Preset = 2;
 xr_token qpreset_token[] = {
     {"Minimum", 0},
@@ -58,7 +68,7 @@ xr_token qssao_token[] = {
     {"st_opt_low", 1},
     {"st_opt_medium", 2},
     {"st_opt_high", 3},
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
     {"st_opt_ultra", 4},
 #endif
     {0, 0}};
@@ -68,7 +78,7 @@ xr_token qsun_quality_token[] = {
     {"st_opt_low", 0},
     {"st_opt_medium", 1},
     {"st_opt_high", 2},
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
     {"st_opt_ultra", 3},
     {"st_opt_extreme", 4},
 #endif //	USE_DX10
@@ -157,7 +167,9 @@ Flags32 ps_r__common_flags = {0}; // All renders
 //	Lua render_get_graphics_api(). The renderer token cannot tell Vulkan from DX11 (R5 registers as renderer_r4).
 LPCSTR r_graphics_api_name()
 {
-#if defined(USE_DX11)
+#if defined(USE_VK)
+    return "vulkan";
+#elif defined(USE_DX11)
     return "dx11";
 #elif defined(USE_DX10)
     return "dx10";
@@ -402,11 +414,10 @@ float ps_r4_hdr10_sun_dawn_begin = 4.5f;    // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dawn_end = 6.0f;      // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_begin = 18.5f;   // r4-only, 24 hour format
 float ps_r4_hdr10_sun_dusk_end = 21.0f;     // r4-only, 24 hour format
-
-float ps_r2_img_exposure = 1.0f;        // r2-only
-float ps_r2_img_gamma = 1.0f;           // r2-only
-float ps_r2_img_saturation = 1.0f;      // r2-only
-Fvector ps_r2_img_cg = {.0f, .0f, .0f}; // r2-only
+float ps_r2_img_exposure = 1.0f;            // r2-only
+float ps_r2_img_gamma = 1.0f;               // r2-only
+float ps_r2_img_saturation = 1.0f;          // r2-only
+Fvector ps_r2_img_cg = {.0f, .0f, .0f};     // r2-only
 
 float ps_r4_atlas_resolution = 0.6666667f; // r4-only
 // Atlas allocation settings take effect on vid_restart.
@@ -719,6 +730,22 @@ class CCC_tf_Aniso : public CCC_Integer
 public:
     void apply()
     {
+#if defined(USE_VK)
+        //	R4 rebuilds every live sampler state when this changes
+        //	(dx10SamplerStateCache::SetMaxAnisotropy). R5 samplers are
+        //	immutable objects owned by the sampler cache and referenced by the
+        //	vkStates that resolved them, so they are never destroyed on a
+        //	change. Instead the cache folds the value into its lookup key and
+        //	bumps a generation: the next frame begin
+        //	(r5_sync_sampler_generation, vkDraw.cpp) re-resolves every live
+        //	vkState against the new value and retires the superseded samplers
+        //	once the GPU is past them, so the change is live without a restart.
+        int val = *value;
+        clamp(val, 1, 16);
+        if (SamplerCacheVK.SetMaxAnisotropy(val))
+            Msg("* VK: r__tf_aniso=%d; applied to every live sampler state on the next frame", val);
+        return;
+#else
         if (0 == HW.pDevice)
             return;
         int val = *value;
@@ -729,6 +756,7 @@ public:
         for (u32 i = 0; i < HW.Caps.raster.dwStages; i++)
             CHK_DX(HW.pDevice->SetSamplerState(i, D3DSAMP_MAXANISOTROPY, val));
 #endif //	USE_DX10
+#endif //	USE_VK
     }
 
     CCC_tf_Aniso(LPCSTR N, int* v) : CCC_Integer(N, v, 1, 16) {
@@ -752,6 +780,14 @@ class CCC_tf_MipBias : public CCC_Float
 public:
     void apply()
     {
+#if defined(USE_VK)
+        //	Same contract as the anisotropy handler above: a generation bump
+        //	makes the next frame begin re-resolve every live vkState
+        //	against the new bias, so the change is live without a restart.
+        //	The upscaler's automatic bias wins over the console value, as on DX11.
+        r5_upscaler_apply_mip_bias();
+        return;
+#else
         if (0 == HW.pDevice)
             return;
 
@@ -764,6 +800,7 @@ public:
         for (u32 i = 0; i < HW.Caps.raster.dwStages; i++)
             CHK_DX(HW.pDevice->SetSamplerState(i, D3DSAMP_MIPMAPLODBIAS, *((LPDWORD)value)));
 #endif //	USE_DX10
+#endif //	USE_VK
     }
 
     CCC_tf_MipBias(LPCSTR N, float* v) : CCC_Float(N, v, -3.0f, +3.0f) {
@@ -987,6 +1024,34 @@ public:
 
         Msg("memory usage  mb \t \t video    \t managed      \t system \n");
 
+#if defined(USE_VK)
+        //	Vulkan has no pools: buffers and images are device-local, the textures' managed column is what the loader keeps in RAM.
+        const stats_manager& stats = HWVK.stats_manager;
+        const float mb = 1.f / 1024 / 1024;
+        const float vb_video = stats.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_DEFAULT] * mb;
+        const float vb_managed = stats.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_MANAGED] * mb;
+        const float vb_system = stats.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_SYSTEMMEM] * mb;
+        Msg("vertex buffer      \t \t %f \t %f \t %f ", vb_video, vb_managed, vb_system);
+
+        const float ib_video = stats.memory_usage_summary[enum_stats_buffer_type_index][D3DPOOL_DEFAULT] * mb;
+        const float ib_managed = stats.memory_usage_summary[enum_stats_buffer_type_index][D3DPOOL_MANAGED] * mb;
+        const float ib_system = stats.memory_usage_summary[enum_stats_buffer_type_index][D3DPOOL_SYSTEMMEM] * mb;
+        Msg("index buffer      \t \t %f \t %f \t %f ", ib_video, ib_managed, ib_system);
+
+        const float textures_video = float(TexturesVK.SnapshotMemory().live_bytes) * mb;
+        const float textures_managed = float(m_base + m_lmaps) * mb;
+        Msg("textures          \t \t %f \t %f \t %f ", textures_video, textures_managed, 0.f);
+
+        const float rt_video = float(RenderTargetsVK.SnapshotMemory().live_bytes) * mb;
+        Msg("R-Targets         \t \t %f \t %f \t %f ", rt_video, 0.f, 0.f);
+
+        Msg("\nTotal             \t \t %f \t %f \t %f ", vb_video + ib_video + textures_video + rt_video,
+            textures_managed + vb_managed + ib_managed, vb_system + ib_system);
+
+        u64 heap_budget = 0, heap_usage = 0;
+        if (HWVK.LargestDeviceLocalHeapBudget(heap_budget, heap_usage))
+            Msg("device-local heap  \t \t usage %f of budget %f ", float(heap_usage) * mb, float(heap_budget) * mb);
+#else
         float vb_video = (float)HW.stats_manager.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_DEFAULT] /
                          1024 / 1024;
         float vb_managed = (float)HW.stats_manager.memory_usage_summary[enum_stats_buffer_type_vertex][D3DPOOL_MANAGED] / 1024 / 1024;
@@ -1015,37 +1080,57 @@ public:
         Msg("\nTotal             \t \t %f \t %f \t %f ", vb_video + ib_video + rt_video,
             textures_managed + vb_managed + ib_managed + rt_managed,
             vb_system + ib_system + rt_system);
+#endif
     }
 };
 
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
 
 class CCC_Upscaling_Mode : public CCC_Token
 {
+#if defined(USE_VK)
+    int m_mode_before = 0; //	ps_ssfx_upscaler as Execute found it
+#endif
 public:
     CCC_Upscaling_Mode(LPCSTR N, u32* V, xr_token* T) : CCC_Token(N, V, T) {
                                                         };
 
     void vid_restart_condition(bool condition)
     {
+#if defined(USE_VK)
+        //	R5 builds the targets of the one mode that is on (FSR and DLSS differ in the history and the context
+        //	they keep), so every change of mode rebuilds them, FSR to DLSS included, at every preset, native AA
+        //	included. DX11 keeps its targets and restarts only when the render size changes.
+        (void)condition;
+        if (ps_ssfx_upscaler != m_mode_before && r5_upscaler_device_ready())
+            Console->Execute("vid_restart");
+#else
         //if (condition && ps_ssfx_upscaler_multiplier < 1.0f)
         if (condition && ps_r_upscaler_qual_token > 0)
         {
             if (HW.pDevice)
                 Console->Execute("vid_restart");
         }
+#endif
     }
 
     virtual void Execute(LPCSTR args)
     {
         CCC_Token::Execute(args);
 
+#if defined(USE_VK)
+        if (!r5_upscaler_device_ready())
+#else
         if (!HW.pDevice)
+#endif
         {
             ps_ssfx_upscaler = *value;
             return;
         }
 
+#if defined(USE_VK)
+        m_mode_before = ps_ssfx_upscaler;
+#endif
         switch (*value)
         {
         case Device.Upscalers::NONE: {
@@ -1056,15 +1141,29 @@ public:
             break;
         }
         case Device.Upscalers::FSR: {
+#if defined(USE_VK)
+            if (!r5_upscaler_available(Device.Upscalers::FSR))
+#else
             if (!g_FSR3Wrapper.IsAvailable())
+#endif
             {
                 Msg("! AMD FSR isn't available in your system.");
 
+#if !defined(USE_VK)
                 if (ps_r3_msaa)
                     Msg("! Disable MSAA if you want to use upscaling.");
+#endif
 
                 return;
             }
+#if defined(USE_VK)
+            //	A mode the render targets would refuse must not cost a restart.
+            if (LPCSTR blocker = r5_upscaler_blocker())
+            {
+                Msg("! UPSCALING : %s.", blocker);
+                return;
+            }
+#endif
 
             bool oldvalue = ps_ssfx_upscaler;
             ps_ssfx_upscaler = Device.Upscalers::FSR;
@@ -1073,15 +1172,28 @@ public:
             break;
         }
         case Device.Upscalers::DLSS: {
+#if defined(USE_VK)
+            if (!r5_upscaler_available(Device.Upscalers::DLSS))
+#else
             if (!g_SLWrapper.SL_DLSS_Available())
+#endif
             {
                 Msg("! NVIDIA DLSS isn't available in your system.");
 
+#if !defined(USE_VK)
                 if (ps_r3_msaa)
                     Msg("! Disable MSAA if you want to use upscaling.");
+#endif
 
                 return;
             }
+#if defined(USE_VK)
+            if (LPCSTR blocker = r5_upscaler_blocker())
+            {
+                Msg("! UPSCALING : %s.", blocker);
+                return;
+            }
+#endif
 
             bool oldvalue = ps_ssfx_upscaler;
             ps_ssfx_upscaler = Device.Upscalers::DLSS;
@@ -1103,7 +1215,11 @@ class CCC_Upscaler_Qual : public CCC_Token
 public:
     void apply()
     {
+#if defined(USE_VK)
+        if (r5_upscaler_device_ready())
+#else
         if (HW.pDevice)
+#endif
             Console->Execute("vid_restart");
     }
 
@@ -1166,7 +1282,11 @@ public:
     {
         ps_r_dlsspreset_token = *value;
 
+#if defined(USE_VK)
+        r5_upscaler_dlss_preset_changed();
+#else
         g_SLWrapper.Update_DLSSOptions();
+#endif
     }
 
     CCC_DlssPreset_Mode(LPCSTR N, u32* V, xr_token* T) : CCC_Token(N, V, T) {
@@ -1194,6 +1314,9 @@ class CCC_NvReflex : public CCC_Token
 public:
     void apply()
     {
+#if defined(USE_VK)
+        r5_latency_set_reflex(*value);
+#else
         ps_ssfx_reflex = *value;
 
         if (!HW.pDevice)
@@ -1232,6 +1355,8 @@ public:
         {
             Msg("- NV Streamline : Reflex set to [ %s ].", optionstr);
         }
+
+#endif
     }
 
     CCC_NvReflex(LPCSTR N, u32* V, xr_token* T) : CCC_Token(N, V, T) {
@@ -1257,8 +1382,14 @@ public:
 #endif
 
 #if RENDER != R_R1
+#if defined(USE_VK)
+//	r_pixel_calculator is a D3D9 surface-readback utility with no R5 port;
+//	the build_ssa command is left unregistered below.
+#else
 #include "r__pixel_calculator.h"
+#endif
 
+#if !defined(USE_VK)
 class CCC_BuildSSA : public IConsole_Command
 {
 public:
@@ -1276,6 +1407,7 @@ public:
 #endif //	USE_DX10
     }
 };
+#endif // !USE_VK
 #endif
 
 class CCC_DofFar : public CCC_Float
@@ -1440,7 +1572,11 @@ public:
     virtual void Execute(LPCSTR args)
     {
         RImplementation.Models->dump();
+#if defined(USE_VK)
+        DEV->Dump(false);
+#else
         dxRenderDeviceRender::Instance().Resources->Dump(false);
+#endif
     }
 };
 
@@ -1671,7 +1807,7 @@ public:
     }
 };
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
 #include "GpuTimeline.h"
 
 class CCC_GpuTimeline : public IConsole_Command
@@ -1754,7 +1890,9 @@ void xrRender_initconsole()
     CMD1(CCC_RestoreQuadIBData, "r_restore_quad_ib_data");
 #ifdef DEBUG
 #if RENDER != R_R1
+#if !defined(USE_VK)
     CMD1(CCC_BuildSSA, "build_ssa");
+#endif
 #endif
     CMD4(CCC_Integer, "r__lsleep_frames", &ps_r__LightSleepFrames, 4, 30);
     CMD4(CCC_Float, "r__ssa_glod_start", &ps_r__GLOD_ssa_start, 128, 512);
@@ -1763,7 +1901,7 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "r__wallmark_shift_v", &ps_r__WallmarkSHIFT_V, 0.0f, 1.f);
 #endif // DEBUG
     CMD1(CCC_ModelPoolStat, "stat_models");
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
     CMD2(CCC_GpuTimelineRecord, "r__gpu_timeline", &ps_r__gpu_timeline);
     CMD1(CCC_GpuTimeline, "gpu_timeline");
 #endif
@@ -1806,7 +1944,6 @@ void xrRender_initconsole()
     CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
     CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
     CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
-
     CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
 
     // R1
@@ -2083,7 +2220,7 @@ void xrRender_initconsole()
     CMD4(CCC_Vector4, "ssfx_dev_2", &ps_ssfx_dev_2, Fvector4().set(-1000, -1000, -1000, -1000), Fvector4().set(1000, 1000, 1000, 1000));
     CMD4(CCC_Vector4, "ssfx_dev_3", &ps_ssfx_dev_3, Fvector4().set(-1000, -1000, -1000, -1000), Fvector4().set(1000, 1000, 1000, 1000));
 
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
 
     CMD3(CCC_NvReflex, "ssfx_reflex", &ps_r_nvreflex_token, nvreflex_token);
 
@@ -2209,7 +2346,9 @@ void xrRender_initconsole()
     // Geometry optimization
     CMD4(CCC_Integer, "r__optimize_static_geom", &opt_static, 0, 4);
     CMD4(CCC_Integer, "r__optimize_dynamic_geom", &opt_dynamic, 0, 4);
+#if !defined(USE_VK)
     CMD4(CCC_Integer, "r__portal_traverse_stats", &ps_r__portal_traverse_stats, 0, 1);
+#endif
     psDeviceFlags2.set(rsOptShadowGeom, TRUE);
     CMD3(CCC_Mask, "r__optimize_shadow_geom", &psDeviceFlags2, rsOptShadowGeom);
 

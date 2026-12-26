@@ -151,6 +151,66 @@ struct FTreeVisual_setup
     }
 };
 
+#if defined(USE_VK)
+//	R_constant handles for the tree draw, resolved against the table cmd_list
+//	has bound. An R_constant records an offset inside one specific table, so a
+//	handle is valid only for the table it was resolved from; tree_vk_bind()
+//	re-resolves all of them whenever the bound table changes.
+//
+//	The table's address alone cannot say that: a freed table's address is
+//	handed to the next one, and a table cleared and refilled in place keeps its
+//	address while its constants are replaced. R_constant_table::vk_uid is
+//	renewed on copy, clear and refill, so (address, vk_uid) names one table
+//	state without holding a reference to it. No table is kept alive here, which
+//	matters at exit: a file-scope resptr would release it after the shared_str
+//	pool its constant names live in may already be gone.
+struct FTreeVisual_VKHandles
+{
+    R_constant_table* table = nullptr;
+    u64 table_uid = 0; // 0 for no table; a live table's vk_uid is never 0
+    //	Frame whose invariant constants (consts, wave, wind, prev_wave,
+    //	prev_wind, benders_*) are already in `table`'s shadows. Reset on every
+    //	re-resolve, so a table switch always rewrites them.
+    u32 invariant_frame = u32(-1);
+    R_constant* h_m_xform_v = nullptr;
+    R_constant* h_m_xform = nullptr;
+    R_constant* h_consts = nullptr;
+    R_constant* h_wave = nullptr;
+    R_constant* h_wind = nullptr;
+    R_constant* h_c_scale = nullptr;
+    R_constant* h_c_bias = nullptr;
+    R_constant* h_c_sun = nullptr;
+    R_constant* h_prev_wave = nullptr;
+    R_constant* h_prev_wind = nullptr;
+    R_constant* h_benders_setup = nullptr;
+};
+static FTreeVisual_VKHandles s_tree_vk;
+
+static FTreeVisual_VKHandles& tree_vk_bind(CBackend& cmd_list)
+{
+    FTreeVisual_VKHandles& H = s_tree_vk;
+    R_constant_table* table = cmd_list.get_ctable();
+    const u64 table_uid = table ? table->vk_uid.value : 0;
+    if (H.table == table && H.table_uid == table_uid)
+        return H;
+    H.table = table;
+    H.table_uid = table_uid;
+    H.invariant_frame = u32(-1);
+    H.h_m_xform_v = cmd_list.get_c(m_xform_v);
+    H.h_m_xform = cmd_list.get_c(m_xform);
+    H.h_consts = cmd_list.get_c(c_consts);
+    H.h_wave = cmd_list.get_c(c_wave);
+    H.h_wind = cmd_list.get_c(c_wind);
+    H.h_c_scale = cmd_list.get_c(c_c_scale);
+    H.h_c_bias = cmd_list.get_c(c_c_bias);
+    H.h_c_sun = cmd_list.get_c(c_c_sun);
+    H.h_prev_wave = cmd_list.get_c(c_prev_wave);
+    H.h_prev_wind = cmd_list.get_c(c_prev_wind);
+    H.h_benders_setup = cmd_list.get_c(c_c_BendersSetup);
+    return H;
+}
+#endif
+
 static FTreeVisual_setup tvs, prev_tvs;
 
 void FTreeVisual::update_wind()
@@ -169,9 +229,30 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
 #if RENDER != R_R1
     Fmatrix xform_v;
     xform_v.mul_43(cmd_list.get_xform_view(), xform);
+#if !defined(USE_VK)
     cmd_list.tree.set_m_xform_v(xform_v); // matrix
 #endif
+#endif
     float s = ps_r__Tree_SBC;
+#if defined(USE_VK)
+    //	Handles come from tree_vk_bind(), resolved against the table set_Element
+    //	just bound. The per-tree matrices are written every draw; the frame-
+    //	invariant set (wind, wave, prev wave/wind, benders) only once per table
+    //	and frame, which is what the invariant_frame stamp below enforces.
+    FTreeVisual_VKHandles& H = tree_vk_bind(cmd_list);
+    cmd_list.set_c(H.h_m_xform_v, xform_v);
+    cmd_list.set_c(H.h_m_xform, xform);
+    const bool invariants_due = H.invariant_frame != Device.dwFrame;
+    if (invariants_due)
+    {
+        H.invariant_frame = Device.dwFrame;
+        cmd_list.set_c(H.h_consts, tvs.scale, tvs.scale, 0, 0);
+        cmd_list.set_c(H.h_wave, tvs.wave);
+        cmd_list.set_c(H.h_wind, tvs.wind);
+        cmd_list.set_c(H.h_prev_wave, prev_tvs.wave);
+        cmd_list.set_c(H.h_prev_wind, prev_tvs.wind);
+    }
+#else
     cmd_list.tree.set_m_xform(xform);                     // matrix
     cmd_list.tree.set_consts(tvs.scale, tvs.scale, 0, 0); // consts/scale
     cmd_list.tree.set_wave(tvs.wave);                     // wave
@@ -179,8 +260,13 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
 
     cmd_list.set_c(c_prev_wave, prev_tvs.wave);
     cmd_list.set_c(c_prev_wind, prev_tvs.wind);
+#endif
 
-#if RENDER != R_R1
+#if defined(USE_VK)
+    s *= 1.3333f;
+    RCache.set_c(H.h_c_scale, s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi);
+    RCache.set_c(H.h_c_bias, s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, s * c_bias.hemi);
+#elif RENDER != R_R1
     s *= 1.3333f;
     cmd_list.tree.set_c_scale(s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi); // scale
     cmd_list.tree.set_c_bias(s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, s * c_bias.hemi);      // bias
@@ -190,9 +276,62 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
     cmd_list.tree.set_c_bias(s * c_bias.rgb.x + desc.ambient.x, s * c_bias.rgb.y + desc.ambient.y,
                              s * c_bias.rgb.z + desc.ambient.z, s * c_bias.hemi); // bias
 #endif
+#if defined(USE_VK)
+    cmd_list.set_c(H.h_c_sun, s * c_scale.sun, s * c_bias.sun, 0, 0);
+#else
     cmd_list.tree.set_c_sun(s * c_scale.sun, s * c_bias.sun, 0, 0); // sun
+#endif
+#if defined(USE_VK)
+    //	The grass benders have the same invariants as the rest of this
+    //	set (grass cvars, grass_shader_data and the camera only change in the
+    //	update phase), so they are written with the invariant set - once per
+    //	table and frame - through the cached handles.
+    if (invariants_due && ps_ssfx_grass_interactive.y > 0)
+    {
+        cmd_list.set_c(H.h_benders_setup, ps_ssfx_int_grass_params_1);
 
-#if RENDER == R_R4
+        // Grass benders data ( Player + Characters )
+        IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
+        Fvector4 player_pos = {0, 0, 0, 0};
+        int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
+
+        // Add Player?
+        if (ps_ssfx_grass_interactive.x > 0)
+        {
+            player_pos.set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
+        }
+
+        //	The loops below write rows [0, 16 + BendersQty), so the request
+        //	spans the whole 32-row array: a smaller one would let a block
+        //	declared shorter than that pass the bounds check and be overrun.
+        void* grass_data = nullptr;
+        cmd_list.get_ConstantDirect(c_c_BendersPos, 32 * sizeof(Fvector4), &grass_data, 0, 0);
+        Fvector4* c_grass = static_cast<Fvector4*>(grass_data);
+        if (c_grass)
+        {
+            c_grass[0].set(player_pos);
+            c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
+
+            for (int Bend = 1; Bend < BendersQty; Bend++)
+            {
+                c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
+                c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
+            }
+        }
+
+        void* prev_grass_data = nullptr;
+        cmd_list.get_ConstantDirect(c_c_PrevBendersPos, 32 * sizeof(Fvector4), &prev_grass_data, 0, 0);
+        Fvector4* c_prevgrass = static_cast<Fvector4*>(prev_grass_data);
+        if (c_prevgrass)
+        {
+            for (int Bend = 0; Bend < BendersQty; Bend++)
+            {
+                c_prevgrass[Bend].set(GData.prev_pos[Bend]);
+                c_prevgrass[Bend + 16].set(GData.prev_dir[Bend]);
+            }
+        }
+    }
+#elif RENDER == R_R4
     const auto& benders = RImplementation.benders;
     if (benders.count)
         cmd_list.set_c(c_c_BendersSetup, benders.setup);

@@ -14,6 +14,8 @@ public:
     ~CRT();
 #ifdef USE_DX11
     void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, u32 slices_num = 1, bool useUAV = false, bool mips = false);
+#elif defined(USE_VK)
+    void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false);
 #elif defined(USE_DX10)
     void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else
@@ -35,7 +37,7 @@ public:
 public:
     ID3DTexture2D* pSurface;
     ID3DRenderTargetView* pRT;
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
     // DX11 compatibility alias for legacy immediate-context call sites.
     ID3DDepthStencilView* pZRT;
 
@@ -59,6 +61,14 @@ public:
     bool generate_mips = false;
 #endif
 
+#ifdef USE_VK
+    // What create() was asked for beyond the extent/format, kept so reset_end()
+    // rebuilds the same target (a compute-written RT must stay storage-capable).
+    u32 m_sample_count;
+    bool m_use_uav;
+    bool m_mip_chain;
+#endif
+
     u64 _order;
 };
 
@@ -67,6 +77,8 @@ struct resptrcode_crt : public resptr_base<CRT>
 #ifdef USE_DX11
     void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false);
     void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, u32 slices_num, bool useUAV, bool mips = false);
+#elif defined(USE_VK)
+    void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false);
 #elif defined(USE_DX10)
     void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else

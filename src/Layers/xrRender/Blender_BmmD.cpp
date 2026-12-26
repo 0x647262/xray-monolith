@@ -235,7 +235,7 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
             C.r_End();
         }
 
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
         if (RImplementation.o.ssfx_terrain)
         {
             C.SH->flags.isLandscape = TRUE;
@@ -275,7 +275,7 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
         C.r_dx10Texture("s_dn_b", strconcat(sizeof(mask), mask, oB_Name, "_bump"));
         C.r_dx10Texture("s_dn_a", strconcat(sizeof(mask), mask, oA_Name, "_bump"));
 
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
         if (RImplementation.o.ssfx_terrain)
         {
             RImplementation.MapTextures[0] = oR_Name;
@@ -315,7 +315,7 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
             C.r_End();
         }
 
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
         if (RImplementation.o.ssfx_terrain)
         {
             C.SH->flags.isLandscape = TRUE;
@@ -337,7 +337,7 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
 
         C.r_dx10Texture("s_mask", mask);
 
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
         if (RImplementation.o.ssfx_terrain)
         {
             LPSTR LodTexture = strconcat(sizeof(mask), mask, C.L_textures[0].c_str(), "_lod_textures");
@@ -385,7 +385,7 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
         if (z_prepass)
             C.RS.SetRS(D3DRS_ZFUNC, D3DCMP_EQUAL);
 
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
         if (RImplementation.o.ssfx_terrain)
         {
             LPSTR LodTexture = strconcat(sizeof(mask), mask, C.L_textures[0].c_str(), "_color");
@@ -408,7 +408,7 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
     case SE_R2_SHADOW: // smap
                        //if (RImplementation.o.HW_smap)	C.r_Pass	("shadow_direct_base","dumb",	FALSE,TRUE,TRUE,FALSE);
                        //else							C.r_Pass	("shadow_direct_base","shadow_direct_base",FALSE);
-#if RENDER == R_R4
+#if RENDER == R_R4 || defined(USE_VK)
         if (RImplementation.o.ssfx_terrain)
         {
             C.r_Pass("shadow_direct_terrain", "dumb", FALSE, TRUE, TRUE, FALSE);

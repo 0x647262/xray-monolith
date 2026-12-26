@@ -187,6 +187,7 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
     // and the vid_monitor path, both on the main thread) take no lock around this call, and nothing below
     // re-enters Reset.
     xrSRWLockGuard background_resource_guard(Device.BackgroundResourceLock);
+
 #ifdef DEBUG
     _SHOW_REF("*ref -CRenderDevice::ResetTotal: DeviceREF:", HW.pDevice);
 #endif // DEBUG

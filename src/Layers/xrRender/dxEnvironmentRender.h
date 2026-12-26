@@ -28,7 +28,7 @@ public:
         {
         case 0:
             C.r_Pass("sky2", "sky2", FALSE, TRUE, FALSE);
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
             //C.r_Sampler_clf		("s_sky0",		"$null"			);
             //C.r_Sampler_clf		("s_sky1",		"$null"			);
             C.r_dx10Texture("s_sky0", "$null");
@@ -46,7 +46,7 @@ public:
             break;
 
         case 1:
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
             C.r_Pass("ssfx_sky_mv", "ssfx_sky_mv", FALSE, TRUE, FALSE);
             C.PassSET_ZB(FALSE, FALSE);
             C.r_End();
