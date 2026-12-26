@@ -780,8 +780,8 @@ void CRender::ImportParticles()
         return;
     }
     Msg("Import particles with R4");
-    PSLibrary.OnDestroy();
-    PSLibrary.Load2();
+    if (!PSLibrary.Load2())
+        return;
     PSLibrary.Save();
     PSLibrary.Reload();
 }
