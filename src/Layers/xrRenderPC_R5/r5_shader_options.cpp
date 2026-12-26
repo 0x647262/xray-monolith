@@ -402,7 +402,7 @@ void r5_setup_shader_options()
 	r5_log_shader_options(o, vendor);
 }
 
-u32 g_r5_smap_size_override = 0;
+thread_local u32 g_r5_smap_size_override = 0;
 
 void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defines)
 {

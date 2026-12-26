@@ -133,9 +133,10 @@ void r5_sun_shadow_xform(u32 cascade, const Fmatrix& inv_view, const Fvector& su
 //	Defined in r5_rendertarget_ao.cpp.
 void r5_ssao_release();
 
-//	SMAP_size for the compiles raised inside the scope, read by r5_build_shader_defines. 0 keeps
-//	the configured o.smapsize.
-extern u32 g_r5_smap_size_override;
+//	SMAP_size for the compiles this thread raises inside the scope, read by r5_build_shader_defines. 0
+//	keeps the configured o.smapsize. Per thread: the model prefetch thread can create a shader while the
+//	render thread is inside a scope, and must not pick up its size.
+extern thread_local u32 g_r5_smap_size_override;
 struct R5SmapSizeScope
 {
 	u32 prev;
