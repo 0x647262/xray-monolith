@@ -18,7 +18,7 @@
 #include "stdafx.h"
 #include "vkHW.h"
 #include "vkBarrier.h"
-#include "vkRenderTarget.h" // RenderTargetsVK.Stats for the streaming reserve breakdown
+#include "vkRenderTarget.h" // RenderTargetsVK.Stats for HeapPressureSkip's log lines
 #include "vkLog.h"
 #include "vkWsi.h" // WsiVK.DeviceWaitIdle
 #include "../xrRenderVK/vkDebugGate.h"
@@ -634,20 +634,15 @@ BOOL VK_HW::DeviceLocalStreamingBudget(u64& out_target, u64& out_usage,
 
 	//	Reserve: the same terms vkResidencyAuto.cpp's raw-headroom signal carves out of the
 	//	driver's live budget, computed once so the target below and every caller read
-	//	identical numbers (terms: see VK_StreamingReserve in vkHW.h). The stats and staging
-	//	counters are guarded, so this is safe from a loader thread (HeapPressureSkip) and
-	//	the render thread (residency tick).
+	//	identical numbers (terms: see VK_StreamingReserve in vkHW.h). The staging counters
+	//	are guarded, so this is safe from a loader thread (HeapPressureSkip) and the render
+	//	thread (residency tick).
 	//
-	//	rt_bytes is kept for the breakdown only and is never folded into total_bytes:
-	//	render targets are created through this vma_allocator, so rt_live_bytes is already
-	//	inside `usage` below; subtracting it again would squeeze the target below real
-	//	headroom. Nothing gates render-target creation on this reserve, so such a term
-	//	would protect nothing and only cost texture quality.
+	//	Render-target bytes are not a term: render targets are created through this
+	//	vma_allocator, so they are already inside `usage`; subtracting them again would
+	//	squeeze the target below real headroom. Nothing gates render-target creation on this
+	//	reserve, so such a term would protect nothing and only cost texture quality.
 	VK_StreamingReserve reserve;
-	u32 rt_live = 0, rt_retired = 0;
-	u64 rt_live_bytes = 0, rt_retired_bytes = 0;
-	RenderTargetsVK.Stats(rt_live, rt_live_bytes, rt_retired, rt_retired_bytes);
-	reserve.rt_bytes = rt_live_bytes; // diagnostic only, see above - excluded from total_bytes below
 
 	u32 bpp = 0;
 	if (VK_NULL_HANDLE != swapchain && r5_vk_swapchain_format_bytes(swapchain_format, bpp))
@@ -663,14 +658,13 @@ BOOL VK_HW::DeviceLocalStreamingBudget(u64& out_target, u64& out_usage,
 		*out_staging_current = staging_current;
 	if (out_staging_peak)
 		*out_staging_peak = staging_peak;
-	//	staging_growth_bytes is diagnostic only, like rt_bytes: staging buffers are
-	//	VMA_MEMORY_USAGE_AUTO_PREFER_HOST (vkTexture.cpp, vkBufferUtils.cpp), system RAM
-	//	outside the device-local heap this reserve is carved from, so it is never folded
-	//	into total_bytes.
+	//	staging_growth_bytes is diagnostic only: staging buffers are VMA_MEMORY_USAGE_AUTO_PREFER_HOST
+	//	(vkTexture.cpp, vkBufferUtils.cpp), system RAM outside the device-local heap this
+	//	reserve is carved from, so it is never folded into total_bytes.
 	reserve.staging_growth_bytes = (staging_peak > staging_current) ? (staging_peak - staging_current) : 0;
 	reserve.safety_margin_bytes = k_streaming_safety_margin_bytes +
 		(reserve.swapchain_known ? 0ull : k_streaming_swapchain_unknown_reserve_bytes);
-	reserve.total_bytes = // rt_bytes and staging_growth_bytes deliberately excluded - see the comments above
+	reserve.total_bytes = // staging_growth_bytes deliberately excluded - see the comment above
 		reserve.swapchain_bytes + reserve.safety_margin_bytes;
 	if (out_reserve)
 		*out_reserve = reserve;
@@ -861,6 +855,11 @@ u32 VK_HW::HeapPressureSkip()
 		const ELogSeverity severity = skip ? ELogSeverity::Warning : ELogSeverity::Info;
 		const ERendererLogVisibility visibility =
 			skip ? ERendererLogVisibility::MainAndDedicated : ERendererLogVisibility::DedicatedOnly;
+		//	Read here, not with the reserve: it takes the target registry's lock and walks every
+		//	target, and only these two lines use it.
+		u32 rt_live = 0, rt_retired = 0;
+		u64 rt_live_bytes = 0, rt_retired_bytes = 0;
+		RenderTargetsVK.Stats(rt_live, rt_live_bytes, rt_retired, rt_retired_bytes);
 		RendererLog(ELogCategory::Memory, severity, visibility,
 		      "VK textures: raw budget %u/%u MB (%u%% used) | reserve %u MB = swapchain %u%s + safety %u (staging-growth %u MB excluded - host memory; rt %u MB excluded - already in usage) "
 		      "| raw free %u MB -> reserve consumed %u MB (%u%%) -> load-time top-mip skip %u (band %u/%u) "
@@ -868,7 +867,7 @@ u32 VK_HW::HeapPressureSkip()
 		      u32(usage >> 20), u32(raw_budget >> 20), raw_percent,
 		      u32(reserve_total >> 20), u32(reserve.swapchain_bytes >> 20),
 		      reserve.swapchain_known ? "" : "(n/a)", u32(reserve.safety_margin_bytes >> 20), u32(reserve.staging_growth_bytes >> 20),
-		      u32(reserve.rt_bytes >> 20),
+		      u32(rt_live_bytes >> 20),
 		      u32(raw_free >> 20), u32(consumed >> 20), consumed_percent, skip, u32(band), u32(k_band_last),
 		      u32(physical_target >> 20), u32(target >> 20),
 		      target < physical_target ? " [live-budget-bound]" : " [ceiling-bound]", target_percent);
@@ -909,7 +908,7 @@ u32 VK_HW::HeapPressureSkip()
 		      u32(reserve_total >> 20), u32(reserve.swapchain_bytes >> 20), reserve.swapchain_known ? "" : "(n/a)",
 		      u32(reserve.safety_margin_bytes >> 20),
 		      u32(reserve.staging_growth_bytes >> 20), u32(staging_peak >> 20), u32(staging_current >> 20),
-		      u32(reserve.rt_bytes >> 20),
+		      u32(rt_live_bytes >> 20),
 		      u32(band), u32(k_band_last),
 		      consumed_percent);
 	}

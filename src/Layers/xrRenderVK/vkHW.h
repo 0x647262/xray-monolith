@@ -81,20 +81,20 @@ struct VK_OccqHarvestInfo
 // target's reserve cannot drift apart. Filled whenever `out_reserve` is
 // supplied; callers that need only the totals may pass nullptr.
 //
-// rt_bytes is diagnostic only and excluded from total_bytes: render targets are
-// created through the same VMA allocator whose `usage` callers compare against
-// `target`/`raw_free`, so they are already inside `usage`; counting them again
-// would subtract the same bytes twice and over-skip texture mips. Only the
-// texture loader (HeapPressureSkip) and the residency controller read this
-// reserve; nothing gates render-target creation on it.
+// Render targets are not a term: they are created through the same VMA
+// allocator whose `usage` callers compare against `target`/`raw_free`, so they
+// are already inside `usage`; counting them again would subtract the same bytes
+// twice and over-skip texture mips. A log line that prints them asks
+// RenderTargetsVK.Stats itself. Only the texture loader (HeapPressureSkip) and
+// the residency controller read this reserve; nothing gates render-target
+// creation on it.
 struct VK_StreamingReserve
 {
-	u64 rt_bytes = 0;             // diagnostic only, already inside `usage`
 	u64 swapchain_bytes = 0;      // measured swapchain footprint, 0 when the format is unrecognized - NOT vma-tracked, so counted
 	bool swapchain_known = false; // FALSE = swapchain_bytes folded into safety_margin_bytes instead of measured
 	u64 staging_growth_bytes = 0; // diagnostic only - host staging lives in system RAM, not this heap; excluded from total_bytes
 	u64 safety_margin_bytes = 0;  // fixed floor; doubled by an extra fixed term while swapchain_known is false
-	u64 total_bytes = 0;          // swapchain + safety_margin ONLY - rt_bytes and staging_growth excluded, see above
+	u64 total_bytes = 0;          // swapchain + safety_margin ONLY - staging_growth excluded, see above
 };
 
 class VK_HW

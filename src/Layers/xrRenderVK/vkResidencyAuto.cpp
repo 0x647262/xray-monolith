@@ -25,6 +25,7 @@
 #include <cstdarg>
 
 #include "vkResidency.h"
+#include "vkRenderTarget.h" // RenderTargetsVK.Stats for the pressure log lines
 #include "vkTexture.h"
 #include "vkSH_Texture.h" // r5_texture_task_pending
 #include "vkLog.h"
@@ -156,7 +157,7 @@ namespace
 	// headroom of exactly 0 opens demotion, and a growth promotion needs both headrooms back above this
 	// margin. A fixed byte value keeps the band's meaning identical across GPUs of very different budget.
 	constexpr u64 k_auto_hysteresis_bytes = 64ull << 20; // 64 MiB
-	// The reserve components (RT/swapchain/staging-growth/safety-margin) live on
+	// The reserve components (swapchain/staging-growth/safety-margin) live on
 	// VK_HW::DeviceLocalStreamingBudget (vkHW.cpp): the same reserve is baked into the effective
 	// streaming target, so it is computed there once and AutoPressureSnapshot reads the breakdown back.
 	//
@@ -330,8 +331,8 @@ namespace
 	//            size as a fixed ceiling. Soft: see the soft-target invariant in
 	//            r5_vk_residency_auto_scan for what happens when non-demotable allocations alone exceed it.
 	//
-	// usage/budget come straight from VmaBudget (authoritative); every reserve term is an exact registry
-	// read or a labelled conservative estimate and is never summed into usage. The reserve is computed
+	// usage/budget come straight from VmaBudget (authoritative); every reserve term is an exact figure
+	// or a labelled conservative estimate and is never summed into usage. The reserve is computed
 	// once, on VK_HW::DeviceLocalStreamingBudget (vkHW.cpp), because it is the same reserve baked into
 	// the effective target; this snapshot reads the breakdown back instead of re-deriving it.
 	struct AutoPressureSnapshot
@@ -349,9 +350,19 @@ namespace
 		u64 internal_slack_bytes = 0; // free suballocation ranges inside already-paid VMA blocks
 		u64 candidate_fit_hint_bytes = 0; // raw_free + internal_slack; VMA feasibility only, never policy relief
 		u64 reserve_bytes = 0;
-		u64 rt_reserve = 0; // diagnostic only - already inside usage_bytes, excluded from reserve_bytes (see vkHW.h VK_StreamingReserve)
 		u64 swapchain_reserve = 0, staging_growth_reserve = 0, safety_margin = 0;
 	};
+
+	// Live render-target bytes, for log text only: they are already inside usage_bytes and no part of the
+	// reserve (see vkHW.h VK_StreamingReserve). Takes the target registry's lock and walks every target,
+	// so ask only when the line prints, with no residency lock held.
+	u64 live_render_target_bytes()
+	{
+		u32 live = 0, retired = 0;
+		u64 live_bytes = 0, retired_bytes = 0;
+		RenderTargetsVK.Stats(live, live_bytes, retired, retired_bytes);
+		return live_bytes;
+	}
 
 	AutoPressureSnapshot r5_vk_residency_auto_pressure()
 	{
@@ -365,7 +376,6 @@ namespace
 		// or above a real, if zero, target rather than have the controller disable itself exactly when
 		// emergency demotion is most needed.
 
-		snap.rt_reserve = reserve.rt_bytes;
 		snap.swapchain_reserve = reserve.swapchain_bytes;
 		snap.swapchain_known = reserve.swapchain_known ? TRUE : FALSE;
 		snap.staging_growth_reserve = reserve.staging_growth_bytes;
@@ -391,7 +401,7 @@ namespace
 		// the load-time gate (VK_HW::HeapPressureSkip) agree on the reserve. Render-target bytes are not
 		// part of it: they are already inside usage_bytes/raw_free_bytes (RTs are vmaCreateImage'd through
 		// the same allocator), and folding them into the reserve would double-subtract them (see
-		// rt_reserve and VK_StreamingReserve in vkHW.h).
+		// VK_StreamingReserve in vkHW.h).
 		snap.raw_headroom_bytes =
 			(snap.raw_free_bytes > snap.reserve_bytes) ? (snap.raw_free_bytes - snap.reserve_bytes) : 0;
 		snap.target_headroom_bytes = (usage < target) ? (target - usage) : 0;
@@ -1027,6 +1037,9 @@ namespace
 		if (do_periodic_log && pressure_ok)
 		{
 			last_pressure_log_frame = now;
+			// Everything below is diagnostic: nothing prints without -dxdebug/-vkdebug, so ask for nothing.
+			if (!RenderDebug::Enabled())
+				return do_periodic_log;
 			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			    "VK residency pressure: usage %u MB | raw budget %u MB (free %u MB, headroom %u MB after %u MB reserve "
 			    "= swapchain %u%s + safety %u; staging-growth %u MB excluded - host memory; rt %u MB excluded - already in usage) | "
@@ -1036,7 +1049,7 @@ namespace
 			    u32(pressure.raw_free_bytes >> 20), u32(pressure.raw_headroom_bytes >> 20),
 			    u32(pressure.reserve_bytes >> 20), u32(pressure.swapchain_reserve >> 20),
 			    pressure.swapchain_known ? "" : "(n/a)", u32(pressure.safety_margin >> 20),
-			    u32(pressure.staging_growth_reserve >> 20), u32(pressure.rt_reserve >> 20),
+			    u32(pressure.staging_growth_reserve >> 20), u32(live_render_target_bytes() >> 20),
 			    u32(pressure.physical_target_bytes >> 20),
 			    u32((pressure.raw_budget_bytes > pressure.reserve_bytes ?
 			         pressure.raw_budget_bytes - pressure.reserve_bytes : 0) >> 20),
@@ -1044,21 +1057,18 @@ namespace
 			    pressure.target_clipped ? " [live-budget-bound]" : " [ceiling-bound]",
 			    u32(pressure.target_headroom_bytes >> 20), u32(pressure.internal_slack_bytes >> 20),
 			    u32(pressure.candidate_fit_hint_bytes >> 20), u32(credit >> 20));
-			// Block occupancy at the same 1 Hz cadence, only under -dxdebug/-vkdebug: vmaCalculateStatistics
-			// walks every live allocation (~20k at level scale) under the allocator's mutexes, with
-			// unmeasured cost/contention against loader threads. The gauge above stays cheap
-			// (vmaGetHeapBudgets is atomic reads). This answers the trapped-slack question: slack high with
-			// every block still occupied means demotion slack cannot become external free without
-			// compaction; empty blocks appearing means the driver can reclaim on its own.
-			if (RenderDebug::Enabled())
-			{
-				u32 block_count = 0, alloc_count = 0;
-				u64 block_bytes = 0, alloc_bytes = 0;
-				if (HWVK.DeviceLocalBlockStats(block_count, alloc_count, block_bytes, alloc_bytes))
-					RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-					    "VK residency blocks: %u blocks %u MB, %u allocations %u MB",
-					    block_count, u32(block_bytes >> 20), alloc_count, u32(alloc_bytes >> 20));
-			}
+			// Block occupancy at the same 1 Hz cadence: vmaCalculateStatistics walks every live allocation
+			// (~20k at level scale) under the allocator's mutexes, with unmeasured cost/contention against
+			// loader threads. The gauge above costs far less: atomic budget reads and one walk of the render
+			// targets. This answers the trapped-slack question: slack high with every block still occupied
+			// means demotion slack cannot become external free without compaction; empty blocks appearing
+			// means the driver can reclaim on its own.
+			u32 block_count = 0, alloc_count = 0;
+			u64 block_bytes = 0, alloc_bytes = 0;
+			if (HWVK.DeviceLocalBlockStats(block_count, alloc_count, block_bytes, alloc_bytes))
+				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+				    "VK residency blocks: %u blocks %u MB, %u allocations %u MB",
+				    block_count, u32(block_bytes >> 20), alloc_count, u32(alloc_bytes >> 20));
 		}
 		return do_periodic_log;
 	}
@@ -2658,8 +2668,9 @@ void r5_vk_residency_stop_and_wait()
 }
 
 // `vk_residency auto` console status line (contract: vkResidency.h). Safe off the render thread: the
-// counters are copied under r5_vk_residency_guard, and HWVK.DeviceLocalStreamingBudget (behind
-// r5_vk_residency_auto_pressure) takes its own owners' locks.
+// counters are copied under r5_vk_residency_guard, which is released before
+// HWVK.DeviceLocalStreamingBudget (behind r5_vk_residency_auto_pressure) and RenderTargetsVK.Stats take
+// their own owners' locks.
 void r5_vk_residency_auto_status(LPSTR out, size_t out_size)
 {
 	u32 auto_promotions, auto_demotions, last_frame, last_from, last_to;
@@ -2738,7 +2749,7 @@ void r5_vk_residency_auto_status(LPSTR out, size_t out_size)
 		    u32(pressure.raw_free_bytes >> 20), u32(pressure.raw_headroom_bytes >> 20),
 		    u32(pressure.reserve_bytes >> 20), u32(pressure.swapchain_reserve >> 20),
 		    pressure.swapchain_known ? "" : "(n/a)", u32(pressure.safety_margin >> 20),
-		    u32(pressure.staging_growth_reserve >> 20), u32(pressure.rt_reserve >> 20),
+		    u32(pressure.staging_growth_reserve >> 20), u32(live_render_target_bytes() >> 20),
 		    u32(pressure.physical_target_bytes >> 20),
 		    u32((pressure.raw_budget_bytes > pressure.reserve_bytes ?
 		         pressure.raw_budget_bytes - pressure.reserve_bytes : 0) >> 20),
