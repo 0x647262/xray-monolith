@@ -31,7 +31,9 @@ public:
 	bool Load(LPCSTR nm);
 	bool Save(LPCSTR nm);
 
+	// Replaces the library with the loose particle files. Returns false and keeps the library if there are none.
 	bool Load2();
+	// Replaces the loose particle files with the library. Returns false and keeps the files if the library is empty.
 	bool Save2();
 public:
 	CPSLibrary() { ; }
