@@ -345,6 +345,12 @@ public:
 	// r5_polygon_mode in vkPipeline.cpp).
 	BOOL has_fill_mode_non_solid = FALSE;
 
+	// depthClamp, enabled when reported. FALSE makes depthClampEnable illegal
+	// (VUID-VkPipelineRasterizationStateCreateInfo-depthClampEnable-00782), so
+	// r5_depth_clamp_key keeps every pipeline depth-clipped and r3_depth_clip 0
+	// has no effect.
+	BOOL has_depth_clamp = FALSE;
+
 	// independentBlend (core 1.0), enabled when reported. TRUE lets
 	// VK_PipelineManager::Build give each colour attachment its own
 	// blend/write-mask entry, which masks off an attachment the pixel shader

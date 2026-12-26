@@ -297,6 +297,11 @@ IC VkPipelineColorBlendAttachmentState r5_blend_sig_attachment(u32 sig)
 	return a;
 }
 
+//	VK_PipelineKey::depth_clamp for the current r3_depth_clip: 1 when it is 0 and the device has depthClamp, else 0. Every
+//	key builder sets it. GetGraphics cannot stamp it like the module identities: the caller-side memos (vkDraw.cpp) compare
+//	the unstamped key and would keep returning the pipeline of the old setting.
+u32 r5_depth_clamp_key();
+
 struct VK_PipelineKey
 {
 	VkShaderModule vs, ps, gs, hs, ds;
@@ -313,7 +318,7 @@ struct VK_PipelineKey
 	u32 patch_control_points;   // tessellation only, 0 otherwise
 	u32 color_count;
 	u32 samples;                // VkSampleCountFlagBits
-	u32 reserved;               // always 0; keeps the key free of tail padding
+	u32 depth_clamp;            // r5_depth_clamp_key, 0 = clip at the near/far planes
 	VkFormat color[4];
 	VkFormat depth;
 

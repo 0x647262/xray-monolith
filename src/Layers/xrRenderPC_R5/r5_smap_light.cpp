@@ -42,7 +42,7 @@ void CRender::build_spot_xform(CLight_R5* L, Fmatrix& xform, CFrustum& frustum)
 	xform.mul(P, V);
 	//	No near plane, as R4 (light.cpp xform_calc). The sector traverse clips portal polygons with this frustum: a
 	//	near plane would cut away the part of a portal closer to the light than virtual_size, and with it every caster
-	//	seen through that part. What lies before the near plane is still clipped by the rasteriser.
+	//	seen through that part. The rasteriser still clips what lies before the near plane, unless r3_depth_clip is 0.
 	frustum.CreateFromMatrix(xform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR);
 }
 
