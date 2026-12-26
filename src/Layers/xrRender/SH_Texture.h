@@ -370,7 +370,7 @@ public: //	Public class members (must be encapsulated furthur)
 	//	parked payload and no eviction marker), 1 = payload parked in
 	//	m_ram_payload, 2 = payload evicted and the texture queued for a reload.
 	//	Written only under the payload guard in vkSH_Texture.cpp, together with
-	//	m_ram_payload and the eviction set; read without it so a bind of a
+	//	m_ram_payload; read without it so a bind of a
 	//	surface-less texture with nothing parked skips the global lock.
 	std::atomic<u8> m_ram_state{0};
 	//	Created for a HUD model: its image is made when it loads, not at first

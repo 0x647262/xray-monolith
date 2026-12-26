@@ -83,7 +83,7 @@ namespace
 // during load before first bind, each eviction costing a disk re-read on the render thread. A
 // GlobalMemoryStatusEx headroom guard bounds it further when physical RAM is short, so the cap is an
 // upper bound, not a reservation. Over either limit the OLDEST published payloads are evicted (publish
-// order, FIFO): their bytes are freed and the texture is remembered in s_ram_evicted, so its next bind
+// order, FIFO): their bytes are freed and the texture is marked evicted (m_ram_state 2), so its next bind
 // (CTexture::surface_get_for_bind) queues an ordinary reload through textures_load_tasks (a transparent
 // disk re-read); surface_get() reloads synchronously because its callers need the image now. A payload is
 // evictable only while it is IN s_ram_order, i.e. while it sits unclaimed in m_ram_payload: every path
@@ -102,8 +102,6 @@ namespace
 	// Publish sequence -> owner, oldest first. Every access under s_ram_payload_guard.
 	xr_map<u64, CTexture*> s_ram_order;
 	u64 s_ram_order_next = 0;
-	// Textures whose payload was evicted and have not been reloaded/unloaded yet.
-	xr_set<CTexture*> s_ram_evicted;
 	// Throttled GlobalMemoryStatusEx sample: a byte limit imposed while physical RAM was below the
 	// headroom floor, held until the next sample.
 	u64 s_ram_pressure_tick = 0;
@@ -249,7 +247,6 @@ static void r5_ram_payload_make_room_locked(u64 incoming, xr_vector<VK_TexturePa
 		}
 		t->m_ram_payload = nullptr;
 		r5_ram_payload_remove_locked(*p); // erases `current`; `it` is already past it
-		s_ram_evicted.insert(t);
 		// Parked goes straight to evicted, never through "nothing": a lock-free bind that reads "nothing"
 		// must not be able to miss a texture that still has a payload or a reload pending.
 		t->m_ram_state.store(2, std::memory_order_release);
@@ -266,7 +263,6 @@ static void r5_ram_payload_add_locked(CTexture* owner, VK_TexturePayload& payloa
 	if (0 == payload.ram_order)
 		payload.ram_order = ++s_ram_order_next;
 	s_ram_order.emplace(payload.ram_order, owner);
-	s_ram_evicted.erase(owner);
 	owner->m_ram_state.store(1, std::memory_order_release);
 	++s_ram_payload_count;
 	s_ram_payload_bytes += payload.bytes.size();
@@ -379,7 +375,6 @@ void CTexture::surface_set(ID3DBaseTexture* surf)
 		m_ram_payload = nullptr;
 		if (payload)
 			r5_ram_payload_remove_locked(*payload);
-		s_ram_evicted.erase(this);
 		m_ram_state.store(0, std::memory_order_release);
 
 		// Same COM discipline as D3D: AddRef incoming before Release outgoing, so re-setting the same
@@ -438,9 +433,9 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 		{
 			//	No parked payload: either nothing was ever loaded, or the byte cap evicted it. Only the
 			//	latter is acted on, once (the marker is consumed here), honouring the failed-load backoff.
-			//	The marker lookup comes first: this branch runs per draw for every surface-less texture, and
-			//	the retry check takes its own lock.
-			if (s_ram_evicted.empty() || 0 == s_ram_evicted.count(this) ||
+			//	The marker is read again under the guard (another thread may have consumed it since the check
+			//	above) and before the retry check, which takes its own lock.
+			if (2 != m_ram_state.load(std::memory_order_relaxed) ||
 				flags.bLoading || !r5_texture_retry_due(this))
 				return nullptr;
 			//	The reload holds m_ram_materializing until it has admitted the load, like every other path
@@ -449,7 +444,6 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 			//	a loader this bind just started.
 			if (_InterlockedCompareExchange(&m_ram_materializing, 1, 0) != 0)
 				return nullptr;
-			s_ram_evicted.erase(this);
 			m_ram_state.store(0, std::memory_order_release);
 			reload_evicted = true;
 		}
@@ -479,10 +473,7 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 			//	forever. bLoaded is already FALSE, so the next bind re-admits as well.
 			xrCriticalSectionGuard guard(s_ram_payload_guard);
 			if (!pSurface && !m_ram_payload)
-			{
-				s_ram_evicted.insert(this);
 				m_ram_state.store(2, std::memory_order_release);
-			}
 		}
 		ram_materializing_release(m_ram_materializing);
 		return nullptr;
@@ -1355,7 +1346,7 @@ static VK_TexturePayload* r5_ram_reload_evicted_sync(CTexture* t)
 {
 	{
 		xrCriticalSectionGuard guard(s_ram_payload_guard);
-		if (t->m_ram_payload || 0 == s_ram_evicted.count(t))
+		if (t->m_ram_payload || 2 != t->m_ram_state.load(std::memory_order_relaxed))
 			return nullptr;
 	}
 
@@ -1368,10 +1359,9 @@ static VK_TexturePayload* r5_ram_reload_evicted_sync(CTexture* t)
 
 	{
 		xrCriticalSectionGuard guard(s_ram_payload_guard);
-		if (!t->m_ram_payload && s_ram_evicted.count(t) &&
+		if (!t->m_ram_payload && 2 == t->m_ram_state.load(std::memory_order_relaxed) &&
 			_InterlockedCompareExchange(&t->m_ram_materializing, 1, 0) == 0)
 		{
-			s_ram_evicted.erase(t);
 			t->m_ram_state.store(0, std::memory_order_release);
 			return payload;
 		}
@@ -1707,7 +1697,6 @@ void CTexture::Load()
 			m_ram_payload = nullptr;
 			if (stale)
 				r5_ram_payload_remove_locked(*stale);
-			s_ram_evicted.erase(this);
 			m_ram_state.store(0, std::memory_order_release);
 		}
 		xr_delete(stale);
@@ -1778,7 +1767,6 @@ void CTexture::Unload()
 		m_ram_payload = nullptr;
 		if (payload)
 			r5_ram_payload_remove_locked(*payload);
-		s_ram_evicted.erase(this);
 		m_ram_state.store(0, std::memory_order_release);
 	}
 	xr_delete(payload);
