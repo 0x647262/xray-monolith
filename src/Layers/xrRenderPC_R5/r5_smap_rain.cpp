@@ -84,7 +84,7 @@ static void r5_rain_walk_collect(const CRender& R)
 	PROF_EVENT("R5::RainWalk", PROF_CAT(Visibility));
 	R5LightWalkJob& J = r5_rain_walk_state.job;
 	r5_rain_walk_state.gathered = r5_gather_casters(R, J.seed, J.F, J.vBase, J.xform, J.casters, &J.trav, nullptr, nullptr,
-	                                         J.frustums, J.scratch);
+	                                         J.frustums, J.scratch, false);
 	R.smap_static_collect(r5_rain_walk_state.gathered ? J.casters : R.Visuals, J.F, true, J);
 }
 
@@ -124,12 +124,15 @@ void CRender::render_rain_smap()
 	RCache.set_RT_apply();
 
 	//	Sector-scoped admission, R4 parity (r4_R_rain.cpp's `GMRainWet.traverse(pOutdoorSector, rainwet_cull_frustum,
-	//	rainwet_cull_COP, rainwet_cull_xform)`) and the same treatment spot/point shadows get (r5_gather_casters):
+	//	rainwet_cull_COP, rainwet_cull_xform)`) through the gather spot/point shadows use (r5_gather_casters):
 	//	without it this walk would sphere-test and draw every static visual of the level each rainy frame regardless
-	//	of sector reachability. Seeded at pOutdoorSector (R4 seeds the same way, never the visible camera sector:
-	//	rain shelter is outdoor-only); `eye` is vBase, this pass's shadow-view anchor, as render_spot_smap/
-	//	render_point_smap pass L->get_position(). The worker's job is used when it was built for exactly this box;
-	//	otherwise the same function runs here, so both give the same list.
+	//	of sector reachability. Unlike theirs, a reached sector is walked with the whole box and not with its portals'
+	//	frustums: seen from straight above, an indoor sector's own roof lies outside the frustum of the door it is
+	//	entered through, and losing it would wet the floor below. R4 clips here too and can lose that roof; R5 keeps
+	//	it on purpose. Seeded at pOutdoorSector (R4 seeds the same way,
+	//	never the visible camera sector: rain shelter is outdoor-only); `eye` is vBase, this pass's shadow-view anchor,
+	//	as render_spot_smap/render_point_smap pass L->get_position(). The worker's job is used when it was built for
+	//	exactly this box; otherwise the same function runs here, so both give the same list.
 	R5LightWalkJob& J = r5_rain_walk_state.job;
 	if (J.frame != Device.dwFrame || J.seed != pOutdoorSector || 0 != memcmp(&J.vBase, &eye, sizeof(Fvector)) ||
 	    0 != memcmp(&J.xform, &m_rain_xform, sizeof(Fmatrix)))

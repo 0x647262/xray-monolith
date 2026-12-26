@@ -149,7 +149,7 @@ static void r5_smap_static_cull(const xr_vector<dxRender_Visual*>& casters, cons
 //	branch above it; a shadow caster walk wants an LOD's full-detail children, never its billboard geometry.
 namespace
 {
-	//	Prune with the caller's frustum at every node, as R4 does. R4's static shadow capture is one
+	//	Prune with a frustum at every node, as R4 does. R4's static shadow capture is one
 	//	add_Static(sector->root(), frustum, mask) call whose every level tests frustum.testSAABB(vis.sphere.P,
 	//	vis.sphere.R, vis.box.data(), planes) and returns on fcvNone, recursing only into partially-visible containers
 	//	and switching to the untested add_leafs_Static once a node is fcvFully inside. Without the test the
@@ -158,11 +158,13 @@ namespace
 	//	set_position zeroes m_static_caster_frames (r5_light.h) and the fresh branch re-gathers all six faces every frame; on
 	//	an open map the seed is pOutdoorSector, whose subtree is effectively the level's whole static set, so each face
 	//	would enumerate ~28k visuals (~341k red-black inserts per frame across six faces and two lights) while the
-	//	caster draw loop measures under a millisecond. Output-identical, hence safe: vis.box encloses every descendant,
-	//	so a node the frustum rejects cannot contain a leaf the frustum would accept (the enclosure property R4's
-	//	recursion depends on). r5_smap_static_cull still applies its per-leaf testSphere_dirty, SSA gate and element
-	//	resolve to everything that survives, so only the number of candidates walked changes. For census readers: the
-	//	'considered' column counts the pruned candidate set (R4's own semantic), not the flat reachable-tree size.
+	//	caster draw loop measures under a millisecond. Pruning a node loses no leaf the same frustum would accept,
+	//	because vis.box encloses every descendant (the enclosure property R4's recursion depends on).
+	//	r5_smap_static_cull still applies its per-leaf testSphere_dirty against the light's whole frustum, its SSA gate
+	//	and its element resolve to everything that survives. For census readers: the 'considered' column counts the
+	//	pruned candidate set (R4's own semantic), not the flat reachable-tree size.
+	//	A visual enters `out` once, but a container already in it is still descended: the walk that put it there may
+	//	have used another sector's or portal's frustum and rejected children this one accepts.
 	//	Runs over the dense walk tables (CRender::m_walk_*) with a per-walk stamp for dedup instead of a per-call
 	//	xr_set. Thread-safe: it reads the shared visuals strictly read-only, so independent calls with their own
 	//	R5_WalkScratch run concurrently (local-light jobs).
@@ -171,9 +173,17 @@ namespace
 		const xr_vector<dxRender_Visual*>& visuals;
 		const xr_vector<u32>& child_begin;
 		const xr_vector<u32>& children;
-		const xr_vector<u32>& sector_root;
 		R5_WalkScratch& seen;
 		xr_vector<dxRender_Visual*>& out;
+		const bool portal_clipped; // the frustums are those of the reached sectors' portals, not the caller's own
+
+		void emit(u32 vi) const
+		{
+			if (seen.seen(vi))
+				return;
+			seen.mark(vi);
+			out.push_back(visuals[vi]);
+		}
 	};
 
 	//	Subtree already known fully inside the frustum: no further tests (R4's add_leafs_Static). Candidates only:
@@ -181,10 +191,7 @@ namespace
 	//	the exact test would reject.
 	void enumerate_visual_subtree(const R5GatherCtx& G, u32 vi)
 	{
-		if (G.seen.seen(vi))
-			return;
-		G.seen.mark(vi);
-		G.out.push_back(G.visuals[vi]);
+		G.emit(vi);
 		for (u32 k = G.child_begin[vi], e = G.child_begin[vi + 1]; k < e; ++k)
 			enumerate_visual_subtree(G, G.children[k]);
 	}
@@ -199,59 +206,37 @@ namespace
 		if (fcvNone == vis)
 			return;
 		//	Test before insert: the stamp is set only for a node that passed the frustum, so a node pruned here stays
-		//	reachable by a later sector.
-		if (G.seen.seen(vi))
-			return;
-		G.seen.mark(vi);
-		G.out.push_back(V);
+		//	reachable through a later frustum or sector.
+		G.emit(vi);
+		//	R4 takes an LOD's children untested. That matters only under a portal frustum, where a child outside it can
+		//	still be inside the light's: under the caller's own frustum a child the test drops cannot reach the map.
+		const bool untested = fcvFully == vis || (G.portal_clipped && MT_LOD == V->Type);
 		for (u32 k = G.child_begin[vi], e = G.child_begin[vi + 1]; k < e; ++k)
 		{
-			if (fcvFully == vis)
+			if (untested)
 				enumerate_visual_subtree(G, G.children[k]);
 			else
 				enumerate_visual_tree(G, G.children[k], F, planes);
 		}
 	}
-
-	//	Per-call scratch object SectorVisitor/xr_delegate binds to: a free function or object+member pair only, no
-	//	capturing lambdas (see r5_sectors.h's SectorVisitor comment: no heap allocation, no captures).
-	struct SectorCasterCollector
-	{
-		const R5GatherCtx* ctx;
-		//	The caller's own shadow frustum, used to prune each sector subtree as R4's add_Static does (see
-		//	enumerate_visual_tree).
-		const CFrustum* frustum = nullptr;
-		//	Piggybacked is_sector_visible(reach_target) answer; see r5_gather_casters.
-		CSector_R5* reach_target = nullptr;
-		bool* out_reached = nullptr;
-
-		void on_sector(CSector_R5* S)
-		{
-			if (S && reach_target && S == reach_target && out_reached)
-				*out_reached = true;
-			if (S && frustum)
-			{
-				const u32 root = ctx->sector_root[S->id];
-				if (R5_NO_VISUAL != root)
-					enumerate_visual_tree(*ctx, root, *frustum, frustum->getMask());
-			}
-		}
-	};
 }
 
 //	Sector-scoped candidate set of a static shadow walk: the sectors TraverseSectors reaches from `seed` through
 //	`F`/`vBase`/`mFullXFORM`, flattened into `out` (every node, container and leaf, reachable from each such
-//	sector's root visual and not rejected by `F`; no per-entry admission), a smaller stand-in for Visuals[]. It is
-//	what makes the uncapped walks affordable. Runs over caller-supplied traversal/dedup scratch, so a worker job
-//	and the inline path share one body. `reach_target`/`out_reached` carry R4's is_sector_visible(pOutdoorSector)
-//	answer on the same traverse. False (leaving `out` empty and `stats` untouched) when `seed` is null or the
-//	per-level walk tables are not built yet (first frame, before render_scene_static's rebuild): the caller then
-//	culls the flat Visuals[] list rather than drawing zero casters, since a light outside the loaded sector graph
-//	still shadows on R4. Logs nothing: the caller reports `stats` through R5_TraverseReport on the render thread.
+//	sector's root visual and not rejected by the frustums below; no per-entry admission), a smaller stand-in for
+//	Visuals[]. It is what makes the uncapped walks affordable. Runs over caller-supplied traversal/dedup scratch, so
+//	a worker job and the inline path share one body. `reach_target`/`out_reached` carry R4's
+//	is_sector_visible(pOutdoorSector) answer on the same traverse. False (leaving `out` empty and `stats` untouched)
+//	when `seed` is null or the per-level walk tables are not built yet (first frame, before render_scene_static's
+//	rebuild): the caller then culls the flat Visuals[] list rather than drawing zero casters, since
+//	light_visible_from_sectors admits a light whose sector is not resolved. Logs nothing: the caller reports `stats`
+//	through R5_TraverseReport on the render thread.
+//	With `portal_clipped` each sector is walked with the frustums it was entered through, as R4's
+//	r_dsgraph_capture_static does (the seed sector's is `F` itself); without it, every sector with `F`.
 bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
                               const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
                               SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached,
-                              R5_SectorFrustums& frustums, R5_WalkScratch& scratch)
+                              R5_SectorFrustums& frustums, R5_WalkScratch& scratch, bool portal_clipped)
 {
 	out.clear();
 	if (out_reached)
@@ -261,10 +246,27 @@ bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, co
 
 	frustums.reset(R.m_sectors.size());
 	scratch.begin(R.Visuals.size());
-	R5GatherCtx ctx{R.Visuals, R.m_walk_child_begin, R.m_walk_children, R.m_walk_sector_root, scratch, out};
-	SectorCasterCollector collector{&ctx, &F, reach_target, out_reached};
-	TraverseSectors(seed, F, vBase, mFullXFORM, xr_make_delegate(&collector, &SectorCasterCollector::on_sector), stats,
-	                0, nullptr, &frustums);
+	TraverseSectors(seed, F, vBase, mFullXFORM, SectorVisitor(), stats, 0, nullptr, &frustums);
+	if (out_reached)
+		*out_reached = frustums.is_reached(reach_target);
+
+	//	After the traverse, so that a sector entered through several portals has all its frustums. One pass per
+	//	frustum gives the union R4's add_Static_MultiFrustum builds with a mask per frustum: there too a frustum
+	//	goes on below a node only if it accepted that node, and no pass needs a mask array.
+	const R5GatherCtx ctx{R.Visuals, R.m_walk_child_begin, R.m_walk_children, scratch, out, portal_clipped};
+	for (const u32 sid : frustums.reached_ids)
+	{
+		const u32 root = R.m_walk_sector_root[sid];
+		if (R5_NO_VISUAL == root)
+			continue;
+		if (!portal_clipped)
+		{
+			enumerate_visual_tree(ctx, root, F, F.getMask());
+			continue;
+		}
+		for (const CFrustum& entry : frustums.by_sector[sid])
+			enumerate_visual_tree(ctx, root, entry, entry.getMask());
+	}
 	return true;
 }
 
@@ -436,7 +438,7 @@ void CRender::smap_static_prefetch()
 			    PROF_EVENT("R5::LightCasterPrefetch", PROF_CAT(Visibility));
 			    R5LightWalkJob& J = m_lightpf_jobs[i];
 			    r5_gather_casters(*this, J.seed, J.F, J.vBase, J.xform, J.casters, &J.trav, pOutdoorSector,
-			                      &J.outdoor_reached, J.frustums, J.scratch);
+			                      &J.outdoor_reached, J.frustums, J.scratch, true);
 			    smap_static_collect(J.casters, J.F, true, J);
 		    });
 	}
@@ -476,7 +478,7 @@ void CRender::render_smap_static_cached(CLight_R5* L, u32 slot, CSector_R5* seed
 		{
 			job = &m_inline_job;
 			gathered = r5_gather_casters(*this, seed, F, vBase, mFullXFORM, job->casters, &job->trav, pOutdoorSector,
-			                             &job->outdoor_reached, job->frustums, job->scratch);
+			                             &job->outdoor_reached, job->frustums, job->scratch, true);
 			smap_static_collect(gathered ? job->casters : Visuals, F, apply_ssa_discard, *job);
 		}
 		//	Render thread: the debug report of the traverse, then what the cull counted.

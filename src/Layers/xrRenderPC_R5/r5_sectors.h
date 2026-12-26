@@ -187,8 +187,8 @@ struct SectorTraverseStats
 // every walk, including a per-light walk whose apex is a light position: that is R4's actual
 // coupling, not a camera-only special case.
 //
-// Pure query with three OPTIONAL side channels: `visit` fires exactly once per reachable
-// sector (the seed included), in first-reached order; `stats`, if given, is populated;
+// Pure query with three OPTIONAL side channels: `visit`, unless empty, fires exactly once per
+// reachable sector (the seed included), in first-reached order; `stats`, if given, is populated;
 // `out_faded`, if given, accumulates every portal R4 would stash for the fade draw. No draw
 // calls, no writes to any CSector_R5/CPortal_R5 record. Recursion may re-enter an
 // already-visited sector through a portal it has not yet been recursed through from (R4's
