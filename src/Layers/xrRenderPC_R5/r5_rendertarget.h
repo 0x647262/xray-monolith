@@ -882,8 +882,8 @@ public:
 	//	a point light's six faces as one instance (r5_light.h), so there is no omnipart dedup to port. The
 	//	per-light slot table is therefore a static side table in this phase's section (CLight_R5*
 	//	slots[8], keyed by raw pointer), re-validated every frame against RImplementation.v_all_lights'
-	//	membership BEFORE any occupant pointer is dereferenced (a destroyed light is dropped by pointer
-	//	comparison alone). R4's cached `light::distance`/`distance_lpos` collapse to a fresh
+	//	membership BEFORE any occupant pointer is dereferenced (an address no longer in the list is dropped
+	//	by pointer comparison alone). R4's cached `light::distance`/`distance_lpos` collapse to a fresh
 	//	Device.vCameraPosition.distance_to() per frame. R4's SortLights comparator
 	//	(`i->distance < j->distance && i->sss_priority < j->sss_priority`) is not a strict weak
 	//	ordering (std::sort UB), so it is ported as priority-primary/distance-secondary, keeping the

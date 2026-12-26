@@ -89,7 +89,7 @@ CLight_R5::~CLight_R5()
 		xr_vector<CLight_R5*>& fresh = RImplementation.v_all_lights_new;
 		fresh.erase(std::remove(fresh.begin(), fresh.end(), this), fresh.end());
 	}
-	//	Shadow slots are not keyed by light pointer, so no freed-address identity is left for a later light to inherit.
+	//	Shadow map slots are not keyed by light pointer. The local-light SSS slots are, and their producer re-checks each one.
 }
 
 //	Lazy per-light shadow-caster seed sector (contract in r5_light.h on the fields it reads). Out of line because RImplementation

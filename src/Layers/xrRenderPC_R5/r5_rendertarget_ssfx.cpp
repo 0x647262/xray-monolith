@@ -1834,7 +1834,7 @@ void CRenderTarget::ssfx_sss_clear()
 //	light class already represents a point light's six faces as one instance), so the
 //	occupant table is a static side table keyed by light pointer. It is re-validated
 //	against the live light list's membership on every call, by pointer VALUE and never by
-//	dereference, so a light destroyed since it was assigned a slot is dropped without
+//	dereference, so a slot whose address is no longer in that list is dropped without
 //	touching freed memory. R4 caches two camera distances on the light (distance and
 //	distance_lpos); here each walk computes them into its candidate list. The sort is R4's
 //	SortLights: priority first, then distance.
@@ -2149,8 +2149,8 @@ BOOL CRenderTarget::phase_ssfx_sss_ext()
 		if (!L)
 			continue;
 
-				//	Liveness check BEFORE any dereference: a light destroyed since it was assigned this
-				//	slot is dropped by pointer-value comparison alone. O(lights) per occupied slot, at
+				//	Liveness check BEFORE any dereference: a slot whose address is no longer in the light
+				//	list is dropped by pointer-value comparison alone. O(lights) per occupied slot, at
 				//	most 8 slots: negligible next to the light-gather walk above.
 		bool live = false;
 		for (CLight_R5* candidate_live : RImplementation.v_all_lights)
@@ -2367,13 +2367,14 @@ void CRenderTarget::ssfx_sss_ext_clear()
 //	(R4's light::sss_id, read by blender_light_point.cpp/blender_light_spot.cpp's shader
 //	body). A linear 8-slot scan by pointer-value compare, never a dereference of `light`.
 //	Gated on the same o.ssfx_sss/ps_ssfx_sss_quality.w>0 condition the CRender::Render call
-//	site gates phase_ssfx_sss_ext on (r4_R_render.cpp): when that is false the producer
-//	never runs, so its dangling-pointer re-validation never runs either, and a light
-//	destroyed while the feature is disabled would leave a stale, possibly reused-address
-//	pointer in g_ssfxsssext_slot[]. Failing closed here costs nothing while the feature is
-//	live (the producer repopulates every slot from a fresh v_all_lights scan every third
-//	frame) and removes the only path by which a new CLight_R5 at a reused address could
-//	inherit a stranger's old slot.
+//	site gates phase_ssfx_sss_ext on (r5_scene.cpp): when that is false the producer never
+//	runs, so nothing re-validates the table and its entries may name destroyed lights.
+//	While it runs, a new light at a destroyed light's address can still inherit that
+//	light's slot without passing the admission filters. That lasts at most two producer
+//	calls, until the next admission walk, and only while the new light is active, in range
+//	and visible. It is no memory hazard: the producer dereferences an entry only after
+//	finding its address in v_all_lights, and traces the slot's shadow towards the new
+//	light's own position.
 //////////////////////////////////////////////////////////////////////////
 s8 r5_ssfxsssext_slot_of(CLight_R5* light)
 {
