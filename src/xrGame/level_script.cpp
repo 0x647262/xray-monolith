@@ -1359,6 +1359,9 @@ u32 render_get_dx_level()
     return ::Render->get_dx_level();
 }
 
+// Defined in xrRender_console.cpp: xrGame is built once for every renderer, so only the renderer library knows.
+extern LPCSTR r_graphics_api_name();
+
 CUISequencer* g_tutorial = NULL;
 CUISequencer* g_tutorial2 = NULL;
 
@@ -1963,9 +1966,9 @@ bool HudNeedsBlend(u8 part)
 
 bool MotionExists(LPCSTR model_path, LPCSTR motion_name)
 {
-    ::Render->hud_loading = true;
+    IRender_interface::HudLoadingSet(true);
     IRenderVisual* vis = ::Render->model_Create(model_path);
-    ::Render->hud_loading = false;
+    IRender_interface::HudLoadingSet(false);
     if (!vis)
         return false;
     IKinematicsAnimated* ka = smart_cast<IKinematicsAnimated*>(vis);
@@ -3659,6 +3662,7 @@ void CLevel::script_register(lua_State* L)
          def("IsGameTypeSingle", &IsGameTypeSingle),
          def("IsDynamicMusic", &IsDynamicMusic),
          def("render_get_dx_level", &render_get_dx_level),
+         def("render_get_graphics_api", &r_graphics_api_name),
          def("IsImportantSave", &IsImportantSave)];
 
     module(L, "weather")

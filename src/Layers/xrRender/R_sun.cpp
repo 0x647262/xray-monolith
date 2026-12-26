@@ -4,6 +4,7 @@
 #include "FBasicVisual.h"
 
 #include "R_sun_support.h"
+#include "R_sun_fit.h"
 
 static_assert(SE_SUN_NEAR == 0);
 static_assert(SE_SUN_MIDDLE == 1);
@@ -548,19 +549,7 @@ void CRender::calculate_sun_cascade(u32 cascade_ind, sun::cascade_frame& frame)
             {
                 // Initialize the first cascade rays, then each cascade will initialize rays for next one.
                 if (cascade_ind == 0 || cascade.reset_chain)
-                {
-                    Fvector3 near_p, edge_vec;
-                    for (int p = 0; p < 4; p++)
-                    {
-                        near_p = wform(frame.fullxform_inv, sun::corners[sun::facetable[4][p]]);
-
-                        edge_vec = wform(frame.fullxform_inv, sun::corners[sun::facetable[5][p]]);
-                        edge_vec.sub(near_p);
-                        edge_vec.normalize();
-
-                        light_cuboid.view_frustum_rays.push_back(sun::ray(near_p, edge_vec));
-                    }
-                }
+                    sun::append_view_frustum_rays(frame.fullxform_inv, light_cuboid.view_frustum_rays);
                 else
                     light_cuboid.view_frustum_rays = cascade.rays;
 
@@ -579,16 +568,7 @@ void CRender::calculate_sun_cascade(u32 cascade_ind, sun::cascade_frame& frame)
             Fmatrix cull_xform_inv;
             cull_xform_inv.invert(cull_xform);
 
-            //		light_cuboid.light_cuboid_points.reserve		(9);
-            for (int p = 0; p < 8; p++)
-                light_cuboid.light_cuboid_points[p] = wform(cull_xform_inv, sun::corners[p]);
-
-            // only side planes
-            for (int plane = 0; plane < 4; plane++)
-            {
-                for (int pt = 0; pt < 4; pt++)
-                    light_cuboid.light_cuboid_polys[plane].points[pt] = sun::facetable[plane][pt];
-            }
+            sun::load_light_cuboid(light_cuboid, cull_xform_inv);
 
             Fvector lightXZshift;
             light_cuboid.compute_caster_model_fixed(cull_planes, lightXZshift, cascade.size, cascade.reset_chain);
@@ -619,41 +599,7 @@ void CRender::calculate_sun_cascade(u32 cascade_ind, sun::cascade_frame& frame)
             for (u32 p = 0; p < cull_planes.size(); p++)
                 cull_frustum._add(cull_planes[p]);
 
-            {
-                Fvector cam_proj = frame.eye;
-                const float align_aim_step_coef = 4.f;
-                cam_proj.set(floorf(cam_proj.x / align_aim_step_coef) + align_aim_step_coef / 2,
-                             floorf(cam_proj.y / align_aim_step_coef) + align_aim_step_coef / 2,
-                             floorf(cam_proj.z / align_aim_step_coef) + align_aim_step_coef / 2);
-                cam_proj.mul(align_aim_step_coef);
-                Fvector cam_pixel = wform(cull_xform, cam_proj);
-                cam_pixel = wform(m_viewport, cam_pixel);
-                Fvector shift_proj = lightXZshift;
-                cull_xform.transform_dir(shift_proj);
-                m_viewport.transform_dir(shift_proj);
-
-                const float align_granularity = 4.f;
-                shift_proj.x = shift_proj.x > 0 ? align_granularity : -align_granularity;
-                shift_proj.y = shift_proj.y > 0 ? align_granularity : -align_granularity;
-                shift_proj.z = 0;
-
-                cam_pixel.x = cam_pixel.x / align_granularity - floorf(cam_pixel.x / align_granularity);
-                cam_pixel.y = cam_pixel.y / align_granularity - floorf(cam_pixel.y / align_granularity);
-                cam_pixel.x *= align_granularity;
-                cam_pixel.y *= align_granularity;
-                cam_pixel.z = 0;
-
-                cam_pixel.sub(shift_proj);
-
-                m_viewport_inv.transform_dir(cam_pixel);
-                cull_xform_inv.transform_dir(cam_pixel);
-                Fvector diff = cam_pixel;
-                static float sign_test = -1.f;
-                diff.mul(sign_test);
-                Fmatrix adjust;
-                adjust.translate(diff);
-                cull_xform.mulB_44(adjust);
-            }
+            sun::snap_cull_xform(cull_xform, cull_xform_inv, m_viewport, m_viewport_inv, frame.eye, lightXZshift);
 
             cascade.xform = cull_xform;
 

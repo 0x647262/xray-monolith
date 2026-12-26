@@ -60,7 +60,6 @@ IBlender* CResourceManager::_GetBlender(LPCSTR Name)
     if (I == m_blenders.end())
         return 0;
 #else
-    //	TODO: DX10: When all shaders are ready switch to common path
 #if defined(USE_DX10) || defined(USE_DX11)
     if (I == m_blenders.end())
     {
@@ -215,7 +214,7 @@ ref_shader CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_
     _ParseList(C.L_matrices, s_matrices);
 
 #if defined(USE_DX11)
-    if (::Render->hud_loading && RImplementation.o.ssfx_core)
+    if (IRender_interface::HudLoadingGet() && RImplementation.o.ssfx_core)
     {
         C.HudElement = true;
     }
@@ -278,7 +277,7 @@ ref_shader CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_
     }
 
     // Hacky way to remove from the HUD mask transparent stuff. ( Let's try something better later... )
-    if (::Render->hud_loading)
+    if (IRender_interface::HudLoadingGet())
     {
         if (strstr(s_shader, "lens"))
             S.E[0]->passes[0]->ps->hud_disabled = TRUE;
@@ -295,7 +294,6 @@ ref_shader CResourceManager::_cpp_Create(LPCSTR s_shader, LPCSTR s_textures, LPC
     if (!g_dedicated_server)
 #endif
     {
-        //	TODO: DX10: When all shaders are ready switch to common path
 #if defined(USE_DX10) || defined(USE_DX11)
         IBlender* pBlender = _GetBlender(s_shader ? s_shader : "null");
         if (!pBlender)
@@ -341,7 +339,6 @@ ref_shader CResourceManager::Create(LPCSTR s_shader, LPCSTR s_textures, LPCSTR s
     if (!g_dedicated_server)
 #endif
     {
-        //	TODO: DX10: When all shaders are ready switch to common path
 #if defined(USE_DX10) || defined(USE_DX11)
         if (_lua_HasShader(s_shader))
             return _lua_Create(s_shader, s_textures);
@@ -680,7 +677,6 @@ void CResourceManager::_DumpMemoryUsage()
 
 void CResourceManager::Evict()
 {
-    //	TODO: DX10: check if we really need this method
 #if !defined(USE_DX10) && !defined(USE_DX11)
     CHK_DX(HW.pDevice->EvictManagedResources());
 #endif //	USE_DX10

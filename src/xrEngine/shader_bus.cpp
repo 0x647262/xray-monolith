@@ -1852,6 +1852,7 @@ bool ShaderBus::legacy_writer(LPCSTR command, string256& out)
 void ShaderBus::dump()
 {
     xrCriticalSectionGuard guard(&g_bus_lock);
+    //	A substring test on purpose: -dbgdev, -dbgact and -dbgbullet ask for the listing too.
     const bool verbose = 0 != strstr(Core.Params, "-dbg");
 
     if (verbose)

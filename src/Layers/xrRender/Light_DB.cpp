@@ -5,6 +5,7 @@
 #include "../../xrEngine/environment.h"
 #include "../../Include/R_light.h"
 #include "light_db.h"
+#include "sun_direction.h"
 
 CLight_DB::CLight_DB()
 {
@@ -247,16 +248,7 @@ void CLight_DB::Update()
         VERIFY2(E.sun_dir.y < 0, "Invalid sun direction settings in evironment-config");
         Fvector OD, OP, AD, AP;
         sun_transform(Device.vCameraPosition, E.sun_dir, OD, OP);
-        AD.set(0, -.75f, 0).add(E.sun_dir);
-
-        // for some reason E.sun_dir can point-up
-        int counter = 0;
-        while (AD.magnitude() < 0.001 && counter < 10)
-        {
-            AD.add(E.sun_dir);
-            counter++;
-        }
-        AD.normalize();
+        AD = sun_adapted_direction(E.sun_dir);
         AP.mad(Device.vCameraPosition, AD, -500.f);
         sun_original->set_rotation(OD, _sun_original->right);
         sun_original->set_position(OP);
