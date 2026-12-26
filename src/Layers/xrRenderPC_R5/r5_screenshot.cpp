@@ -1020,6 +1020,8 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 			fs->w(&hdr, sizeof(hdr));
 			fs->w(thumb.data(), u32(thumb.size() * 4));
 			FS.w_close(fs);
+			//	The UI shader cache keeps a save picture loaded once it was shown.
+			DEV->ReloadTextureFile(name);
 			RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 			    "VK screenshot: save thumbnail '%s', source frame %u", name, src_frame);
 		}
@@ -1173,6 +1175,13 @@ void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding en
 	for (u32& p : resized)
 		p |= 0xFF000000u;
 
+	const bool bc3 = (eDXE_DXT5 == clamped);
+	xr_vector<u8> compressed;
+	if (eDXE_A8R8G8B8 != clamped)
+		r5_bc_encode_image(compressed, resized.data(), u32(width), u32(height), bc3);
+
+	//	Opened after the encode: the file is empty until the first write, and a texture load that meets an
+	//	empty file stops the game.
 	R5_DDS_Header hdr;
 	IWriter* fs = r5_open_screenshot(nullptr, fname);
 	if (!fs)
@@ -1200,16 +1209,15 @@ void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding en
 	}
 	else
 	{
-		const bool bc3 = (eDXE_DXT5 == clamped);
 		r5_dds_header_compressed(hdr, u32(width), u32(height), bc3 ? r5_fourcc('D', 'X', 'T', '5')
 		                                                            : r5_fourcc('D', 'X', 'T', '1'),
 		                         bc3 ? 16u : 8u);
-		xr_vector<u8> compressed;
-		r5_bc_encode_image(compressed, resized.data(), u32(width), u32(height), bc3);
 		fs->w(&hdr, sizeof(hdr));
 		fs->w(compressed.data(), u32(compressed.size()));
 	}
 	FS.w_close(fs);
+	//	A script may already show an older file of this name.
+	DEV->ReloadTextureFile(fname);
 	RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
 	    "VK screenshot: TakeScreenshot '%s' (%dx%d, encoding %d), source frame %u", fname, width,
 	    height, int(clamped), src_frame);
