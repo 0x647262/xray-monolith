@@ -199,10 +199,11 @@ struct ECORE_API R_constant : public xr_resource
     {
 #if defined(USE_VK)
         //	Tables are deduped by content, so everything a stage binds by must
-        //	take part: two shaders whose s_env0 differs only in dimension, or
-        //	two constants that differ only in their gs/hs/ds/cs slot, would
+        //	take part: two shaders whose s_env0 differs only in dimension, two
+        //	whose RWBuffer is uint in one and uint4 in the other, or two
+        //	constants that differ only in their gs/hs/ds/cs slot, would
         //	otherwise collapse onto whichever loaded first.
-        if (vk_dim != C.vk_dim || vk_element != C.vk_element)
+        if (vk_dim != C.vk_dim || vk_element != C.vk_element || components != C.components)
             return FALSE;
         if (!gs.equal(C.gs) || !hs.equal(C.hs) || !ds.equal(C.ds) || !cs.equal(C.cs))
             return FALSE;
