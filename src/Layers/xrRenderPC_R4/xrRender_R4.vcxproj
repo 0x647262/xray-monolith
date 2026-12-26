@@ -573,6 +573,7 @@
     <ClInclude Include="SMAP_Allocator.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="..\xrRenderDX10\dx10EventWrapper.h" />
+    <ClInclude Include="..\xrRender\GpuTimeline.h" />
     <ClInclude Include="..\xrRenderDX10\dx10GpuTimeline.h" />
   </ItemGroup>
   <ItemGroup>
@@ -804,6 +805,7 @@
     <ClCompile Include="TextureBudget.cpp" />
     <ClCompile Include="R_Backend_LOD.cpp" />
     <ClCompile Include="..\xrRenderDX10\dx10EventWrapper.cpp" />
+    <ClCompile Include="..\xrRender\GpuTimeline.cpp" />
     <ClCompile Include="..\xrRenderDX10\dx10GpuTimeline.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
