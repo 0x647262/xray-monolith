@@ -138,6 +138,18 @@ namespace xrProfiler
         return TracyIsConnected;
     }
 
+    // Grows with every viewer that attaches, 0 while none is attached
+    inline uint64_t ConnectionId()
+    {
+        if (!TracyIsConnected)
+            return 0;
+#ifdef TRACY_ON_DEMAND
+        return ::tracy::GetProfiler().ConnectionId();
+#else
+        return 1;
+#endif
+    }
+
     // Tracy asserts a message shorter than 65535 bytes, so longer text is cut
     inline size_t MessageLength(const char* text)
     {
@@ -159,6 +171,15 @@ namespace xrProfiler
 // Runtime zone name, copied by Tracy
 #define PROF_EVENT_DYNAMIC(Name) SuppressVarShadowWarning(ZoneTransientN(___tracy_scoped_zone, Name, true))
 #define PROF_TAG(Name, Value) ZoneTextF("%s: %lld", Name, static_cast<long long>(Value))
+// Names the zone that threads show while they wait for one xrCriticalSection, instead of the common
+// "xrCriticalSection::Enter". Call it before a second thread can use the lock. Name must be a string literal
+#define PROF_LOCK_NAME(Lock, Name)                                                                         \
+    do                                                                                                     \
+    {                                                                                                      \
+        static constexpr ::xrProfiler::SrcLoc xr_prof_lock =                                               \
+            ::xrProfiler::MakeSrcLoc(TracyFunction, TracyFile, uint32_t(TracyLine), Name, PROF_CAT(Wait)); \
+        (Lock).SetProfilerZone(&xr_prof_lock);                                                             \
+    } while (0)
 #define PROF_THREAD(Name) ::xrProfiler::RegisterThread(Name)
 #define PROF_FRAME(Name) FrameMark
 #define PROF_PLOT(Name, Value) TracyPlot(Name, static_cast<int64_t>(Value))
@@ -197,12 +218,17 @@ namespace xrProfiler
     {
         return false;
     }
+    inline uint64_t ConnectionId()
+    {
+        return 0;
+    }
 }
 
 #define PROF_EVENT(...)
 #define PROF_EVENT_AUX(...)
 #define PROF_EVENT_DYNAMIC(Name)
 #define PROF_TAG(Name, Value)
+#define PROF_LOCK_NAME(Lock, Name)
 #define PROF_THREAD(Name)
 #define PROF_FRAME(Name)
 #define PROF_PLOT(Name, Value)
