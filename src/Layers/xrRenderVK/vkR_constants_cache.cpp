@@ -33,10 +33,10 @@ static u32 r5_cb_index(const R_constant* C, R_constants::BufferType BType)
 	return (C->destination & f.mask) >> f.shift;
 }
 
-VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType)
+// A write with no block to land in. Kept out of line: every constant write of every draw goes through GetCBuffer,
+// and the static below would put its initialisation guard on that path.
+static ICN VK_ConstantBufferShadow& r5_cbuffer_miss(const R_constant* C, R_constants::BufferType BType, u32 index)
 {
-	const u32 index = r5_cb_index(C, BType);
-
 	//	Zero-capacity sink: writes with no block to land in are dropped, because
 	//	the shadow's Access() refuses any write past capacity.
 	static VK_ConstantBufferShadow s_orphan;
@@ -53,10 +53,6 @@ VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType
 		return s_orphan;
 	}
 
-	VK_ConstantBufferShadow* shadow = RCache.m_aStageConstants[BType][index];
-	if (shadow)
-		return *shadow;
-
 	//	set_Constants (vkR_Backend_Runtime.h) reseats every slot the bound table
 	//	declares before any set_c() can run, so a null slot means C names a
 	//	(stage, block) the bound table never reserved: a constant used after its
@@ -67,5 +63,16 @@ VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType
 			"VK constants: '%s' names stage %u block %u, which the bound table never reserved",
 		    C->name.c_str(), u32(BType), index);
 	return s_orphan;
+}
+
+VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType)
+{
+	const u32 index = r5_cb_index(C, BType);
+	if (index < CBackend::MaxCBuffers)
+	{
+		if (VK_ConstantBufferShadow* shadow = RCache.m_aStageConstants[BType][index])
+			return *shadow;
+	}
+	return r5_cbuffer_miss(C, BType, index);
 }
 
