@@ -732,7 +732,7 @@ const CScriptEntityAction* CScriptEntity::GetActionByIndex(u32 action_index) con
 
 void CScriptEntity::sound_callback(const CObject* object, int sound_type, const Fvector& position, float sound_power)
 {
-	PROF_EVENT("IGame_Level::SoundEvent_Dispatch", PROF_CAT(Script));
+	PROF_EVENT("CScriptEntity::sound_callback", PROF_CAT(Script));
 	if (!smart_cast<const CGameObject*>(object))
 		return;
 
