@@ -364,21 +364,19 @@ void CRender::remove_SkeletonWallmarksFromObject(const Fmatrix* xf)
 //	and terrain shader pair and no fluid screen size, but its UI queues, frame history, occlusion queries and pipeline
 //	warm-up memo are reset as well.
 //	CResourceManager::reset_begin calls reset_begin first, so the Target's ref_rt handles drop before the survivor loop walks
-//	what remains in the map. The Details reload is R4's AVO block verbatim: the condition
-//	compares the live detail cvars against the snapshot the CDetailManager constructor took (DetailManager.cpp syncs dm_size
-//	and the ps_current_* pair there), so it only fires when the user changed a detail option before this vid_restart; the
-//	reload is what makes r__detail_density take effect on restart instead of next level load. Safe against the MT_CALC worker
-//	despite create()'s renderer-lifetime ownership: Unload() drops the worker hook off seqParallelRender before the delete, and
-//	nothing renders between reset_begin and reset_end.
+//	what remains in the map. The Details condition is R4's: it compares the detail options the user set against the values
+//	the CDetailManager constructor last took, so r__detail_density and the like take effect on restart instead of on the
+//	next level load. R4 frees the manager here and rebuilds it in reset_end; R5 only asks OnFrame for the rebuild. A
+//	swapchain recreate gets here from CRenderDevice::Begin(), after the frame's worker task was started, so the worker can
+//	still be inside MT_CALC or walking seqParallelRender. OnFrame runs with that task joined and the next one not started.
+//	Until then the old manager keeps its own sizes and buffers, as it does through a reset that changes no detail option,
+//	and is not drawn: m_bFirstFrameAfterReset skips the one scene that could come first.
 void CRender::reset_begin()
 {
 	drop_ui_queues();
 	if (b_loaded && Details && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) ||
 		(ps_r__Detail_height != ps_current_detail_height)))
-	{
-		Details->Unload();
-		xr_delete(Details);
-	}
+		details_reload_pending = true;
 	//	rt_prev_color is a member of Target, about to be deleted, and m_prev_view/m_prev_full/m_prev_cam_pos
 	//	describe a frame drawn against a Target (and possibly a resolution) that is about to stop existing. Covers vid_restart;
 	//	level_Load/level_Unload carry their own resets (r5_loader.cpp). See m_history_valid (r5.h) for the full contract.
@@ -400,14 +398,6 @@ void CRender::reset_end()
 	r5_refuse_upscaler_without_sss();
 	Target = xr_new<CRenderTarget>();
 	r5_create_target(*Target);
-	//	Evaluated before the xr_new below re-syncs the snapshot in the constructor, as R4 requires. Details is null here exactly
-	//	when reset_begin's identical condition deleted it.
-	if (b_loaded && !Details && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) ||
-		(ps_r__Detail_height != ps_current_detail_height)))
-	{
-		Details = xr_new<CDetailManager>();
-		Details->Load();
-	}
 
 	//	R4's reset_end: skip the first render frame, because some data (for example the device camera position) is not ready in
 	//	it. Consumed by CRender::Render()'s early return (see m_bFirstFrameAfterReset, r5.h).
@@ -430,8 +420,8 @@ void CRender::OnFrame()
 	// Drain the model delete queue every frame (R4 does too): without it every model_Delete lands in ModelsToDelete and the
 	// discarded models, with the VB/IB they hold, accumulate. The deffer queue has its own hook (ModelDefferClear in create()).
 	Models->DeleteQueue();
-	//	R4's drain (r4.cpp): the console command only raises the flag; the rebuild runs here, at frame start, outside any render
-	//	pass, with the Unload/delete/new/Load sequence reset_begin/reset_end run.
+	//	R4's drain (r4.cpp): the console command and reset_begin only raise the flag; the rebuild runs here, at frame start,
+	//	outside any render pass and with no worker task running. A level unloaded in between has nothing to rebuild.
 	if (details_reload_pending)
 	{
 		details_reload_pending = false;
