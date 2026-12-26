@@ -412,7 +412,8 @@ void CDetailManager::hw_Render(light* L)
 		for (const DetailDumpParams& p : params)
 			hw_Render_dump(p.consts, p.wave, p.wind, p.prev_wave, p.prev_wind, p.var_id, p.lod_id, L);
 
-	if (prev_frame != Device.dwFrame)
+	//	An SVP frame stores nothing: the next main frame's previous swing is the last main frame's.
+	if (prev_frame != Device.dwFrame && !Device.m_SecondViewport.IsSVPFrame())
 	{
 		prev_frame = Device.dwFrame;
 

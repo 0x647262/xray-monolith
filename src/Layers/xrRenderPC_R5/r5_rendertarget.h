@@ -135,10 +135,9 @@ public:
 	//	m_prev_view/m_prev_full/m_prev_cam_pos (r5.h) on every composited scene frame (SVP and menu
 	//	frames excluded) and keeps rt_prev_color under o.ssfx_core. A consumer wanting camera-uniform
 	//	reprojection composes Matrix_previous from those, as the mounted combine_2_naa_d.ps mblur does
-	//	(m_current/m_previous uploaded by phase_combine_final). RCache.xforms.m_v_prev/m_p_prev is fed
-	//	every frame by engine device.cpp (SetCacheXform_prev, overridden identically in R5) with no
-	//	SVP-frame guard, so a consumer reading those instead of m_prev_view must verify the scope
-	//	camera does not contaminate them on SVP frames.
+	//	(m_current/m_previous uploaded by phase_combine_final). RCache.xforms.m_v_prev/m_p_prev are fed
+	//	every frame by engine device.cpp (SetCacheXform_prev) from the frame before;
+	//	CRender::render_frame_start puts the last main-camera frame back after an SVP frame.
 	//
 	//	Writers that land here:
 	//	- RAIN: effects_rain.ps writes velocity/mask to SV_Target2 whenever phase_forward_begin binds

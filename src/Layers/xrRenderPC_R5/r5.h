@@ -1087,7 +1087,7 @@ public:
 	//	writes no per-pixel static velocity target, rain's forward pass writes velocity/mask into its own motion-vector slot, and the dynamic/skinned arm is
 	//	shader-side (see rt_MotionVectors).
 	//	Distinct from the engine's Device.mView_prev/mProject_prev/mFullTransform_prev and RCache.xforms.m_v_prev/m_p_prev, which
-	//	carry no SVP-frame guard that this capture needs.
+	//	describe the frame before, of either camera: render_frame_start replaces them with these after an SVP frame.
 	//	Captured at the end of CRender::Render() (CaptureFrameHistory) from this frame's Device.mView/mProject/mFullTransform/
 	//	vCameraPosition. MUST be skipped on an SVP frame (m_svp_frame; R4 guards its capture with the same test) and whenever the
 	//	scene block did not run (menu_only, or !b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
@@ -1101,6 +1101,17 @@ public:
 	//	R4's Position_previous: the camera position, not an object position, captured at the same site and frame as the matrices
 	//	above. R4's consumers are the "cam_pos" shader constant and the blur/ssao passes' identical set_c calls.
 	Fvector3 m_prev_cam_pos;
+	//	The rest of the last main-camera frame that the engine's *_prev values must describe after an SVP frame.
+	Fmatrix m_prev_proj = Fidentity;
+	Fvector4 m_prev_wind = {0.f, 0.f, 0.f, 0.f};
+	//	The second viewport was on at the last capture, or has drawn a frame since.
+	bool m_scope_since_capture = false;
+	//	The last SVP frame since the capture drew the hands or the weapon, so their own history is that frame's.
+	bool m_scope_drew_hud = false;
+	//	render_frame_start replaced the engine's previous values this frame.
+	bool m_prev_replaced = false;
+	//	Camera position of the last velocity-only sky draw, SVP frames included.
+	Fvector3 m_sky_mv_cam_pos = {0.f, 0.f, 0.f};
 	//	False until CaptureFrameHistory() has run at least once with a real scene frame behind it; guards frame one and the frame
 	//	after a level load/unload or vid_restart. Reset at reset_begin() (vid_restart), CRender::level_Load and
 	//	CRender::level_Unload. A missed reset shows as a one-frame stale cross-level reprojection artifact.

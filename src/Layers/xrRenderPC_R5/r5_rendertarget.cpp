@@ -4217,6 +4217,10 @@ void CRender::CaptureFrameHistory()
 	m_prev_view = Device.mView;
 	m_prev_full = Device.mFullTransform;
 	m_prev_cam_pos = Device.vCameraPosition;
+	m_prev_proj = Device.mProject;
+	m_prev_wind = Device.wind_anim_saved;
+	m_scope_since_capture = Device.m_SecondViewport.IsSVPActive();
+	m_scope_drew_hud = false;
 	m_history_valid = true;
 }
 

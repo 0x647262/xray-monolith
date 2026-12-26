@@ -3184,7 +3184,11 @@ BOOL CRenderTarget::phase_ssfx_motion_blur()
 		//	phase_ssfx_motion_blur; bound explicitly here over the standard binder, as fog
 		//	scattering does for "ssfx_fog". "ssfx_timedelta" is left to its binder, which also
 		//	supplies the frame index in .y.
-	RCache.set_c("ssfx_motionblur", ps_ssfx_motionblur);
+	//	After an SVP frame the vectors span two engine frames and ssfx_timedelta one, so the length is halved.
+	Fvector4 mblur = ps_ssfx_motionblur;
+	if (RImplementation.m_prev_replaced)
+		mblur.y *= 0.5f;
+	RCache.set_c("ssfx_motionblur", mblur);
 
 	//	R4's own screen quad in device pixels: the mounted vertex body maps
 	//	them to clip space through the extent uploaded with them.

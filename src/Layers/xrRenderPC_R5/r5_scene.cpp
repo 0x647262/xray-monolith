@@ -242,6 +242,24 @@ void CRender::render_frame_start()
 		else
 			m_prev_to_curr.identity();
 	}
+	//	The engine's previous matrices and wind are those of the frame before this one. After an SVP frame that is the
+	//	scope camera, while the history buffers hold the last main-camera frame, so that frame's values replace them.
+	if (m_svp_frame)
+		m_scope_since_capture = true;
+	m_prev_replaced = !m_svp_frame && m_history_valid && m_scope_since_capture;
+	if (m_prev_replaced)
+	{
+		Device.mView_prev = m_prev_view;
+		//	First-person models follow the camera, so their previous view must be of the frame that last drew them. SVP
+		//	frames always draw the camera-attached ones, for which the engine's mViewCam_prev is right, and rarely the HUD.
+		if (!m_scope_drew_hud)
+			Device.mViewHud_prev = m_prev_view;
+		Device.mProject_prev = m_prev_proj;
+		Device.mFullTransform_prev = m_prev_full;
+		Device.wind_anim_prev = m_prev_wind;
+		RCache.set_xform_view_prev(m_prev_view);
+		RCache.set_xform_project_prev(m_prev_proj);
+	}
 	//	The main-frame sequence the upscaler's history and jitter are indexed by steps before the frame's
 	//	first draw.
 	Target->upscale_step_frame();
@@ -287,7 +305,20 @@ void CRender::render_sky_motion_vectors()
 		RCache.set_RT_apply();
 
 		RCache.set_Stencil(FALSE);
+		//	RenderSky pairs the previous view with the dome as last drawn, and an SVP frame may have drawn it at a later
+		//	camera position. The dome is centred on the camera, so the previous view is centred there for this draw.
+		if (m_prev_replaced)
+		{
+			Fmatrix sky_view = m_prev_view;
+			Fvector3 offset;
+			m_prev_view.transform_dir(offset, m_sky_mv_cam_pos);
+			sky_view.c.invert(offset);
+			RCache.set_xform_view_prev(sky_view);
+		}
 		g_pGamePersistent->Environment().RenderSky(true);
+		if (m_prev_replaced)
+			RCache.set_xform_view_prev(m_prev_view);
+		m_sky_mv_cam_pos = Device.vCameraPosition;
 
 		RCache.set_xform_world(Fidentity);
 		//	Read by phase_scene_begin (r5_rendertarget.cpp) to drop slot 3 from its clear mask, so this
@@ -421,6 +452,8 @@ void CRender::render_gbuffer_hud_lods(R5RenderFrame& ctx)
 		m_in_hud = TRUE;
 		g_hud->Render_Last(this);
 		m_in_hud = FALSE;
+		if (m_svp_frame)
+			m_scope_drew_hud = !m_hud_mask.empty();
 		//	3DSS types 1/2 (see render_scope_hud()): called here, still inside the CHudInitializer bracket
 		//	this block opened above, ahead of the rmNormal() below.
 		render_scope_hud();
