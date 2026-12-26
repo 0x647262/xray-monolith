@@ -327,11 +327,13 @@ void imf_Process(u32* dstI, u32 dstW, u32 dstH, u32* srcI, u32 srcW, u32 srcH, E
         {
             width = fwidth / xscale;
             fscale = 1.0f / xscale;
+            // Rounding of center -/+ width can take in one index more than 2 * width + 1
+            const int taps = (int)(width * 2 + 1) + 1;
             for (i = 0; i < dst.xsize; ++i)
             {
                 contrib[i].n = 0;
-                contrib[i].p = (CONTRIB*)xr_malloc((int)(width * 2 + 1) * sizeof(CONTRIB));
-                ZeroMemory(contrib[i].p, (int)(width * 2 + 1) * sizeof(CONTRIB));
+                contrib[i].p = (CONTRIB*)xr_malloc(taps * sizeof(CONTRIB));
+                ZeroMemory(contrib[i].p, taps * sizeof(CONTRIB));
                 center = float(i) / xscale;
                 left = ceil(center - width);
                 right = floor(center + width);
@@ -352,7 +354,7 @@ void imf_Process(u32* dstI, u32 dstW, u32 dstH, u32* srcI, u32 srcW, u32 srcH, E
                         n = j;
                     }
                     k = contrib[i].n++;
-                    contrib[i].p[k].pixel = (n < src.xsize) ? n : (src.xsize - 1);
+                    contrib[i].p[k].pixel = clampr(n, 0, src.xsize - 1); // a short row can mirror below 0
                     contrib[i].p[k].weight = weight;
                 }
             }
@@ -391,7 +393,7 @@ void imf_Process(u32* dstI, u32 dstW, u32 dstH, u32* srcI, u32 srcW, u32 srcH, E
                         n = j;
                     }
                     k = contrib[i].n++;
-                    contrib[i].p[k].pixel = (n < src.xsize) ? n : (src.xsize - 1);
+                    contrib[i].p[k].pixel = clampr(n, 0, src.xsize - 1); // a short row can mirror below 0
                     contrib[i].p[k].weight = weight;
                 }
             }
@@ -468,11 +470,12 @@ void imf_Process(u32* dstI, u32 dstW, u32 dstH, u32* srcI, u32 srcW, u32 srcH, E
         {
             width = fwidth / yscale;
             fscale = 1.0f / yscale;
+            const int taps = (int)(width * 2 + 1) + 1;
             for (i = 0; i < dst.ysize; ++i)
             {
                 contrib[i].n = 0;
-                contrib[i].p = (CONTRIB*)xr_malloc((int)(width * 2 + 1) * sizeof(CONTRIB));
-                ZeroMemory(contrib[i].p, (int)(width * 2 + 1) * sizeof(CONTRIB));
+                contrib[i].p = (CONTRIB*)xr_malloc(taps * sizeof(CONTRIB));
+                ZeroMemory(contrib[i].p, taps * sizeof(CONTRIB));
                 center = (float)i / yscale;
                 left = ceil(center - width);
                 right = floor(center + width);
@@ -493,7 +496,7 @@ void imf_Process(u32* dstI, u32 dstW, u32 dstH, u32* srcI, u32 srcW, u32 srcH, E
                         n = j;
                     }
                     k = contrib[i].n++;
-                    contrib[i].p[k].pixel = (n < tmp->ysize) ? n : (tmp->ysize - 1);
+                    contrib[i].p[k].pixel = clampr(n, 0, tmp->ysize - 1);
                     contrib[i].p[k].weight = weight;
                 }
             }
@@ -532,7 +535,7 @@ void imf_Process(u32* dstI, u32 dstW, u32 dstH, u32* srcI, u32 srcW, u32 srcH, E
                         n = j;
                     }
                     k = contrib[i].n++;
-                    contrib[i].p[k].pixel = (n < tmp->ysize) ? n : (tmp->ysize - 1);
+                    contrib[i].p[k].pixel = clampr(n, 0, tmp->ysize - 1);
                     contrib[i].p[k].weight = weight;
                 }
             }
