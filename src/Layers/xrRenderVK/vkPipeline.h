@@ -466,8 +466,8 @@ public:
 	// The file read runs outside m_guard.
 	void LoadDiskCache();
 	// Writes the cache file through a temp file and an atomic rename, so a kill mid-write keeps the previous file. A no-op when
-	// nothing was built since the last save. Called from Destroy(), Invalidate() (level unload), OnDeviceReset() and by
-	// CRender::PrewarmPipelines' caller once the warm-up is done.
+	// the file already holds everything the cache does (m_cache_changes). Called from Destroy(), Invalidate() (level unload),
+	// OnDeviceReset() and by CRender::PrewarmPipelines' caller once the warm-up is done.
 	void SaveDiskCache();
 
 	//	The counters below are bumped by whichever thread takes a lookup (prewarm workers included).
@@ -682,8 +682,9 @@ private:
 	                u64 layout_ticks, u64 total_ticks);
 	std::atomic<bool> m_census_armed{false};
 	VkPipeline BuildCompute(VkShaderModule cs, VkPipelineLayout layout, VkResult* out_result = nullptr);
-	//	Folds one create's VkPipelineCreationFeedback into the counters above; true when it was valid and reported a
-	//	pipeline-cache hit.
+	//	Folds one successful create's VkPipelineCreationFeedback into the counters above and into m_cache_changes; true when it was
+	//	valid and reported a pipeline-cache hit. Called for every successful create into m_pipeline_cache. A create without
+	//	feedback passes a zeroed one, which reads as "not valid".
 	bool NoteCreationFeedback(const VkPipelineCreationFeedback& fb);
 
 	//	True when a pipeline built without m_guard from the module identities `ids` (zeros ignored) may still be published:
@@ -791,8 +792,14 @@ private:
 	//	Keeps m_pipeline_cache alive for SaveDiskCache's vkGetPipelineCacheData, which runs outside m_guard: shared there, unique in
 	//	Destroy() around vkDestroyPipelineCache.
 	std::shared_mutex m_cache_rw;
-	//	`builds` at the last successful pipeline.cache write; SaveDiskCache skips the write while it is unchanged.
-	u32 m_saved_builds = 0;
+	//	What m_pipeline_cache may hold and the cache file does not: raised once per successful create that did not report a
+	//	pipeline-cache hit, and once when the cache was created without a usable file. Not derived from `builds` and
+	//	`feedback_cache_hits`: a pipeline discarded after its create counts as a hit but never as a build. Raised after the create
+	//	with release and read with acquire, so a value read before the blob counts only creates the blob contains.
+	std::atomic<u32> m_cache_changes{0};
+	//	m_cache_changes at the last successful pipeline.cache write; SaveDiskCache skips the write while it is unchanged. Under
+	//	m_guard.
+	u32 m_saved_cache_changes = 0;
 	//	GetTickCount64() before which a miss is not built: an OOM failure is not memoised, and retrying a driver compile on every
 	//	draw of the same pipeline would turn memory pressure into a stall.
 	ULONGLONG m_oom_retry_after_ms = 0;

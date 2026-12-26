@@ -1045,7 +1045,7 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 	vkGpuProfiler::NotePsoBuild();
 	if (out_result)
 		*out_result = res;
-	const bool cache_hit = want_feedback && VK_SUCCESS == res && NoteCreationFeedback(feedback);
+	const bool cache_hit = VK_SUCCESS == res && NoteCreationFeedback(feedback);
 	if (out_report)
 	{
 		out_report->prep_ticks = prep_ticks;
@@ -1211,16 +1211,18 @@ void VK_PipelineManager::NoteCensus(const VK_PipelineKey& key, const VK_Pipeline
 	    info.d3d_elements ? r5_decl_length(info.d3d_elements) : 0u, key.color_count, u32(Device.dwFrame));
 }
 
-//	Folds one create's feedback into the public counters. True when the driver reported a valid result and it says the
-//	VkPipelineCache served the compile.
+//	Folds one successful create's feedback into the counters. True when the driver reported a valid result and it says the
+//	VkPipelineCache served the compile; anything else may have added to the cache, so the cache file is owed a write.
 bool VK_PipelineManager::NoteCreationFeedback(const VkPipelineCreationFeedback& fb)
 {
-	if (0 == (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT))
-		return false;
-	feedback_valid.fetch_add(1, std::memory_order_relaxed);
-	const bool hit = 0 != (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
+	const bool valid = 0 != (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT);
+	const bool hit = valid && 0 != (fb.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
+	if (valid)
+		feedback_valid.fetch_add(1, std::memory_order_relaxed);
 	if (hit)
 		feedback_cache_hits.fetch_add(1, std::memory_order_relaxed);
+	else
+		m_cache_changes.fetch_add(1, std::memory_order_release);
 	return hit;
 }
 
@@ -1269,9 +1271,9 @@ VkPipeline VK_PipelineManager::BuildCompute(VkShaderModule cs, VkPipelineLayout 
 	vkGpuProfiler::NotePsoBuild();
 	if (out_result)
 		*out_result = res;
-	if (want_feedback && VK_SUCCESS == res)
+	if (VK_SUCCESS == res)
 		NoteCreationFeedback(feedback);
-	if (VK_SUCCESS != res)
+	else
 	{
 		r5_note_hard_failure("VK pipeline: vkCreateComputePipelines");
 		static volatile LONG s_reported_compute_pso = 0;
@@ -1846,23 +1848,25 @@ void VK_PipelineManager::LoadDiskCache()
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			    "VK pipelines: warm cache, %u KB", u32(blob_size / 1024));
 	}
+	//	Started cold: no file, an unusable one, or a blob the driver refused. One write is owed whatever the creates report.
+	if (0 == pcci.initialDataSize)
+		m_cache_changes.fetch_add(1, std::memory_order_release);
 	xr_free(blob);
 }
 
 void VK_PipelineManager::SaveDiskCache()
 {
 	VkPipelineCache cache;
-	u32 builds_at_snapshot;
+	u32 changes_at_snapshot;
 	{
 		xrCriticalSectionGuard guard(m_guard);
 		cache = m_pipeline_cache.load();
 		if (!cache)
 			return;
-		//	Nothing new in the driver's cache since the last write.
-		const u32 total_builds = builds.load(std::memory_order_relaxed);
-		if (total_builds == m_saved_builds)
+		//	Nothing new in the driver's cache since the last write: every create since then was served from it.
+		changes_at_snapshot = m_cache_changes.load(std::memory_order_acquire);
+		if (changes_at_snapshot == m_saved_cache_changes)
 			return;
-		builds_at_snapshot = total_builds;
 	}
 	PROF_EVENT("VK::PipelineCacheSave", PROF_CAT(IO));
 
@@ -1905,10 +1909,10 @@ void VK_PipelineManager::SaveDiskCache()
 	r5_pipeline_cache_path(path);
 	if (VK_ShaderCache::WriteFileAtomic(path, nullptr, 0, blob.data(), u32(blob.size()), true))
 	{
-		//	The count read before the blob: builds that landed during the read may or may not be in it, so they stay "unsaved" until the
+		//	The count read before the blob: creates that landed during the read may or may not be in it, so they stay "unsaved" until the
 		//	next call.
 		xrCriticalSectionGuard guard(m_guard);
-		m_saved_builds = builds_at_snapshot;
+		m_saved_cache_changes = changes_at_snapshot;
 		if (RenderDebug::Enabled())
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			    "VK pipelines: cache saved, %u KB", u32(blob.size() / 1024));
