@@ -352,7 +352,6 @@ IC void volume_lerp(float& c, float t, float s, float dt)
 
 BOOL CSoundRender_Emitter::update_culling(float dt)
 {
-    PROF_EVENT("CSoundRender_Emitter::update_culling", PROF_CAT(Audio));
     float volume_att = 1.f;
 
     if (b2D)

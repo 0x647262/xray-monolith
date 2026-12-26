@@ -234,7 +234,6 @@ extern Flags32 dbg_net_Draw_Flags;
 
 void CInventoryItem::UpdateCL()
 {
-    PROF_EVENT("CInventoryItem::UpdateCL", PROF_CAT(GameLogic))
 #ifdef DEBUG
     if (bDebug)
     {

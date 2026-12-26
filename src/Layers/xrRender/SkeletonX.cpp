@@ -129,7 +129,6 @@ void CSkeletonX::_Render(CBackend& cmd_list, ref_geom& hGeom, u32 vCount, u32 iO
         R_constant* array_prev = phase == RImplementation.PHASE_NORMAL ? cmd_list.get_c(s_bones_array_prev_const) : array;
 
         {
-            PROF_EVENT("SEND_MATRICES", PROF_CAT(Rendering));
             u32 count = RMS_bonecount;
             for (u32 mid = 0; mid < count; mid++)
             {
