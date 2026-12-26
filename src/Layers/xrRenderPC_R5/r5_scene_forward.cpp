@@ -721,6 +721,9 @@ void CRender::render_scope_hud()
 		rmNear();
 		for (const ScopeLenseEntry& s : m_scope_back)
 		{
+			if (r5_bus_mask_wants(true, s.bus_tag))
+				r5_bus_mask_capture(R5_BUSMASK_HUD, s.v, s.e, s.xform, s.robj, calcLOD(s.ssa, s.v->vis.sphere.R), s.fov,
+				                    s.bus_tag);
 			if (s.is_lens)
 			{
 				draw_scope(s);
@@ -749,11 +752,17 @@ void CRender::render_scope_hud()
 				s.v->Render(LOD);
 			}
 		}
+		//	The HUD mask redraw tests EQUAL against the depth this list left, and the zwrite lens below puts world depth in
+		//	its place, so R4 redraws before it. Mod bits alone, without the HUD lane, wait for the end of the HUD bracket.
+		if (g_r5_bus_hud)
+			r5_bus_mask_replay_hud();
 		rmNormal();
 	}
 
 	if (!m_scope_zwrite.empty() && Target && Target->rt_ssfx_temp)
 	{
+		//	Not redrawn into the HUD mask. R4 does redraw it, but with an EQUAL test of the lens's own depth against the
+		//	world depth its shader has just exported, which leaves no mark.
 		//	DSGraphItem<float,false>::operator< (R4's mapScopeHUD is Reverse=false): plain ascending distSQ,
 		//	nearest first.
 		std::sort(m_scope_zwrite.begin(), m_scope_zwrite.end(),

@@ -660,7 +660,10 @@ bool CRender::route_dynamic_lens(const R5DynamicLeaf& leaf)
 			switch (E->flags.iScopeLense)
 			{
 			case 1: // back lens - R4's mapHUD.emplace_back(EPS, SSA, ...): front-pinned
-				m_scope_back.push_back({V, E, *xform, val_pObject, EPS, ssa, true, val_fCustomFOV});
+				//	In the HUD mask with the lens bit, as R4 tags it. No tag while no shader declares the HUD lane: R4 draws no HUD
+				//	entry into the mask then.
+				m_scope_back.push_back({V, E, *xform, val_pObject, EPS, ssa, true, val_fCustomFOV,
+				                        g_r5_bus_hud ? val_busTag | ShaderBus::hud_lens : 0});
 				return true;
 			case 2: // zwrite lens - R4's mapScopeHUD.emplace_back(distSQ, SSA, ...): ascending
 				m_scope_zwrite.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
@@ -772,7 +775,9 @@ bool CRender::defer_dynamic_leaf(const R5DynamicLeaf& leaf)
 	//	draw_dynamic_leaf draws it. `!smap`: cam-attached is a HUD-time-only draw.
 	if (!smap && is_cam && val_fCustomFOV == 0.f)
 	{
-		g_r5_cam_deferred.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, val_busTag, val_fCustomFOV});
+		//	A back lens reaches this point with the 3DSS cvar off, and keeps its lens bit, as in R4.
+		const u32 bus_tag = E->flags.iScopeLense == 1 ? val_busTag | ShaderBus::hud_lens : val_busTag;
+		g_r5_cam_deferred.push_back({V, E, *xform, m_in_hud, is_cam, val_pObject, ssa, bus_tag, val_fCustomFOV});
 		return true;
 	}
 	return false;
@@ -804,11 +809,8 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 	//	lens is only reached through route_dynamic_lens's m_in_hud-gated switch. Otherwise this arm is never taken.
 	if (scope_3D_fake_enabled && m_in_hud)
 	{
-		//	The mask redraw of this plain HUD entry (the lens entries carry no tag)
-		if (r5_bus_mask_wants(true, val_busTag))
-			r5_bus_mask_capture(R5_BUSMASK_HUD, V, E, *xform, val_pObject, calcLOD(ssa, V->vis.sphere.R),
-			                    val_fCustomFOV, val_busTag);
-		m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV});
+		//	render_scope_hud records the mask redraw, in the order it draws
+		m_scope_back.push_back({V, E, *xform, val_pObject, distSQ, ssa, false, val_fCustomFOV, val_busTag});
 	}
 	else
 	{
@@ -819,10 +821,12 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 		const bool forward_class = !is_particle && !m_in_hud && !r5_deferred_priority(*E);
 		//	Shader bus object mask: a tagged opaque draw is recorded for the replay into the mask
 		//	targets (r5_bus_mask.h); a HUD draw replays inside the HUD bracket. Not under a shadow
-		//	capture; a forward-class particle drains after the replay site.
-		if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, val_busTag))
+		//	capture; a forward-class particle drains after the replay site. A back lens drawn as ordinary
+		//	HUD geometry (3DSS cvar off) keeps its lens bit, as in R4.
+		const u32 bus_tag = m_in_hud && E->flags.iScopeLense == 1 ? val_busTag | ShaderBus::hud_lens : val_busTag;
+		if (!smap && !m_particles_draining && r5_bus_mask_wants(m_in_hud, bus_tag))
 			r5_bus_mask_capture(m_in_hud ? R5_BUSMASK_HUD : R5_BUSMASK_WORLD, V, E, *xform, val_pObject,
-			                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, val_busTag);
+			                    calcLOD(ssa, V->vis.sphere.R), val_fCustomFOV, bus_tag);
 		//	A forward-class particle (drained by render_scene_particles) redraws into the particle
 		//	target; a HUD particle takes no tag.
 		if (m_particles_draining && is_particle && r5_bus_mask_wants_particle(val_busTag) &&

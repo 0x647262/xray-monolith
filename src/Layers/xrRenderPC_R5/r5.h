@@ -867,6 +867,9 @@ public:
 		bool is_lens;
 		//	val_fCustomFOV at push time (R4's item.fov on mapHUD/mapScopeHUD/mapScopeHUDSorted); 0 for the static walk's entries.
 		float fov = 0.f;
+		//	m_scope_back only: what the entry draws into the shader bus HUD mask, val_busTag at push time and for a type-1 lens
+		//	ShaderBus::hud_lens with it (R4's item.bus_tag on mapHUD). 0 draws nothing; the pushes of the other lists leave it out.
+		u32 bus_tag = 0;
 	};
 	//	Type 1: back lens, and ordinary HUD geometry deferred by draw_dynamic_leaf. R4's mapHUD is one container
 	//	for both (see ScopeLenseEntry and render_scope_hud() for how they share one sort and drain).
