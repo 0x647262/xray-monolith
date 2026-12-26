@@ -744,7 +744,7 @@ namespace
 
 	// Tasks admitted but not yet finished. The map covers both the queued and
 	// running windows and owns one strong reference for that whole lifetime.
-	// bLoading remains Load()'s "worker is inside Load" bit; setting it during
+	// bLoading is the claim of the thread inside Load() or Unload(); setting it during
 	// admission would make Load() return immediately without clearing it.
 	xr_unordered_map<CTexture*, PendingTask> s_pending_tasks;
 
@@ -831,12 +831,14 @@ bool r5_texture_task_pending(CTexture* t)
 //
 // Returns true when the texture needs nothing further from the caller: a new
 // task was enqueued, or the texture is already loaded / inside Load() (the
-// worker's park-or-upload outcome covers it). Returns false when the request
-// was DROPPED - null/!Device.b_is_Ready, admission gated off, or an existing
-// pending entry (which may belong to a worker that already ran Load() and has
-// merely not erased its entry yet, so it cannot be assumed to cover this
-// request). A caller that consumed state to make this request (the evicted
-// marker in CTexture::surface_get_for_bind) must restore it on false.
+// worker's park-or-upload outcome covers it).
+// bLoading can also be CTexture::Unload's claim. Nothing loads the texture then, and the next bind asks again.
+// Returns false when the request was DROPPED - null/!Device.b_is_Ready,
+// admission gated off, or an existing pending entry (which may belong to a
+// worker that already ran Load() and has merely not erased its entry yet, so it
+// cannot be assumed to cover this request). A caller that consumed state to make
+// this request (the evicted marker in CTexture::surface_get_for_bind) must
+// restore it on false.
 bool r5_texture_task_admit_load(CTexture* t, [[maybe_unused]] bool evicted_reload)
 {
 	if (!t || !Device.b_is_Ready)
@@ -916,8 +918,8 @@ void r5_texture_wait_loading(CTexture* t, bool allow_inline_load)
 	for (;;)
 	{
 		// A stolen Load can still leave bLoading set when another thread
-		// was inside Load() already (it returns at once then); the check
-		// below keeps waiting for that thread.
+		// was inside Load() or Unload() already (it returns at once then);
+		// the check below keeps waiting for that thread.
 		if (allow_inline_load)
 		{
 			(void)r5_texture_task_steal(t);
