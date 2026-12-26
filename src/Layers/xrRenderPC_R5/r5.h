@@ -1025,22 +1025,10 @@ public:
 		//	R4's per-item screen-space area, captured at collect time from the distSQ the SSA-discard test already computed. The draw
 		//	phase turns it into calcLOD(ssa, R) and feeds it to CRender::set_LOD + Visual::Render, as R4 does per item.
 		float ssa;
-		//	Sort-only keys, both computed once at collect time (not in the comparator) from fields the walk already has. They are
-		//	pure functions of p (pipe_key) and of the visual's camera distance (depth_q), so placing them in the comparator ahead of
-		//	or behind p cannot split a p-run.
-		//	pipe_key: high 32 = hash of (p->vs, p->ps), low 32 = hash of p->state. A hash, not an ordering of the pointers: it only
-		//	has to be equal for equal inputs. A collision at worst interleaves two groups' runs; it cannot break the strict weak order
-		//	because p still follows it in the comparison.
-		u64 pipe_key;
-		//	Camera distance in 0.5 m bands, clamped to [0, 65535]; NaN/inf land in the last band. Front-to-back among draws of one
-		//	pass.
+		//	Sort-only: camera distance in 0.5 m bands, clamped to [0, 65535]; NaN/inf land in the last band. Computed once at
+		//	collect time from the distance the walk already has. Front-to-back among draws of one pass: it ranks behind p, so it
+		//	cannot split a p-run. The keys that rank ahead of p are functions of p and live on the sort's groups (r5_flat_sort).
 		u16 depth_q;
-		//	Cluster keys, also pure functions of p (p->constants / p->T), copied at collect time so the comparator reads them from the
-		//	entry instead of chasing p twice per comparison. Raw pointers, compared by address only, never dereferenced after
-		//	collect. They sit between pipe_key and p in the sort so distinct SPasses that share a constant table or a texture list
-		//	land adjacent and set_Constants / set_Textures early-out between them.
-		const void* ctable_key;
-		const void* tex_key;
 	};
 	xr_vector<FlatDraw> m_flat_draws;
 
