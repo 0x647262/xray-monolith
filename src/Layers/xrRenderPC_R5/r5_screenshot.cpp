@@ -8,6 +8,7 @@
 #include "r5_engine_interface_internal.h"
 #include "../xrRenderVK/vkImageTransfer.h"
 #include "../xrRenderVK/vkReadback.h"
+#include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread
 #include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/CameraManager.h"
 #include "../../xrEngine/FDemoRecord.h"
@@ -50,17 +51,16 @@
 //	Screenshots.
 //
 //	R4 takes ONE surface, HW.pBaseRT's resource (the swapchain's buffer 0), synchronously at whatever
-//	moment the caller invokes Screenshot()/TakeScreenshot()/ScreenshotAsyncEnd(): input dispatch (F12),
-//	CMainMenu::OnFrame (gamesave thumbnail), a console command, or the MP screenshot manager. A Vulkan
-//	swapchain image can only be transferred from inside a command buffer, and none of those call sites
-//	is inside one.
+//	moment the main thread invokes Screenshot(): input dispatch (F12), CMainMenu::OnFrame (gamesave
+//	thumbnail) or a console command. A Vulkan swapchain image can only be transferred from inside a
+//	command buffer, and none of those call sites is inside one.
 //
 //	R5 keeps a device-local mirror of the latest submitted pre-grade frame (s_mirror_pregrade), refreshed
 //	by r5_screenshot_mirror_update_pregrade() in CRenderDeviceRenderR5::End() only on frames something
 //	wants it (r5_screenshot_mirror_wanted(): an armed async latch, a queued screenshot, the main
 //	menu's save-game thumbnail settle window, or a running demo_record), so steady-state gameplay
-//	records no copy. Every public entry point (ScreenshotImpl, TakeScreenshot, ScreenshotAsyncEnd) reads
-//	the mirror synchronously, at call time, through a standalone one-shot command buffer
+//	records no copy. ScreenshotImpl and TakeScreenshotImpl (main thread) and ScreenshotAsyncEnd (its
+//	caller's thread) read the mirror synchronously, at call time, through a standalone one-shot command buffer
 //	(HWVK.upload_pool + the upload timeline semaphore, the API the load-time uploads use): no parking, no
 //	frame-count bookkeeping, independent of where in the frame the caller runs. While the mirror is wanted
 //	the GPU cost is one device-local vkCmdCopyImage per frame; host-visible staging is allocated only per
@@ -72,14 +72,16 @@
 //	later calls Screenshot() AND removes the level again, all before that frame renders, so a parked
 //	capture would catch the level-less menu.
 //
-//	A synchronous entry point called while the mirror is NOT current (nothing could know a frame ahead,
-//	as with F12) queues the request: the next End() records the copy, and once that frame is submitted
-//	the request runs against it (r5_screenshot_service_pending). The captured frame is the one being
-//	presented when the key was handled or the next one, never an older one. A save-game thumbnail taken
-//	with the menu open does not queue: its settle window is visible to the renderer through the main
-//	menu's flag, so the mirror is already current when CMainMenu::OnFrame calls Screenshot(). With the
-//	menu closed (quicksave, autosave, console `save`) it queues like any other request. demo_record does
-//	not queue, see r5_demo_record_active().
+//	Screenshot() called while the mirror is NOT current (nothing could know a frame ahead, as with F12)
+//	queues the request: the next End() records the copy, and once that frame is submitted the request
+//	runs against it (r5_screenshot_service_pending). The captured frame is the one being presented when
+//	the key was handled or the next one, never an older one. Screenshot() called off the main thread and
+//	every TakeScreenshot() queue as well: scripts also run on the game task beside End(), where only the
+//	locked queue may be touched. A save-game thumbnail taken with the menu open does not queue: its
+//	settle window is visible to the renderer through the main menu's flag, so the mirror is already
+//	current when CMainMenu::OnFrame calls Screenshot(). With the menu closed (quicksave, autosave,
+//	console `save`) it queues like any other request. demo_record does not queue, see
+//	r5_demo_record_active().
 //
 //	WRITERS. D3DX11SaveTextureToMemory has no Vulkan counterpart and the engine has no
 //	renderer-independent image writer. JPEG goes through CxImage (xrEngine already links it for xrGame's
@@ -152,10 +154,11 @@ bool s_async_latch_pending = false;
 //	last presented frame is still the one on screen.
 bool s_mirror_current = false;
 
-//	A synchronous screenshot request that arrived while the mirror was not
-//	current; replayed by r5_screenshot_service_pending() once an End() has
-//	submitted a frame carrying the copy. Strings are copied: the caller's
-//	buffers are gone by then.
+//	A screenshot request that could not run at the call: the mirror was not
+//	current, the caller was off the main thread, or it is a TakeScreenshot.
+//	Replayed by r5_screenshot_service_pending() once an End() has submitted a
+//	frame carrying the copy. Strings are copied: the caller's buffers are gone
+//	by then.
 struct R5_PendingShot
 {
 	bool take = false;              // TakeScreenshot(path, dimensions, encoding) rather than Screenshot(mode, name)
@@ -167,6 +170,21 @@ struct R5_PendingShot
 	u32 frames_waited = 0;
 };
 xr_vector<R5_PendingShot> s_pending_shots;
+//	Guards s_pending_shots: scripts add requests on the game task beside End(), which serves them.
+//	Never held across a readback, a file write or a call to Screenshot().
+xrCriticalSection s_pending_lock;
+
+void r5_screenshot_queue(const R5_PendingShot& shot)
+{
+	xrCriticalSectionGuard guard(s_pending_lock);
+	s_pending_shots.push_back(shot);
+}
+
+bool r5_screenshot_queued()
+{
+	xrCriticalSectionGuard guard(s_pending_lock);
+	return !s_pending_shots.empty();
+}
 
 #pragma pack(push, 1)
 //	Only the fields a writer sets; the loader's copy of this lives in
@@ -468,6 +486,7 @@ void r5_screenshot_mirror_release()
 void r5_screenshot_mirror_free()
 {
 	r5_screenshot_mirror_release();
+	xrCriticalSectionGuard guard(s_pending_lock);
 	s_pending_shots.clear();
 }
 
@@ -531,7 +550,7 @@ bool r5_demo_record_active()
 }
 
 //	TRUE when this frame's pre-grade copy has a reader: an armed async latch (it copies out of the
-//	mirror in the same End()), a queued synchronous request awaiting a mirror, a running demo_record,
+//	mirror in the same End()), a queued request awaiting a mirror, a running demo_record,
 //	or the main menu's save-game thumbnail settle window. The renderer sees that window through
 //	IMainMenu as "menu active but not skipping scene rendering" (CMainMenu::Screenshot() sets the flag
 //	before re-adding the level for a settle frame; CMainMenu::OnFrame clears it in the call that invokes
@@ -539,13 +558,14 @@ bool r5_demo_record_active()
 //	arrives.
 bool r5_screenshot_mirror_wanted()
 {
-	if (s_async_latch_pending || !s_pending_shots.empty() || r5_demo_record_active())
+	if (s_async_latch_pending || r5_screenshot_queued() || r5_demo_record_active())
 		return true;
 	IMainMenu* menu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
 	return menu && menu->IsActive() && !menu->CanSkipSceneRendering();
 }
 
-//	TRUE when a synchronous reader can take s_mirror_pregrade now and get the frame on screen.
+//	TRUE when a synchronous reader can take s_mirror_pregrade now and get the frame on screen. Main
+//	thread only: End() rewrites the mirror state.
 bool r5_screenshot_mirror_is_current()
 {
 	return s_mirror_current && s_mirror_pregrade.valid &&
@@ -636,38 +656,42 @@ void r5_screenshot_mirror_commit(BOOL submitted)
 		s_async_latch_pending = false;
 }
 
-//	Replays the synchronous requests queued while the mirror was not current. Called from End()
-//	right after the commit: if that frame carried the pre-grade copy, every request runs against it
-//	through the ordinary entry points. A request that sees no copy land within a few submitted
-//	frames (extent refusal, no command buffer) is dropped rather than keeping the copy armed forever.
+//	Replays the queued requests. Called from End() right after the commit: if the mirror holds the
+//	frame on screen, every request runs against it. A request that sees no copy land within a few
+//	submitted frames (extent refusal, no command buffer) is dropped rather than keeping the copy armed
+//	forever.
 void r5_screenshot_service_pending(BOOL submitted)
 {
-	if (s_pending_shots.empty())
-		return;
-	if (!r5_screenshot_mirror_is_current())
-	{
-		if (!submitted)
-			return;
-		constexpr u32 k_max_frames_waited = 8;
-		for (size_t i = 0; i < s_pending_shots.size();)
-		{
-			if (++s_pending_shots[i].frames_waited > k_max_frames_waited)
-			{
-				RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-				    "VK screenshot: no mirror copy landed within %u frames, request dropped", k_max_frames_waited);
-				s_pending_shots.erase(s_pending_shots.begin() + i);
-			}
-			else
-				++i;
-		}
-		return;
-	}
+	constexpr u32 k_max_frames_waited = 8;
 	xr_vector<R5_PendingShot> shots;
-	shots.swap(s_pending_shots);
+	u32 dropped = 0;
+	{
+		xrCriticalSectionGuard guard(s_pending_lock);
+		if (r5_screenshot_mirror_is_current())
+			shots.swap(s_pending_shots);
+		else if (submitted)
+		{
+			for (size_t i = 0; i < s_pending_shots.size();)
+			{
+				if (++s_pending_shots[i].frames_waited > k_max_frames_waited)
+				{
+					s_pending_shots.erase(s_pending_shots.begin() + i);
+					++dropped;
+				}
+				else
+					++i;
+			}
+		}
+	}
+	if (dropped)
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK screenshot: no mirror copy landed within %u frames, %u request(s) dropped", k_max_frames_waited,
+		    dropped);
+
 	for (const R5_PendingShot& s : shots)
 	{
 		if (s.take)
-			RImplementation.TakeScreenshot(s.name, s.dimensions, s.encoding);
+			RImplementation.TakeScreenshotImpl(s.name, s.dimensions, s.encoding);
 		else
 			RImplementation.Screenshot(s.mode, s.has_name ? s.name : nullptr);
 	}
@@ -884,14 +908,15 @@ void r5_hdr10_mirror_to_sdr(xr_vector<u8>& pixels, u32 w, u32 h)
 
 void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* memory_writer)
 {
-	if (!r5_screenshot_mirror_is_current())
+	//	The thread test comes first: off the main thread the mirror state may not even be read.
+	if (!vk_on_engine_thread() || !r5_screenshot_mirror_is_current())
 	{
-		//	Not mirroring this frame: queue the request, End() records the copy. A caller-owned
-		//	writer cannot outlive this call, so that form cannot be queued.
+		//	Queue the request: End() records the copy and serves it. A caller-owned writer cannot
+		//	outlive this call, so that form cannot be queued.
 		if (memory_writer)
 		{
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-			    "VK screenshot: no current frame for a memory screenshot (mode %d)", int(mode));
+			    "VK screenshot: a memory screenshot needs the main thread and a current frame (mode %d)", int(mode));
 			return;
 		}
 		R5_PendingShot shot;
@@ -899,7 +924,7 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 		shot.has_name = name != nullptr;
 		if (name)
 			xr_strcpy(shot.name, sizeof(shot.name), name);
-		s_pending_shots.push_back(shot);
+		r5_screenshot_queue(shot);
 		return;
 	}
 
@@ -1099,29 +1124,27 @@ void CRender::Screenshot(ScreenshotMode mode, CMemoryWriter& memory_writer)
 //	current frame to the caller's dimensions and saves a DDS to $game_textures$: a full mip chain for
 //	A8R8G8B8, one level for the block formats.
 //
-//	Unlike R4, the file may not exist yet on return. R4 copies the back buffer inside the call; here a
-//	presented swapchain image cannot be read until it is acquired again, so without a current mirror
-//	the request is queued and written after the End() of the next rendered frame.
+//	Only queues: scripts also call it on the game task, beside End(). End() writes the file once a
+//	presented frame has been copied, so it does not exist yet on return.
+void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
+{
+	R5_PendingShot shot;
+	shot.take = true;
+	shot.has_name = true;
+	xr_strcpy(shot.name, sizeof(shot.name), path);
+	shot.dimensions = dimensions;
+	shot.encoding = encoding;
+	r5_screenshot_queue(shot);
+}
+
+//	The capture behind TakeScreenshot. Main thread only, with a current mirror.
 //
 //	Encoding contract: R4 clamps `encoding` into [eDXE_A8R8G8B8, eDXE_DXT5] BEFORE its switch, and
 //	eDXE_BC7 (=3) is outside that range (eDXE_DXT5=2), so a BC7 request downgrades to eDXE_DXT5/BC5
 //	and R4's `case eDXE_BC7:` block is dead. The clamp is matched, not fixed. R4's destination for
 //	eDXE_DXT5 is DXGI_FORMAT_BC5_UNORM (R and G only), see r5_bc5_encode_block.
-void CRender::TakeScreenshot(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
+void CRender::TakeScreenshotImpl(LPCSTR path, Fvector2 dimensions, DxEncoding encoding)
 {
-	if (!r5_screenshot_mirror_is_current())
-	{
-		//	Not mirroring this frame: queue the request, End() records the copy.
-		R5_PendingShot shot;
-		shot.take = true;
-		shot.has_name = true;
-		xr_strcpy(shot.name, sizeof(shot.name), path);
-		shot.dimensions = dimensions;
-		shot.encoding = encoding;
-		s_pending_shots.push_back(shot);
-		return;
-	}
-
 	xr_vector<u8> bgra;
 	u32 sw = 0, sh = 0, src_frame = 0;
 	bool hdr10 = false;
