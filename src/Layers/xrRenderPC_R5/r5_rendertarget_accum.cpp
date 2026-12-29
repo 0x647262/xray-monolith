@@ -1275,6 +1275,7 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 			++af.n_dropped_zero_caster;
 		}
 	}
+	r5_point_casters_release();
 
 	//	render_point_smap's scope(s) replaced this one: reopened ONCE for all six faces, not per face,
 	//	since nothing draws into rt_Accumulator between faces. The same load-not-clear / VS-restore /
