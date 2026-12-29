@@ -272,11 +272,9 @@ public:
 			m_indirect_built = 0;
 			//	R4's set_active(true) -> spatial_move() also zeroes m_moving_frames for a SPOT (light.cpp); a POINT's omnipart children
 			//	are independent light* objects R4 never touches on the parent's activation, so only slot 0 (the spot walk's own slot)
-			//	resets here and POINT face slots are untouched. Counts as 1 of the 6 m_static_caster_frames slots per event.
+			//	resets here and POINT face slots are untouched.
 			if (SPOT == m_type)
 			{
-				if (RenderDebug::Enabled())
-					++g_r5_br_reset_spot_activate;
 				m_static_caster_frames[0] = 0;
 			}
 		}
@@ -285,7 +283,7 @@ public:
 	virtual bool get_active() { return m_active; }
 	//	R4's set_shadow(true) on a POINT deletes and recreates all six omnipart children (light.cpp): fresh light* objects, fresh
 	//	settle counters. Only the off->on transition gets fresh casters; repeated true and a SPOT's own toggle (no omnipart
-	//	children) leave the cache untouched. Counts as all 6 m_static_caster_frames slots per event.
+	//	children) leave the cache untouched.
 	virtual void set_shadow(bool b)
 	{
 		//	A shadow toggle changes whether the light is queried at all (R4 recreates the omnipart children on it), so older state
@@ -294,8 +292,6 @@ public:
 			occq_reset();
 		if (b && !m_shadow && POINT == m_type)
 		{
-			if (RenderDebug::Enabled())
-				++g_r5_br_reset_point_shadow;
 			for (u8& f : m_static_caster_frames) f = 0;
 		}
 		m_shadow = b;
@@ -399,8 +395,6 @@ public:
 		if (stored_position.similar(P, eps))
 			return;
 		//	A real move resets all 6 m_static_caster_frames slots.
-		if (RenderDebug::Enabled())
-			++g_r5_br_reset_position;
 		for (u8& f : m_static_caster_frames) f = 0;
 		m_indirect_built = 0;
 		stored_position.set(P);
@@ -411,12 +405,10 @@ public:
 	{
 		//	R4's eps-gate (xrRender/light.cpp): the dot test reads the old stored direction against the raw incoming D and, on a
 		//	real change, gates both the caster-frame reset and spatial_move()'s registration-sphere refresh (a SPOT's sphere is
-		//	position+direction*R), so a sub-epsilon rotation must not re-seed m_light_sectors. Counted as its own cause.
+		//	position+direction*R), so a sub-epsilon rotation must not re-seed m_light_sectors.
 		//	m_smap_sector_dirty stays unconditional below (see its field comment).
 		if (!fsimilar(1.f, stored_direction.dotproduct(D), eps))
 		{
-			if (RenderDebug::Enabled())
-				++g_r5_br_reset_rotation;
 			for (u8& f : m_static_caster_frames) f = 0;
 			m_indirect_built = 0;
 			m_light_sectors_dirty = true;
@@ -440,8 +432,6 @@ public:
 		if (fsimilar(stored_cone, angle))
 			return;
 		//	A real move resets all 6 m_static_caster_frames slots.
-		if (RenderDebug::Enabled())
-			++g_r5_br_reset_cone;
 		for (u8& f : m_static_caster_frames) f = 0;
 		m_indirect_built = 0;
 		stored_cone = angle;
@@ -453,8 +443,6 @@ public:
 		if (fsimilar(stored_range, R, eps))
 			return;
 		//	A real move resets all 6 m_static_caster_frames slots.
-		if (RenderDebug::Enabled())
-			++g_r5_br_reset_range;
 		for (u8& f : m_static_caster_frames) f = 0;
 		m_indirect_built = 0;
 		stored_range = R;
@@ -539,10 +527,6 @@ public:
 	{
 		if (!get_hud_mode() || m_hud_xformed)
 			return;
-		//	Denominator for g_r5_hud_basis_resets: counted after the two early returns, so it is exactly the population that can
-		//	reach that gate. RenderDebug::Enabled() is read at the site, never cached.
-		if (RenderDebug::Enabled())
-			++g_r5_hud_basis_applies;
 		m_hud_saved_position = stored_position;
 		m_hud_saved_direction = stored_direction;
 		m_hud_saved_right = stored_right;
@@ -563,10 +547,6 @@ public:
 		    !m_hud_world_direction.similar(stored_direction, EPS) ||
 		    !m_hud_world_right.similar(stored_right, EPS))
 		{
-			//	The one cause-attributed reset count: only this branch means the basis-move gate fired. The walk-site counters in
-			//	r5_smap_static.cpp cannot separate this cause from an eps-gated setter or a sector-generation change.
-			if (RenderDebug::Enabled())
-				++g_r5_hud_basis_resets;
 			for (u8& f : m_static_caster_frames) f = 0;
 			m_smap_sector_dirty = true;
 			m_light_sectors_dirty = true;
