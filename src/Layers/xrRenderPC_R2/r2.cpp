@@ -438,6 +438,9 @@ void CRender::OnFrame()
 			details_reload(Details);
 	}
 
+	if (Details)
+		Details->StartUnpack();
+
 	{
 		//Lights Delete queue
 		for (light*L:v_all_lights_dque)

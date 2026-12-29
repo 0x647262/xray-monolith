@@ -278,6 +278,7 @@ public:
 
 	void cache_Initialize();
 	void cache_Update(int sx, int sz, Fvector& view, int limit);
+	void cache_UpdateAt(Fvector view);
 	void cache_Task(int gx, int gz, Slot* D);
 	Slot* cache_Query(int sx, int sz);
 	void cache_Decompress(Slot* D);
@@ -296,7 +297,10 @@ public:
 	/// MT stuff
 	u32 m_frame_calc;
 	xr_atomic_u32 m_frame_rendered;
+	u32 m_frame_unpacked; // last frame the slots were unpacked for, under m_mt_calc_guard
 	xrCriticalSection m_mt_calc_guard;
+	xr_task_group m_unpack_task; // own group: a task of the device's group can reach Unload and would wait for itself
+	void StartUnpack();
 	void __stdcall MT_CALC();
 
 	CDetailManager();

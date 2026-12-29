@@ -95,6 +95,7 @@ CDetailManager::CDetailManager()
 
     m_frame_calc = 0;
     m_frame_rendered.store(0, std::memory_order_relaxed);
+    m_frame_unpacked = 0;
 
 #ifdef DETAIL_RADIUS
 	// KD: variable detail radius
@@ -271,6 +272,9 @@ void CDetailManager::Load()
 #endif
 void CDetailManager::Unload()
 {
+	// The unpack task uses what is freed below.
+	m_unpack_task.wait();
+
 	auto I = std::find(Device.seqParallelRender.begin(), Device.seqParallelRender.end(), xr_make_delegate(this, &CDetailManager::MT_CALC));
 
 	if (I != Device.seqParallelRender.end())
@@ -536,6 +540,45 @@ void CDetailManager::Render()
 	m_frame_rendered.store(RDEVICE.dwFrame, std::memory_order_release);
 }
 
+void CDetailManager::cache_UpdateAt(Fvector view)
+{
+	PROF_EVENT("details_unpack", PROF_CAT(Visibility));
+	const int s_x = iFloor(view.x / dm_slot_size + .5f);
+	const int s_z = iFloor(view.z / dm_slot_size + .5f);
+
+	RDEVICE.Statistic->RenderDUMP_DT_Cache.Begin();
+	cache_Update(s_x, s_z, view, dm_max_decompress);
+	RDEVICE.Statistic->RenderDUMP_DT_Cache.End();
+}
+
+#ifndef _EDITOR
+void CDetailManager::StartUnpack()
+{
+	// No unpack task may outlive its frame, and waiting keeps the group's list of finished tasks short.
+	m_unpack_task.wait();
+
+	if (0 == dtSlots) return;
+	if (!psDeviceFlags.is(rsDetails)) return;
+	if (!ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC)) return;
+
+	const u32 frame = RDEVICE.dwFrame;
+	if (m_frame_rendered.load(std::memory_order_acquire) + 1 != frame) return;
+
+	// Copied now: the saved camera is overwritten before this frame is drawn.
+	const Fvector view = RDEVICE.vCameraPosition_saved;
+	m_unpack_task.run([this, frame, view]()
+	{
+		xrCriticalSectionGuard guard(m_mt_calc_guard);
+
+		// MT_CALC already unpacked this frame, and its slots may be being drawn.
+		if (m_frame_unpacked == frame) return;
+
+		cache_UpdateAt(view);
+		m_frame_unpacked = frame;
+	});
+}
+#endif
+
 void __stdcall CDetailManager::MT_CALC()
 {
 	PROF_EVENT("MT_CALC details", PROF_CAT(Visibility));
@@ -554,14 +597,9 @@ void __stdcall CDetailManager::MT_CALC()
 	if (frame_calc != current_frame && (frame_rendered + 1) == current_frame)
 	{
 		PROF_EVENT("details_cache_update", PROF_CAT(Visibility));
-		Fvector EYE = RDEVICE.vCameraPosition_saved;
-
-		int s_x = iFloor(EYE.x / dm_slot_size + .5f);
-		int s_z = iFloor(EYE.z / dm_slot_size + .5f);
-
-		RDEVICE.Statistic->RenderDUMP_DT_Cache.Begin();
-		cache_Update(s_x, s_z, EYE, dm_max_decompress);
-		RDEVICE.Statistic->RenderDUMP_DT_Cache.End();
+		if (m_frame_unpacked != current_frame)
+			cache_UpdateAt(RDEVICE.vCameraPosition_saved);
+		m_frame_unpacked = current_frame;
 
 #ifndef _EDITOR
 		RImplementation.HOM.MT_RENDER();
