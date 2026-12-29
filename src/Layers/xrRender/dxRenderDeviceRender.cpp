@@ -690,6 +690,7 @@ void dxRenderDeviceRender::End()
     }
     if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)
     {
+        PROF_EVENT("Present", PROF_CAT(Wait));
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
         const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
@@ -711,6 +712,7 @@ void dxRenderDeviceRender::End()
 
     if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)
     {
+        PROF_EVENT("Present", PROF_CAT(Wait));
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
         HW.pDevice->Present(NULL, NULL, NULL, NULL);
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
