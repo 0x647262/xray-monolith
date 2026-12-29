@@ -81,6 +81,9 @@ const char* VK_TexelBuffer::Create(u32 rows, bool uint_rows, bool storage, bool 
 	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	VmaAllocationCreateInfo aci{};
 	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	// counts only when the buffer gets memory of its own, as one over half a block does: 0.5 as in a shared
+	// block, not the default 0 that the driver pages out first
+	aci.priority = 0.5f;
 
 	VkBuffer new_buffer = VK_NULL_HANDLE;
 	VmaAllocation new_alloc = VK_NULL_HANDLE;
