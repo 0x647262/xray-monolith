@@ -108,7 +108,8 @@ struct R5ProfPhase
 	VkCommandBuffer cmd;
 	ICF explicit R5ProfPhase(u32 i) : cpu_zone(r5_phase_srcloc(i)), cmd(VK_NULL_HANDLE)
 	{
-		if (FrameLoopVK.m_frame_valid)
+		//	hom rasterises on the CPU and records nothing, so it has no GPU zone.
+		if (R5P_hom != i && FrameLoopVK.m_frame_valid)
 		{
 			cmd = FrameLoopVK.current().cmd;
 			vkGpuProfiler::EnterPhase(cmd, i, r5_phase_name(i), r5_phase_color(i));

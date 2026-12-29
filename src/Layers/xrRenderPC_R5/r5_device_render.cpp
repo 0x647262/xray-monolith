@@ -1343,6 +1343,7 @@ public:
 			PROF_PLOT_CONFIG("VK/VRAM Usage", PlotFormat::Memory, false, true, 0);
 			PROF_PLOT_CONFIG("VK/VRAM Target", PlotFormat::Memory, true, false, 0);
 			PROF_PLOT_CONFIG("VK/VRAM Raw Budget", PlotFormat::Memory, true, false, 0);
+			PROF_PLOT_CONFIG("VK/Texture RAM Parked", PlotFormat::Memory, false, true, 0);
 			PROF_PLOT_CONFIG("second viewport frame", PlotFormat::Number, true, false, 0);
 			PROF_PLOT_CONFIG("draws", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("polys", PlotFormat::Number, false, true, 0);
@@ -1456,6 +1457,11 @@ public:
 			PROF_PLOT_MEM("VK/Staging Capacity", staging_current);
 		}
 		PROF_PLOT_MEM("VK/Staging Uploaded", staging_uploaded);
+		//	Texture payloads loaded and not yet created on the GPU.
+		u32 parked_count = 0;
+		u64 parked_bytes = 0;
+		r5_ram_payload_snapshot(parked_count, parked_bytes);
+		PROF_PLOT_MEM("VK/Texture RAM Parked", parked_bytes);
 		VK_ResidencyTelemetry rt;
 		r5_vk_residency_telemetry(rt);
 		PROF_PLOT("VK/Residency Pending Workers", rt.pending_worker_textures);
