@@ -935,9 +935,11 @@ void CRender::render_volumetrics_bloom()
 	//	ps_ssfx_motionblur.y > 0) { phase_ssfx_motion_blur(); }`): immediately after fog scattering, before
 	//	R4's own blur-pyramid rebuild. R4 has no legacy-vs-SSFX motion-blur arbitration (see
 	//	phase_ssfx_motion_blur in r5_rendertarget.cpp), and this port does not invent one.
+	//	R4 also blurs second-viewport frames. The motion vectors of such a frame are measured against the main camera
+	//	of the frame before, so the change of zoom counts as motion and can blur the scope image even at rest.
 	{
 		R5_PHASE(R5P_ssfx_mblur);
-		if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0.f)
+		if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0.f && !m_svp_frame)
 			Target->phase_ssfx_motion_blur();
 	}
 }
