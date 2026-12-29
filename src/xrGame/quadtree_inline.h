@@ -150,11 +150,9 @@ IC _object_type*CSQuadTree::find(const Fvector& position) const
 TEMPLATE_SPECIALIZATION
 IC void CSQuadTree::nearest(const Fvector& position, float radius, xr_vector<_object_type*>& objects, bool clear) const
 {
-	START_PROFILE("Covers/nearest", PROF_CAT(Navigation))
-		if (clear)
-			objects.clear();
-		nearest(position, radius, objects, m_root, m_center, m_radius, 0);
-	STOP_PROFILE
+	if (clear)
+		objects.clear();
+	nearest(position, radius, objects, m_root, m_center, m_radius, 0);
 }
 
 TEMPLATE_SPECIALIZATION

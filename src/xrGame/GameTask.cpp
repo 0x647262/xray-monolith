@@ -148,7 +148,6 @@ ETaskState CGameTask::UpdateState()
 		}
 	}
 	{
-		PROF_EVENT("check fail infos", PROF_CAT(GameLogic));
 		if (CheckInfo(m_failInfos))
 			return eTaskStateFail;
 	}
@@ -158,7 +157,6 @@ ETaskState CGameTask::UpdateState()
 			return eTaskStateFail;
 	}
 	{
-		PROF_EVENT("check complete infos", PROF_CAT(GameLogic));
 		if (CheckInfo(m_completeInfos))
 			return eTaskStateCompleted;
 	}
