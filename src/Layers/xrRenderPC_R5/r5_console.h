@@ -19,11 +19,9 @@ extern int r__vk_prewarm_ms;
 //	1 packs shadowed spot lights into one shadow-map atlas per pass, as R4 does; 0 renders one light per pass.
 //	Read once per frame.
 extern int r__vk_spot_atlas_pack;
-//	rt_Depth rests in a read-only depth layout between scopes: 0 off, 1 on (default), 2 audit only (renders as
-//	0 and, with -vkdebug, logs every pass/shader that would write depth in a read-only scope). Read when the
-//	render targets are created, so a change needs a restart. Troubleshooting a depth problem on R5: compare
-//	0 and 1 at the same spot, then run 2 with -vkdebug and 1 with -vkvalidate; the log lines to look for
-//	start with "VK depth_ro:" (VK_RenderScope::LogDepthRoWrite, UpgradeDepthToWrite, NoteDepthRoCensus).
+//	rt_Depth rests in a read-only depth layout between scopes: 0 off, 1 on (default). Read when the render targets are
+//	created, so a change needs a restart. Troubleshooting a depth problem on R5: compare 0 and 1 at the same spot,
+//	then run 1 with -vkvalidate -vkdebug; the log lines to look for start with "VK depth_ro:".
 extern int r__vk_depth_ro;
 //	Major version of the FSR upscaler, 3 (default) or 4. Applies at the next upscaled frame, no restart. FSR 4
 //	needs an AMD card that runs it; 3 stands in elsewhere, and the log line "FSR: version ..." says which is used.

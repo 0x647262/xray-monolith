@@ -282,7 +282,6 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 	}
 	m_zb = VK_NULL_HANDLE;
 	m_zb_read = FALSE;
-	m_zb_audit_read = FALSE;
 	//	No pass samples the frame target.
 	memset(m_bound, 0, sizeof(m_bound));
 	m_depth_format = VK_FORMAT_UNDEFINED;
@@ -357,12 +356,10 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	}
 
 	//	What the depth is opened for. Read-only needs the opted-in target, no armed depth clear (a clear load
-	//	op is illegal in a read-only layout) and no upgrade of this view earlier in the frame. In audit mode
-	//	nothing resolves to Read, `audit_read` records what would have.
+	//	op is illegal in a read-only layout) and no upgrade of this view earlier in the frame.
 	const bool clearing = zb && m_clear_depth_next;
 	const bool denied = zb && zb == m_ro_denied_view && m_ro_denied_frame == Device.dwFrame;
 	const VK_DepthUse use = vk_depth::Resolve(RenderTargetsVK.DepthReadRest(zb), zb_use, clearing, denied);
-	const BOOL audit_read = (2 == m_ro_mode && zb && VK_DepthUse::Read == zb_use && !clearing && !denied);
 
 	//	Same attachment set as the open scope: nothing to do. The check is worth it: set_RT/set_ZB fire per
 	//	pass and most passes rebind what is already there, and a needless scope restart would break every load
@@ -378,7 +375,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		//	A discard request cannot apply mid-scope (the contents are live), and
 		//	left armed it would wipe the NEXT, unrelated open - drop it.
 		(void)FrameLoopVK.TakeDiscardNextOpen();
-		m_zb_audit_read = audit_read;
 		return;
 	}
 	m_layers = use_layers;
@@ -427,10 +423,8 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 		m_rt[i] = rt[i];
 	m_zb = zb;
 	m_zb_read = zb && info[4].depth_read;
-	m_zb_audit_read = audit_read;
 	for (u32 i = 0; i < VK_RenderTargets::k_scope_slots; ++i)
 		m_bound[i] = info[i].image;
-	m_audit_counted = FALSE;
 
 	//	Slot indices are preserved, never compacted: pColorAttachments[X] maps to fragment-shader Location X,
 	//	so compacting a null slot 1 would land a shader's SV_Target2 write on physical index 1 and silently
@@ -573,27 +567,6 @@ void VK_RenderScope::Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageVi
 	NoteDepthRoCensus();
 }
 
-BOOL VK_RenderScope::OnDepthWriteDraw(VkCommandBuffer cmd, LPCSTR shader)
-{
-	if (m_zb_read)
-		return UpgradeDepthToWrite(cmd, shader);
-
-	//	Audit: the upgrade would have happened here. The census counts one per scope open (what a real
-	//	upgrade would cost: it leaves the scope writable, so the later draws of that scope never ask), but the
-	//	scope stays watched, so every distinct shader that writes depth in it is still listed in the log. The
-	//	view is not denied, so every later declaration this frame is listed too.
-	if (!m_audit_counted)
-	{
-		m_audit_counted = TRUE;
-		char label[64];
-		_snprintf_s(label, sizeof(label), _TRUNCATE, "%s/%s", PassName() ? PassName() : "?", shader ? shader : "?");
-		if (u32* n = RoSlot(m_ro_audit, label))
-			++*n;
-	}
-	LogDepthRoWrite(shader, TRUE);
-	return TRUE;
-}
-
 //	The slot counting `label` in `table`, claimed on first use; null when the table is full.
 u32* VK_RenderScope::RoSlot(RoPassCount* table, const char* label)
 {
@@ -610,7 +583,7 @@ u32* VK_RenderScope::RoSlot(RoPassCount* table, const char* label)
 	return nullptr;
 }
 
-void VK_RenderScope::LogDepthRoWrite(LPCSTR shader, BOOL audit)
+void VK_RenderScope::LogDepthRoWrite(LPCSTR shader)
 {
 	if (!RenderDebug::Enabled())
 		return;
@@ -623,9 +596,9 @@ void VK_RenderScope::LogDepthRoWrite(LPCSTR shader, BOOL audit)
 		return;
 	*seen = 1;
 	RendererLog(ELogCategory::Debug, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-	    "VK depth_ro: scope '%s' declared depth read-only, draw '%s' writes depth - %s writable for the rest of "
-	    "the frame",
-	    pass ? pass : "?", shader ? shader : "?", audit ? "audit only, would reopen" : "reopened");
+	    "VK depth_ro: scope '%s' declared depth read-only, draw '%s' writes depth - reopened writable for the rest "
+	    "of the frame",
+	    pass ? pass : "?", shader ? shader : "?");
 }
 
 BOOL VK_RenderScope::UpgradeDepthToWrite(VkCommandBuffer cmd, LPCSTR shader)
@@ -649,7 +622,7 @@ BOOL VK_RenderScope::UpgradeDepthToWrite(VkCommandBuffer cmd, LPCSTR shader)
 		return FALSE;
 	}
 
-	LogDepthRoWrite(shader, FALSE);
+	LogDepthRoWrite(shader);
 
 	const LPCSTR pass_name = m_pass_name;
 	const LPCSTR armed_by = m_clear_armed_by;
@@ -674,27 +647,11 @@ void VK_RenderScope::NoteDepthRoCensus()
 	if (!RenderDebug::Enabled() || !RenderDebug::Throttled(s_last_report_ms, 5000))
 		return;
 
-	char would[1024];
-	would[0] = 0;
-	size_t len = 0;
-	for (const RoPassCount& e : m_ro_audit)
-	{
-		if (0 == e.name[0])
-			break;
-		const int w = _snprintf_s(would + len, sizeof(would) - len, _TRUNCATE, " %s:%u", e.name, e.count);
-		if (w < 0)
-			break;
-		len += size_t(w);
-	}
 	const u32 frames = _max(1u, Device.dwFrame - m_ro_census_frame);
 	const u32 barriers = RenderTargetsVK.DepthLayoutBarriers(TRUE);
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-	    "VK depth_ro: mode %d | scene depth opens read %u write %u | upgrades %u | would-upgrade%s | "
-	    "depth layout barriers %.1f/frame",
-	    m_ro_mode, m_ro_read_opens, m_ro_write_opens, m_ro_upgrades, len ? would : " none",
-	    double(barriers) / double(frames));
+	    "VK depth_ro: mode %d | scene depth opens read %u write %u | upgrades %u | depth layout barriers %.1f/frame",
+	    m_ro_mode, m_ro_read_opens, m_ro_write_opens, m_ro_upgrades, double(barriers) / double(frames));
 	m_ro_read_opens = m_ro_write_opens = m_ro_upgrades = 0;
 	m_ro_census_frame = Device.dwFrame;
-	for (RoPassCount& e : m_ro_audit)
-		e = RoPassCount{};
 }
