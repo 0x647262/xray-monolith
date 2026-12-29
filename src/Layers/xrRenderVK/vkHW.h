@@ -463,7 +463,8 @@ public:
 	// VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT and
 	// VmaAllocationCreateInfo::priority applies to DEDICATED allocations (shared
 	// blocks keep VMA's 0.5); the tiers are r5_rt_memory_priority (render
-	// targets) and r5_priority_for_tier (textures).
+	// targets) and r5_priority_for_tier (textures). Static and texel buffers
+	// keep 0.5, and the per-frame rings use 1.0.
 	//
 	// VK_EXT_pageable_device_local_memory is enabled only together with
 	// ext_memory_priority (the spec requires it). ext_memory_priority may be TRUE

@@ -59,6 +59,9 @@ HRESULT r5_create_static_buffer(R5_Buffer** out, const void* data, CStreamReader
 	//	(drivers cap it around 4096) on a modpack with thousands of models, each with a vertex and an
 	//	index buffer. Sub-allocating from VMA's blocks is the point of using VMA.
 	aci.flags = 0;
+	//	Counts only when the buffer gets memory of its own, as one over half a block does: 0.5 as in a
+	//	shared block, not the default 0 that the driver pages out first.
+	aci.priority = 0.5f;
 
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VmaAllocation alloc = VK_NULL_HANDLE;

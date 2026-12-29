@@ -1936,11 +1936,15 @@ BOOL VK_HW::CreateDeviceAllocator(DeviceCreateState& s)
 	aci.device = device;
 	aci.instance = instance;
 	aci.vulkanApiVersion = VK_API_VERSION_1_3;
+	//	The driver's allocation cost grows with the size, and the thread that needs a new block waits for it,
+	//	the render thread included when it creates a texture. VMA's default of 256 MB can take over 10 ms.
+	aci.preferredLargeHeapBlockSize = 32ull << 20;
 	if (s.have_budget)
 		aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 	//	VK_EXT_memory_priority only, independent of the pageable half: VMA uses this flag to pass
 	//	VkMemoryPriorityAllocateInfoEXT at allocation time, honouring VmaAllocationCreateInfo::priority for
-	//	dedicated allocations only. Render targets, textures and the per-frame rings set their priorities.
+	//	dedicated allocations only. Render targets, textures, static and texel buffers and the per-frame
+	//	rings set their priorities.
 	if (ext_memory_priority)
 		aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
 	u64 real_heap_size = 0;

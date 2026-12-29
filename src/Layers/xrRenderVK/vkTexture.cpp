@@ -254,8 +254,9 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 	if (VK_SUCCESS == res)
 		return res;
 
-	// A forced dedicated allocation bypasses VMA's shared-block fallback. Retry device-local
-	// suballocation before treating the failure as true heap exhaustion and trying host memory.
+	// The dedicated attempt also fails when it would pass the budget. In this retry VMA may still give the
+	// image memory of its own, without a budget check: an image over half a block gets that before the shared
+	// blocks are searched, and one larger than a block never fits them.
 	if (prefer_dedicated)
 	{
 		aci.flags &= ~VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
