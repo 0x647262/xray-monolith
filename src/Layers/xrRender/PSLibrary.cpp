@@ -153,6 +153,13 @@ bool CPSLibrary::Load2()
     FS.update_path(_path, "$game_particles$", "");
 
     FS.file_list(files, _path, FS_ListFiles, "*.pe,*.pg");
+    if (files.empty())
+    {
+        Msg("! No particle files (*.pe, *.pg) in '%s', nothing was imported", _path);
+        return false;
+    }
+
+    OnDestroy();
 
 #ifdef _EDITOR
     SPBItem* pb = NULL;
@@ -413,6 +420,12 @@ bool CPSLibrary::Save()
 
 bool CPSLibrary::Save2()
 {
+    if (m_PEDs.empty() && m_PGDs.empty())
+    {
+        Msg("! The particle library is empty, nothing was exported and no particle files were deleted");
+        return false;
+    }
+
     FS.dir_delete("$game_particles$", "", TRUE);
     string_path fn;
     for (PS::PEDIt it = m_PEDs.begin(); it != m_PEDs.end(); ++it)
