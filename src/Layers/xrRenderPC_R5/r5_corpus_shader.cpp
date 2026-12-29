@@ -17,8 +17,8 @@
 // through CBlender_Compile::ApplyStandardMapping reuses the engine's one name->handler
 // registry (the static list plus DEV's per-renderer setup list) instead of growing a second.
 
-// RenderDebug::Enabled() invariant, declared in r5_corpus_shader.h: a reflected name the
-// standard mapping owns must carry a handler by the time its table is complete. A null
+// RenderDebug::Enabled() invariant, declared in r5_corpus_shader.h: a name the standard
+// mapping owns and some stage reads must carry a handler by the time its table is complete. A null
 // handler is a silent defect on screen (stale matrices from m_inv_V, a wrong NDC map from
 // screen_res, a collapsed view-space reconstruction from pos_decompression_params), so it
 // is named at load time.
@@ -36,7 +36,7 @@ u32 r5_verify_standard_binders(R_constant_table& table, LPCSTR who)
 	for (LPCSTR name : required)
 	{
 		const R_constant* C = table.get(name);
-		if (!C || C->handler)
+		if (!C || !C->used || C->handler)
 			continue;
 		++violations;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -360,8 +360,8 @@ bool r5_corpus_shader_load(LPCSTR name, LPCSTR ext, LPCSTR target, u32 stage,
 	if (ok)
 	{
 		//	Attach the standard handlers (as R4 does before publishing a constant table) to
-		//	every name this stage merged in and every name an earlier stage merged into the
-		//	same table; names an earlier stage already bound keep their handler.
+		//	every name a stage reflected into this table so far reads, including a name an earlier
+		//	stage only declared and this one reads; names already bound keep their handler.
 		r5_attach_standard_binders(table);
 	}
 	else

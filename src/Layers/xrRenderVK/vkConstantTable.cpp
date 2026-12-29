@@ -344,6 +344,11 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
         // buffer index rides in the high bits; get_load() masks them off
         const u32 dest = stageFlag | (blk.index << cb_shift);
 
+        //	SPIRV-Reflect marks members by access chain alone, and -O3 drops a block nothing references. A block that
+        //	is here with no chain into it is therefore loaded or passed whole (only ConstantBuffer<T> can name one), and
+        //	every member counts as read: an unread constant gets no handler.
+        const bool read_whole = 0 != (ubo->block.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
+
         for (u32 mi = 0; mi < ubo->block.member_count; ++mi)
         {
             const SpvReflectBlockVariable& m = ubo->block.members[mi];
@@ -361,7 +366,7 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             stage.members.push_back(cm);
 
             // Populate R_constant_table, matching R4's parseConstants path.
-            const bool used = 0 == (m.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
+            const bool used = read_whole || 0 == (m.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
             R_constant* C = r5_find_constant(table, cm.name);
             if (!C)
             {
