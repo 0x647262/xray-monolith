@@ -77,6 +77,9 @@ static const Fvector r5_point_face_up[6] = {
 //	wedge boundary: dark/bright rays converging on every shadowed point light, worst while the light moves. Both
 //	renderers mount the same corpus, so R4's calibrated 0.3f applies. The camera-cull frustum below is built from
 //	the same widened matrix, so the caster set widens with the map.
+static constexpr float r5_point_wedge_margin = 0.3f;
+static float r5_point_far_plane(const CLight_R5* L) { return _max(L->get_range(), 1.f) + EPS_S; }
+
 void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum& frustum,
                                 Fvector& out_center, float& out_radius)
 {
@@ -89,10 +92,9 @@ void CRender::build_point_xform(CLight_R5* L, u32 face, Fmatrix& xform, CFrustum
 	V.build_camera_dir(pos, dir, up);
 	//	R4's OMNIPART tan_shift (light.cpp xform_calc); see the comment above for why the margin is a sampling
 	//	requirement, not a float-precision allowance.
-	const float wedge_margin = 0.3f;
-	const float far_plane = _max(L->get_range(), 1.f) + EPS_S;
+	const float far_plane = r5_point_far_plane(L);
 	const float near_plane = _max(L->get_virtual_size(), 0.01f); // see build_spot_xform's own note above
-	P.build_projection(PI_DIV_2 + wedge_margin, 1.f, near_plane, far_plane);
+	P.build_projection(PI_DIV_2 + r5_point_wedge_margin, 1.f, near_plane, far_plane);
 	xform.mul(P, V);
 	frustum.CreateFromMatrix(xform, FRUSTUM_P_LRTB | FRUSTUM_P_FAR); // no near plane: see build_spot_xform
 
@@ -225,7 +227,40 @@ u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
 // render-scope leak; `who` identifies the light class in that diagnostic. Both local-light callers run uncapped.
 static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
                                     const Fmatrix& out_xform, u32& considered,
-                                    u32& draws, ref_rt& zb_target, LPCSTR who, const R5SmapRect* tile);
+                                    u32& draws, ref_rt& zb_target, LPCSTR who, bool point, const R5SmapRect* tile);
+
+//	The moving objects near one point light, searched at its first rendered face and shared by the others: each face
+//	still tests every sphere against its own frustum. The spheres are copies, so an object that moves meanwhile lies
+//	on the same side of a seam for both of its faces. Objects are destroyed only between frames, on the thread that
+//	renders, so the list may outlive one face. accum_point_shadow_walk releases it after the light's last face.
+struct R5PointCaster
+{
+	ISpatialShared spatial;
+	Fvector P;
+	float R;
+};
+static xr_vector<R5PointCaster> s_point_casters;
+static bool s_point_casters_gathered = false;
+
+//	The box holds all six face frusta: a face reaches the far plane along its axis and, being wider than 90 degrees,
+//	farther than that to its sides.
+static void r5_gather_point_casters(const CLight_R5* L)
+{
+	static xr_vector<ISpatialShared> s_found;
+	const float reach = r5_point_far_plane(L) * tanf(0.5f * (PI_DIV_2 + r5_point_wedge_margin));
+	g_SpatialSpace->q_sphere(s_found, ISpatial_DB::O_ORDERED, STYPE_RENDERABLE | STYPE_RENDERABLESHADOW,
+	                         L->get_position(), reach);
+	for (ISpatialShared& s : s_found)
+		s_point_casters.push_back({s, s->spatial.sphere.P, s->spatial.sphere.R});
+	s_found.clear();
+	s_point_casters_gathered = true;
+}
+
+void r5_point_casters_release()
+{
+	s_point_casters.clear();
+	s_point_casters_gathered = false;
+}
 
 // File-local grass/detail shadow arms. Their gates are independent of the dynamic caster walk and their callers
 // run uncapped.
@@ -402,7 +437,7 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 	//	either way.
 	m_smap_tsh_collect = true;
 	r5_render_smap_dynamic(L, F, out_xform, considered, draws,
-	                      Target->rt_spot_smap, "spot", &tile);
+	                      Target->rt_spot_smap, "spot", false, &tile);
 	m_smap_tsh_collect = false;
 	//	R4's sorted drain, in R4's own slot. These casters are the dynamic walk's output, so their draws fold into the
 	//	dynamic subtotal below rather than a third category.
@@ -472,12 +507,13 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 //	this is the dynamic walk (r_dsgraph_capture_dynamic, lights_render.cpp), which R4 re-walks fresh for every
 //	shadowed light every frame (it sits outside the `if (m_moving_frames<32u)` branch that gates the static walk).
 //	The static half of the same considered/draws pair is cached in render_smap_static_cached. `zb_target` lets this
-//	shared walk serve spot and point maps; `who` is used only by the scope-leak diagnostic. `tile` is the spot's atlas
+//	shared walk serve spot and point maps; `who` is used only by the scope-leak diagnostic. `point` takes the casters
+//	from the light's one search (r5_gather_point_casters) instead of searching this frustum. `tile` is the spot's atlas
 //	rect (null for a point face, which has no viewport override): a renderable that leaked a scope may also have
 //	cleared the viewport override, so the rect is re-applied after each rebind.
 static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
                                     const Fmatrix& out_xform, u32& considered,
-                                    u32& draws, ref_rt& zb_target, LPCSTR who, const R5SmapRect* tile)
+                                    u32& draws, ref_rt& zb_target, LPCSTR who, bool point, const R5SmapRect* tile)
 {
 	if (!g_SpatialSpace || !psDeviceFlags.test(rsDrawDynamic))
 		return;
@@ -522,8 +558,17 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 	//	sites (spot, point) never run concurrently or reenter each other (a single render-thread walk, one light/face
 	//	fully processed before the next). Always empty on entry: every return past this point clears it explicitly.
 	static xr_vector<ISpatialShared> s_dyn_casters;
-	g_SpatialSpace->q_frustum(s_dyn_casters, ISpatial_DB::O_ORDERED,
-	                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW, F);
+	if (point)
+	{
+		if (!s_point_casters_gathered)
+			r5_gather_point_casters(L);
+		for (R5PointCaster& c : s_point_casters)
+			if (F.testSphere_dirty(c.P, c.R))
+				s_dyn_casters.push_back(c.spatial);
+	}
+	else
+		g_SpatialSpace->q_frustum(s_dyn_casters, ISpatial_DB::O_ORDERED,
+		                          STYPE_RENDERABLE | STYPE_RENDERABLESHADOW, F);
 
 	CObject* ignore = L->get_ignore_object();
 	for (ISpatialShared& s : s_dyn_casters)
@@ -836,7 +881,7 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	m_smap_dyn_forward_seen = false;
 	m_smap_tsh_collect = true;
 	r5_render_smap_dynamic(L, F, out_xform, considered, draws,
-	                      Target->rt_point_smap[face], "point", nullptr);
+	                      Target->rt_point_smap[face], "point", true, nullptr);
 	m_smap_tsh_collect = false;
 	drain_smap_tsh(draws);
 

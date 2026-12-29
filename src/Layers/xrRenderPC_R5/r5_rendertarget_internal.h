@@ -191,6 +191,8 @@ extern u32 g_point_smap_static_considered;
 extern u32 g_point_smap_static_draws;
 extern u32 g_point_smap_static_ssa_rejected;
 extern bool g_point_smap_detail_ran;
+//	Ends one light's use of its moving casters, gathered by its first render_point_smap call.
+void r5_point_casters_release();
 
 //	Defined in r5_sectors.cpp: sector admission branch counters.
 extern u32 g_sector_admission_trivial;
