@@ -2443,7 +2443,7 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 			R5_DRAW_MARK(Push);
 			HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso.layout,
 			                            R5_SET_GRAPHICS_DRAW, push_count, dc.writes + first);
-			R5_DRAW_MARK(Driver);
+			R5_DRAW_MARK(PushCall);
 			vkGpuProfiler::NotePushDescriptor();
 #if XR_PROFILER_ENABLED
 			s_diag_buffer_writes_pushed += push_count;
@@ -2480,7 +2480,7 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 				R5_DRAW_MARK(Push);
 				HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso.layout,
 				                            R5_SET_GRAPHICS_DRAW, dc.write_count, dc.writes);
-				R5_DRAW_MARK(Driver);
+				R5_DRAW_MARK(PushCall);
 				vkGpuProfiler::NotePushDescriptor();
 			}
 			c.DescriptorsRecorded(pso.layout, dc.writes, dc.write_count, buffer_writes);
@@ -2648,6 +2648,7 @@ struct R5_DrawTicks
 };
 
 R5DrawTimer g_r5_draw_timer;
+int r__vk_draw_timer = 0;
 
 static struct
 {
@@ -2686,7 +2687,7 @@ void R5DrawTimer::hit(R5DrawPart part)
 
 void R5DrawTimer::issued()
 {
-	hit(R5DrawPart::Driver);
+	hit(R5DrawPart::DrawCall);
 	++s_draw_timer.open.draws;
 }
 
@@ -2717,7 +2718,7 @@ void R5DrawTimer::end()
 #define R5_DRAW_PART_NAMES(Kind) \
 	{ "R5/Draw " Kind " Front (ns)", "R5/Draw " Kind " Const (ns)", "R5/Draw " Kind " State (ns)", \
 	  "R5/Draw " Kind " Way (ns)", "R5/Draw " Kind " Blocks (ns)", "R5/Draw " Kind " Push (ns)", \
-	  "R5/Draw " Kind " Driver (ns)" }
+	  "R5/Draw " Kind " PushCall (ns)", "R5/Draw " Kind " DrawCall (ns)" }
 
 void r5_draw_timer_frame(bool connected)
 {
@@ -2754,7 +2755,7 @@ void r5_draw_timer_frame(bool connected)
 	s_draw_timer.dropped = 0;
 
 	const u32 next_frame = Device.dwFrame + 1;
-	const u32 mode = connected ? (next_frame >> 6) & 3 : 0;
+	const u32 mode = connected && r__vk_draw_timer ? (next_frame >> 6) & 3 : 0;
 	if (mode != s_draw_timer.mode && (mode & 1))
 	{
 		//	The cost of a mark, with the test in front of it: the best of four runs, as an interrupt only adds.
