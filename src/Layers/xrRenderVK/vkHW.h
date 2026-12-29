@@ -325,19 +325,6 @@ public:
 	BOOL has_custom_border_color_without_format = FALSE;
 	u32 max_custom_border_color_samplers = 0;
 
-	// geometryShader, probed at device creation. No degrade path: the fluid
-	// simulation's base grid pass binds a real geometry-shader module with no
-	// substitute, so r5_device_suitable rejects a device that lacks it before
-	// CreateDevice runs. Stays TRUE; probed and logged so the gate cannot
-	// silently start requesting an unreported feature.
-	BOOL has_geometry_shader = FALSE;
-
-	// samplerAnisotropy: VK_SamplerCache::GetOrCreate enables anisotropic
-	// sampling whenever the console aniso setting is above 1x, with no feature
-	// check (VUID-VkSamplerCreateInfo-anisotropyEnable-01070), so
-	// r5_device_suitable rejects a device that lacks it.
-	BOOL has_sampler_anisotropy = FALSE;
-
 	// fillModeNonSolid. FALSE makes VK_POLYGON_MODE_LINE/POINT illegal
 	// (VUID-VkPipelineRasterizationStateCreateInfo-polygonMode-01507), so every
 	// pipeline must clamp polygonMode to FILL. Non-solid callers exist

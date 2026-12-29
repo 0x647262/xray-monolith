@@ -553,7 +553,7 @@ BOOL r5_accum_mask_init()
 	{
 		//	R4's element-2 state (CBlender_light_occq case 2): no depth test, no cull, no colour,
 		//	stencil ALWAYS with ZERO on every outcome. R4 programs write mask 0x7E when
-		//	o.dx10_msaa is set and 0xFE otherwise; R5 pins o.dx10_msaa FALSE
+		//	o.dx10_msaa is set and 0xFE otherwise; R5 has no MSAA
 		//	(r5_setup_shader_options: no multisample attachment or per-sample pipeline variants),
 		//	so 0xFE is reproduced: every bit but bit 0 goes to zero, geometry keeps its "this is a
 		//	surface" bit, and every marker is retired. An MSAA implementation must follow R4 back

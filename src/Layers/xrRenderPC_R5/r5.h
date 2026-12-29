@@ -103,7 +103,7 @@ struct R5_ShaderOptions
 	u32 smapsize = 2048;
 	BOOL no_ram_textures = FALSE;
 	BOOL fp16_filter = FALSE, fp16_blend = FALSE;
-	BOOL HW_smap = FALSE, HW_smap_PCF = FALSE, HW_smap_FETCH4 = FALSE;
+	BOOL HW_smap = FALSE, HW_smap_PCF = FALSE;
 	BOOL use_branching = FALSE, use_vtf = FALSE;
 	BOOL sjitter = FALSE, Tshadows = FALSE, sunstatic = FALSE;
 	BOOL forceskinw = FALSE, advancedpp = FALSE;
@@ -113,8 +113,7 @@ struct R5_ShaderOptions
 	BOOL ssao_blur_on = FALSE, ssao_half_data = FALSE, ssao_opt_data = FALSE;
 	BOOL ssao_hbao = FALSE, ssao_hdao = FALSE, hbao_vectorized = FALSE;
 
-	BOOL dx10_msaa = FALSE, dx10_msaa_opt = FALSE;
-	u32 dx10_msaa_samples = 1, dx10_msaa_alphatest = 0;
+	u32 dx10_msaa_alphatest = 0;
 
 	BOOL dx10_sm4_1 = FALSE, sm_5 = FALSE;
 	u32 dx10_minmax_sm = 0;
@@ -123,7 +122,7 @@ struct R5_ShaderOptions
 	// file-probe feature flags, as R4 derives them. Engine-side pass gates,
 	// never emitted as preprocessor defines - see the SSFX_* values instead.
 	u32 ssfx_core = 0, ssfx_rain = 0, ssfx_blood = 0, ssfx_branches = 0;
-	u32 ssfx_hud_raindrops = 0, ssfx_ssr = 0, ssfx_terrain = 0, ssfx_volumetric = 0;
+	u32 ssfx_ssr = 0, ssfx_terrain = 0, ssfx_volumetric = 0;
 	u32 ssfx_water = 0, ssfx_ice = 0, ssfx_ao = 0, ssfx_il = 0, ssfx_sss = 0, ssfx_bloom = 0;
 	u32 ssfx_taa = 0, ssfx_fog = 0, ssfx_motionblur = 0, ssfx_motionvectors = 0;
 	u32 ssfx_glass = 0;

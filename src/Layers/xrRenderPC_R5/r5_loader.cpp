@@ -1664,15 +1664,9 @@ static bool r5_shader_has_scene_element(Shader* sh)
 	return sh && (sh->E[SE_R2_NORMAL_HQ]._get() || sh->E[SE_R1_LMODELS]._get());
 }
 
-//	Level transition marker on the profiler timeline; the level folder path from $level$ names the level.
-static void r5_prof_level_msg([[maybe_unused]] const char* what, [[maybe_unused]] u32 color)
-{
-}
-
 void CRender::level_Load(IReader* fs)
 {
 	PROF_EVENT("R5::LevelLoad", PROF_CAT(Streaming));
-	r5_prof_level_msg("R5: level load", 0x58D68D);
 	//	History consumers (legacy mblur, SSFX mblur, TAA) must not reproject
 	//	across a level transition: an m_prev_full surviving from the outgoing
 	//	level would cross-fade into the incoming level's first frames.
@@ -1920,7 +1914,6 @@ void CRender::level_Unload()
 		return;
 	if (!b_loaded)
 		return;
-	r5_prof_level_msg("R5: level unload", 0xF5B74C);
 
 	// Close texture-task admission and drain textures_load_tasks before any teardown below: the Visuals[]
 	// release can drop a material's last ref_texture and destroy a CTexture, and

@@ -142,9 +142,6 @@ struct VK_ResidencyTelemetry
 	// Distinct textures with an in-flight (admitted, not finished) residency worker, manual and auto
 	// combined.
 	u32 pending_worker_textures = 0;
-	// The latest scan's unadmitted demote candidates and unresolved promote deficit (mips).
-	u32 auto_last_demote_backlog = 0;
-	u32 auto_last_promote_backlog = 0;
 };
 void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out);
 

@@ -1049,7 +1049,6 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 		if (VK_SUCCESS == res)
 			state_miss = NoteBuilt(plan, key, info, layout);
 	}
-	vkGpuProfiler::NotePsoBuild();
 	if (out_result)
 		*out_result = res;
 	const bool cache_hit = VK_SUCCESS == res && NoteCreationFeedback(feedback);
@@ -1276,7 +1275,6 @@ VkPipeline VK_PipelineManager::BuildCompute(VkShaderModule cs, VkPipelineLayout 
 		res = vkCreateComputePipelines(HWVK.device, m_pipeline_cache.load(), 1, &cp, nullptr, &pipeline);
 		r5_creation_context_close();
 	}
-	vkGpuProfiler::NotePsoBuild();
 	if (out_result)
 		*out_result = res;
 	if (VK_SUCCESS == res)
@@ -1414,7 +1412,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 		if (it != m_compute_cache.end())
 		{
 			hits.fetch_add(1, std::memory_order_relaxed);
-			vkGpuProfiler::NotePsoHit();
 			return it->second;
 		}
 		if (m_oom_retry_after_ms && ::GetTickCount64() < m_oom_retry_after_ms)
@@ -1528,7 +1525,6 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 		if (it != m_cache.end())
 		{
 			hits.fetch_add(1, std::memory_order_relaxed);
-			vkGpuProfiler::NotePsoHit();
 			return it->second;
 		}
 

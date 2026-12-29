@@ -176,9 +176,6 @@ ref_pass CResourceManager::_CreatePass(const SPass& proto)
 	P->cs = proto.cs;
 	P->constants = proto.constants;
 	P->T = proto.T;
-#ifdef _EDITOR
-	P->M = proto.M;
-#endif
 	P->C = proto.C;
 	bus_count_pass_textures(P, true);
 

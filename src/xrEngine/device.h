@@ -610,7 +610,7 @@ public:
         extern int ps_ssfx_upscaler;
 
 #if RENDER == R_R4
-        // R5 forces o.dx10_msaa = 0 and ignores r3_msaa, so it must not veto upscaling.
+        // R5 has no MSAA and ignores r3_msaa, so it must not veto upscaling.
 #if !defined(USE_VK) && !defined(STATIC_RENDERER_R5)
         extern u32 ps_r3_msaa;
         if (ps_r3_msaa > 0)

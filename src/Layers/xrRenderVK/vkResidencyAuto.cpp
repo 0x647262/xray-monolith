@@ -2275,8 +2275,6 @@ void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out)
 		out.worker_count = r5_vk_residency_worker_count;
 		out.worker_bytes = r5_vk_residency_worker_bytes;
 		out.pending_worker_textures = u32(r5_vk_residency_pending.size());
-		out.auto_last_demote_backlog = s_auto_last_demote_backlog;
-		out.auto_last_promote_backlog = s_auto_last_promote_backlog;
 	}
 }
 

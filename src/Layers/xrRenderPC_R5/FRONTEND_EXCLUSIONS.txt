@@ -171,9 +171,9 @@ Sharing candidates still open
 -----------------------------
 - Spot and point shadow matrices: light.cpp (R4) against build_spot_xform and
   build_point_xform in r5_smap_light.cpp. Needs light.cpp's owner to extract.
-- Sun accumulation hull: r4_rendertarget_accum_direct.cpp against
-  g_sun_hull_corners in r5_rendertarget_sun.cpp (same corner and face table
-  as R_sun_fit.h's clip_corners/clip_facetable).
+- Sun accumulation hull: corners and facetable in r4_rendertarget_accum_direct.cpp
+  against g_sun_hull_corners and g_sun_hull_faces in r5_rendertarget_sun.cpp
+  (the same 8 corners and 16 triangles). Needs that file's owner to extract.
 - Rain shadow fit: r4_R_rain.cpp against render_rain_smap in r5_smap_rain.cpp
   (the same wform/cuboid pattern as the sun).
 - Visibility traversal (CSector::traverse against TraverseSectors): shares the
