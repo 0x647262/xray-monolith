@@ -293,6 +293,7 @@ void CConsole::RemoveCommand(IConsole_Command* cc)
 
 void CConsole::OnFrame()
 {
+    PROF_EVENT("CConsole::OnFrame", PROF_CAT(UI));
     m_editor->on_frame();
 
     if (Device.dwFrame % 10 == 0)
@@ -685,6 +686,91 @@ void CConsole::DrawRect(Frect const& r, u32 color)
     UIRender->PushPoint(r.x1, r.y2, 0.0f, color, 0.0f, 1.0f);
 }
 
+#if XR_PROFILER_ENABLED
+extern xr_string get_modded_exes_version_string();
+
+// The settings a capture is judged by: renderer, threads and field of view. All of them are numbers, switches or fixed
+// words. vid_monitor stays out, because a display can carry the name of its owner
+static bool profiler_reported(LPCSTR command)
+{
+    static LPCSTR const groups[] = {
+        "r_", "r2", "r3", "r4", "rs_", "vid_mode", "ssfx_", "mt_", "renderer", "fov", "hud_fov", "s3ds_"};
+    for (LPCSTR group : groups)
+    {
+        if (0 == strncmp(command, group, xr_strlen(group)))
+            return true;
+    }
+    return false;
+}
+
+// Some renderer commands apply their value again when asked for their status, so the numeric classes are read directly
+static void profiler_status(IConsole_Command* command, IConsole_Command::TStatus& status)
+{
+    status[0] = 0; // some commands leave it untouched
+    if (CCC_Integer* integer = dynamic_cast<CCC_Integer*>(command))
+        integer->CCC_Integer::Status(status);
+    else if (CCC_Float* number = dynamic_cast<CCC_Float*>(command))
+        number->CCC_Float::Status(status);
+    else if (CCC_Vector3* vector = dynamic_cast<CCC_Vector3*>(command))
+        vector->CCC_Vector3::Status(status);
+    else
+        command->Status(status);
+}
+
+void profiler_report_session()
+{
+    if (!Console || !xrProfiler::IsConnected())
+        return;
+
+    // The folder of the exe and the command line can hold a path or a server address, so neither is sent. Tracy itself
+    // puts the Windows user and computer name into every capture
+    string_path exe = {};
+    GetModuleFileNameA(nullptr, exe, sizeof(exe) - 1);
+    LPCSTR const name = strrchr(exe, '\\');
+    xr_string text = "session: ";
+    text += name ? name + 1 : exe;
+    text += " ";
+    text += get_modded_exes_version_string();
+    PROF_MSG(text.c_str());
+
+    text = "cvars: ";
+    for (const auto& command : Console->Commands)
+    {
+        if (!profiler_reported(command.first))
+            continue;
+        IConsole_Command::TStatus status;
+        profiler_status(command.second, status);
+        if (!status[0])
+            continue;
+        text += command.first;
+        text += " ";
+        text += status;
+        text += "; ";
+    }
+    PROF_MSG(text.c_str());
+}
+
+// A typed command marks its moment in the capture. Arguments are sent only for the reported settings and for
+// "mark <text>". That one is no command, so the console still answers "Unknown command: mark"; the marker is sent all the
+// same. Any other command can take a password, an address, a name or a path, so only its own name is sent. The console has
+// no command separator, so a line with a semicolon may hold such a command as well. Text that names no command is not sent
+static void profiler_mark_command(LPCSTR typed)
+{
+    if (!xrProfiler::IsConnected())
+        return;
+    const xr_string name(typed, strcspn(typed, " "));
+    const bool known = nullptr != Console->GetCommand(name.c_str());
+    xr_string text = "@ ";
+    if (name == "mark" || (known && profiler_reported(name.c_str()) && !strchr(typed, ';')))
+        text += typed;
+    else if (known)
+        text += name;
+    else
+        return;
+    PROF_MSG_C(text.c_str(), 0x8080F0);
+}
+#endif
+
 void CConsole::ExecuteCommand(LPCSTR cmd_str, bool record_cmd)
 {
     u32 str_size = xr_strlen(cmd_str);
@@ -702,6 +788,9 @@ void CConsole::ExecuteCommand(LPCSTR cmd_str, bool record_cmd)
     }
     if (record_cmd)
     {
+#if XR_PROFILER_ENABLED
+        profiler_mark_command(edt);
+#endif
         scroll_delta = 0;
         reset_cmd_history_idx();
         reset_selected_tip();

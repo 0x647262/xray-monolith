@@ -75,6 +75,7 @@ void CSoundRender_TargetA::start(CSoundRender_Emitter* E)
 
 void CSoundRender_TargetA::render()
 {
+    PROF_EVENT("Sound: fill new stream", PROF_CAT(Audio));
     for (u32 buf_idx = 0; buf_idx < sdef_target_count; buf_idx++)
         fill_block(pBuffers[buf_idx]);
 
@@ -106,6 +107,7 @@ void CSoundRender_TargetA::stop()
 
 void CSoundRender_TargetA::rewind()
 {
+    PROF_EVENT("Sound: fill new stream", PROF_CAT(Audio));
     inherited::rewind();
 
     A_CHK(alSourceStop(pSource));
@@ -126,6 +128,7 @@ void CSoundRender_TargetA::update()
 
     if (processed > 0)
     {
+        PROF_EVENT("Sound: refill stream", PROF_CAT(Audio));
         while (processed)
         {
             ALuint BufferID;

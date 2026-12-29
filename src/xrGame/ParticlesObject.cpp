@@ -12,8 +12,6 @@
 #include "../xrEngine/environment.h"
 #include "_thread_types.h"
 
-#include "../xrCore/profiler.h"
-
 const Fvector zero_vel = {0.f, 0.f, 0.f};
 
 CParticlesObject::CParticlesObject(LPCSTR p_name, BOOL bAutoRemove, bool destroy_on_game_load) : inherited(destroy_on_game_load)
@@ -186,7 +184,6 @@ void CParticlesObject::Stop(BOOL bDefferedStop)
 
 void CParticlesObject::Update(u32 _dt)
 {
-    PROF_EVENT("CParticlesObject::shedule_Update", PROF_CAT(VFX));
     inherited::shedule_Update(_dt);
 
     if (g_dedicated_server)

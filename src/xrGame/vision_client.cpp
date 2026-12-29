@@ -69,7 +69,7 @@ void vision_client::eye_pp_s2()
                                {
                                    if (this_thread_id != GetCurrentThreadId())
                                    {
-                                       PROF_THREAD("X-Ray PPL Thread")
+                                       PROF_THREAD("X-Ray PPL Thread");
                                    }
                                    feel_vision_update(m_position, float(dwDT) / 1000.f, visual().transparency_threshold());
                                });

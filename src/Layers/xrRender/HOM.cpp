@@ -13,8 +13,6 @@ float psOSSR = .001f;
 
 void __stdcall CHOM::MT_RENDER()
 {
-    PROF_EVENT("Render HOM", PROF_CAT(Visibility));
-
 #if RENDER == R_R4
     // The early job owns this frame, including a possible synchronous retry.
     if (RImplementation.early.frame == Device.dwFrame)
@@ -64,6 +62,7 @@ CHOM::CHOM()
     m_pModel = 0;
     m_pTris = 0;
     MT_frame_rendered.store(0, std::memory_order_relaxed);
+    PROF_LOCK_NAME(m_mt_render_guard, "Lock: HOM");
 #ifdef DEBUG
     Device.seqRender.Add(this, REG_PRIORITY_LOW - 1000);
 #endif
@@ -104,6 +103,7 @@ void CHOM::Load()
         Msg(" WARNING: Occlusion map '%s' not found.", fName);
         return;
     }
+    PROF_EVENT("CHOM::Load", PROF_CAT(Streaming));
     Msg("* Loading HOM: %s", fName);
 
     IReader* fs = FS.r_open(fName);

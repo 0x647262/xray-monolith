@@ -3,15 +3,19 @@
 #include "NGXWrapper.h"
 #include "FSR3Wrapper.h"
 
+#include "../xrRenderDX10/dx10GpuProfiler.h" // R4_GPU_SUBZONE
+
 void CRenderTarget::phase_ssfx_fsr()
 {
     PIX_EVENT(UPSCALER_FSR);
+    R4_GPU_SUBZONE("upscale/dispatch");
     g_FSR3Wrapper.DispatchUpscale();
 }
 
 void CRenderTarget::phase_ssfx_dlss()
 {
     PIX_EVENT(UPSCALER_DLSS);
+    R4_GPU_SUBZONE("upscale/dispatch");
     g_SLWrapper.SL_DLSS_Evaluate();
 }
 
@@ -19,6 +23,9 @@ void CRenderTarget::phase_ssfx_dlss_sharp()
 {
     if (ps_ssfx_upscaler_sharp <= 0)
         return;
+
+    // Opened after the early return, so a zone only exists when a draw does.
+    R4_GPU_SUBZONE("upscale/sharpen");
 
     //Constants
     u32 Offset = 0;
@@ -50,8 +57,11 @@ void CRenderTarget::phase_ssfx_dlss_sharp()
     RCache.set_Geometry(g_combine);
     RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
-    // Final output `rt_sceneAA`
-    HW.get_context(CHW::IMM_CTX_ID)->CopyResource(RImplementation.Target->rt_sceneAA->pSurface, RImplementation.Target->rt_sceneFinal->pSurface);
+    // Final output `rt_sceneAA`.
+    {
+        R4_GPU_SUBZONE("upscale/sharpen copy");
+        HW.get_context(CHW::IMM_CTX_ID)->CopyResource(RImplementation.Target->rt_sceneAA->pSurface, RImplementation.Target->rt_sceneFinal->pSurface);
+    }
 }
 
 void CRenderTarget::phase_ssfx_special_pos()

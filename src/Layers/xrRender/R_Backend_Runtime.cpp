@@ -7,6 +7,9 @@
 #pragma warning(pop)
 
 #include "../../xrCDB/frustum.h"
+#ifdef USE_DX11
+#include "../xrRenderDX10/dx10GpuProfiler.h"
+#endif
 
 #if defined(USE_VK)
 //	_BitScanForward64, for set_Textures' stale-slot walks.
@@ -58,7 +61,9 @@ void CBackend::finish(CommandList& list)
 
 u32 CBackend::CommandList::execute()
 {
+    PROF_EVENT("DX11 execute command list", PROF_CAT(Rendering));
     VERIFY(commands);
+    R4_GPU_SUBZONE("dx11/execute_cmdlist");
     PROF_TAG("DX11 command lists submitted", 1u);
     HW.get_context(CHW::IMM_CTX_ID)->ExecuteCommandList(commands, FALSE);
     _RELEASE(commands);
@@ -77,6 +82,7 @@ void CBackend::submit()
 
 void CBackend::discard()
 {
+    PROF_EVENT("DX11 discard command list", PROF_CAT(Rendering));
     VERIFY(context_id < CHW::IMM_CTX_ID);
     PROF_TAG("DX11 command lists discarded", 1u);
 
@@ -518,7 +524,6 @@ void CBackend::set_ClipPlanes(u32 _enable, Fmatrix* _xform /*=NULL */, u32 fmask
 
 void CBackend::set_Textures(STextureList* _T)
 {
-    PROF_EVENT("set_Textures");
 #ifdef USE_DX11
     // The texture list can stay the same while an RT texture switches between all-slice and per-slice SRVs.
 #else

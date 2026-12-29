@@ -92,6 +92,18 @@ static void __stdcall build_callback(Fvector* V, int Vcnt, CDB::TRI* T, int Tcnt
     g_pGameLevel->Load_GameSpecific_CFORM(T, Tcnt);
 }
 
+#if XR_PROFILER_ENABLED
+// $level$ resolves to an absolute path, so only the folder of the level is sent
+static void profiler_level_message(LPCSTR what)
+{
+    LPCSTR const folder = FS.get_path("$level$")->m_Add;
+    LPCSTR const level = folder ? folder : "";
+    string_path text;
+    xr_sprintf(text, sizeof(text), "%s: %.*s", what, int(strcspn(level, "\\")), level);
+    PROF_MSG(text);
+}
+#endif
+
 xrCriticalSection lloadcs;
 bool IGame_Level::Load(u32 dwNum)
 {
@@ -100,7 +112,7 @@ bool IGame_Level::Load(u32 dwNum)
     if (bReady)
         return TRUE;
     extern xr_task_group prefetch_task;
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
     {
         PROF_EVENT("IGame_Level::Load prefetch wait", PROF_CAT(Wait));
         prefetch_task.wait();
@@ -112,6 +124,9 @@ bool IGame_Level::Load(u32 dwNum)
 
     // Initialize level data
     pApp->Level_Set(dwNum);
+#if XR_PROFILER_ENABLED
+    profiler_level_message("level data load");
+#endif
     string_path temp;
     if (!FS.exist(temp, "$level$", "level.ltx"))
         Debug.fatal(DEBUG_INFO, "Can't find level configuration file '%s'.", temp);
@@ -169,6 +184,10 @@ bool IGame_Level::Load(u32 dwNum)
 
     ShaderBus::level_loaded();
     ShaderBus::dump();
+
+#if XR_PROFILER_ENABLED
+    profiler_level_message("level data loaded");
+#endif
 
     //SECUROM_MARKER_PERFORMANCE_OFF(10)
 

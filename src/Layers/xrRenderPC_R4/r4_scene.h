@@ -405,9 +405,9 @@ class MainScenePass
             spans = best;
             current = score;
         }
-        PROF_TAG("Scene early baseline packets", baseline.early);
-        PROF_TAG("Scene static baseline peak", baseline.peak);
-        PROF_TAG("Scene static planned peak", current.peak);
+        PROF_PLOT("Scene early baseline packets", baseline.early);
+        PROF_PLOT("Scene static baseline peak", baseline.peak);
+        PROF_PLOT("Scene static planned peak", current.peak);
     }
 
     void plan_adaptive_ranges(u32 size, u32 limit, u32& eligible, EarlyScan* scan)
@@ -657,7 +657,7 @@ public:
 
     bool start(bool sorted)
     {
-        PROF_TAG("Scene static total", u32(queue.size()));
+        PROF_PLOT("Scene static total", u32(queue.size()));
         const bool planned = renderer.early.active && renderer.early.record;
         const bool split = planned ? sorted : renderer.o.mt_render && ps_r2_mt_render_static && queue.size() >= MinPackets;
         if (!planned)
@@ -691,7 +691,7 @@ public:
             graph.r_dsgraph_render_static(0);
 
         const bool dynamic = can_record_dynamic();
-        PROF_TAG("Scene dynamic deferred", u32(dynamic));
+        PROF_PLOT("Scene dynamic deferred", u32(dynamic));
         if (dynamic)
         {
             if (graph.bus_mask_runs())

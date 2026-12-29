@@ -266,6 +266,7 @@ class LocalShadowAtlas
 
     void prepare(const xr_vector<light*>& source, u32 cache_warmup_frames)
     {
+        PROF_EVENT("Local shadows: prepare workers", PROF_CAT(Rendering));
         build(single, source, source.size(), cache_warmup_frames);
         workers = single.batches;
         if (!renderer.o.mt_render)
@@ -403,9 +404,6 @@ public:
     {
         const auto& plan = active();
         VERIFY(plan.count && next_static == plan.jobs.size());
-        PROF_TAG("Local shadow fresh captures", plan.fresh);
-        PROF_TAG("Local shadow fresh on workers", fresh_recorded);
-        PROF_TAG("Local shadow maps on workers", next_static - plan.fresh + fresh_recorded);
         if (plan.batches)
         {
             PROF_EVENT("Local shadows: join", PROF_CAT(Rendering));
@@ -418,6 +416,9 @@ public:
         // Opaque static and grass depth precede the remaining casters. Accumulation
         // reads this atlas before the immediate context clears the next one.
         PROF_EVENT("Local shadows: submit", PROF_CAT(Rendering));
+        PROF_TAG("Local shadow fresh captures", plan.fresh);
+        PROF_TAG("Local shadow fresh on workers", fresh_recorded);
+        PROF_TAG("Local shadow maps on workers", next_static - plan.fresh + fresh_recorded);
         u32 draws = renderer.o.mt_render ? 0 : renderer.get_imm_command_list().stat.calls - immediate_draws_before;
         u32 lists = 0;
         if (retained)
@@ -575,10 +576,10 @@ public:
 
     void join()
     {
-        PROF_TAG("Local spot command lists", workers);
         if (!workers)
             return;
         PROF_EVENT("Local spots: join", PROF_CAT(Rendering));
+        PROF_TAG("Local spot command lists", workers);
         u32 count = 0;
         u32 volumetric = 0;
         for (u32 i = 0; i < workers; ++i)

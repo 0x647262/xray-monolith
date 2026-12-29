@@ -5,6 +5,7 @@
 #include "../../xrEngine/shader_bus.h"
 #if defined(USE_DX11)
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "../xrRenderDX10/dx10GpuProfiler.h"
 #endif
 
 // the $user$ name of a bus lane's texture or target, or of its float or uint buffer view
@@ -652,8 +653,8 @@ void dxRenderDeviceRender::End()
         overdrawEnd();
 
     // Draw calls and polys this frame
-    PROF_TAG("draws", RCache.stat.calls);
-    PROF_TAG("polys", RCache.stat.polys);
+    PROF_PLOT("draws", RCache.stat.calls);
+    PROF_PLOT("polys", RCache.stat.polys);
 #if RENDER != R_R1
     if (RImplementation.DSGraphPool.initialized())
         RImplementation.DSGraphPool.on_frame_end();
@@ -683,6 +684,8 @@ void dxRenderDeviceRender::End()
 
     if (ps_r__gpu_timeline)
         gpu_timeline::frame_end();
+
+    dx10GpuProfiler::Collect();
 #endif
 
     CRenderDevice::FrameRecord* const record = Device.frame_record_on ? &Device.frame_record : nullptr;
@@ -693,6 +696,7 @@ void dxRenderDeviceRender::End()
     }
     if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)
     {
+        PROF_EVENT("Present", PROF_CAT(Wait));
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
         const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
@@ -714,6 +718,7 @@ void dxRenderDeviceRender::End()
 
     if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)
     {
+        PROF_EVENT("Present", PROF_CAT(Wait));
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
         HW.pDevice->Present(NULL, NULL, NULL, NULL);
         Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);

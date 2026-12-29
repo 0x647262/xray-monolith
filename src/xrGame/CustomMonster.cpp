@@ -427,7 +427,6 @@ void CCustomMonster::net_update::lerp(CCustomMonster::net_update& A, CCustomMons
 
 void CCustomMonster::update_sound_player()
 {
-    PROF_EVENT("AI: [Monsters] Update sounds", PROF_CAT(Audio));
     sound().update(client_update_fdelta());
 }
 
@@ -469,61 +468,61 @@ void CCustomMonster::UpdateCL()
         STOP_PROFILE
     }
 
-    START_PROFILE("CustomMonster/client_update/network extrapolation", PROF_CAT(GameLogic))
-    if (NET.empty())
     {
-        update_animation_movement_controller();
-        return;
-    }
-
-    m_dwCurrentTime = Device.dwTimeGlobal;
-
-    // distinguish interpolation/extrapolation
-    u32 dwTime = Level().timeServer() - NET_Latency;
-    net_update& N = NET.back();
-    if ((dwTime > N.dwTimeStamp) || (NET.size() < 2))
-    {
-        // BAD.	extrapolation
-        NET_Last = N;
-    }
-    else
-    {
-        // OK.	interpolation
-        NET_WasExtrapolating = FALSE;
-        // Search 2 keyframes for interpolation
-        int select = -1;
-        for (u32 id = 0; id < NET.size() - 1; ++id)
+        if (NET.empty())
         {
-            if ((NET[id].dwTimeStamp <= dwTime) && (dwTime <= NET[id + 1].dwTimeStamp))
-                select = id;
+            update_animation_movement_controller();
+            return;
         }
-        if (select >= 0)
-        {
-            // Interpolate state
-            net_update& A = NET[select + 0];
-            net_update& B = NET[select + 1];
-            u32 d1 = dwTime - A.dwTimeStamp;
-            u32 d2 = B.dwTimeStamp - A.dwTimeStamp;
-            //			VERIFY					(d2);
-            float factor = d2 ? (float(d1) / float(d2)) : 1.f;
-            Fvector l_tOldPosition = Position();
-            NET_Last.lerp(A, B, factor);
-            if (Local())
-            {
-                NET_Last.p_pos = l_tOldPosition;
-            }
-            else
-            {
-                if (!bfScriptAnimation())
-                    SelectAnimation(XFORM().k, movement().detail().direction(), movement().speed());
-            }
 
-            // Signal, that last time we used interpolation
-            NET_WasInterpolating = TRUE;
-            NET_Time = dwTime;
+        m_dwCurrentTime = Device.dwTimeGlobal;
+
+        // distinguish interpolation/extrapolation
+        u32 dwTime = Level().timeServer() - NET_Latency;
+        net_update& N = NET.back();
+        if ((dwTime > N.dwTimeStamp) || (NET.size() < 2))
+        {
+            // BAD.	extrapolation
+            NET_Last = N;
+        }
+        else
+        {
+            // OK.	interpolation
+            NET_WasExtrapolating = FALSE;
+            // Search 2 keyframes for interpolation
+            int select = -1;
+            for (u32 id = 0; id < NET.size() - 1; ++id)
+            {
+                if ((NET[id].dwTimeStamp <= dwTime) && (dwTime <= NET[id + 1].dwTimeStamp))
+                    select = id;
+            }
+            if (select >= 0)
+            {
+                // Interpolate state
+                net_update& A = NET[select + 0];
+                net_update& B = NET[select + 1];
+                u32 d1 = dwTime - A.dwTimeStamp;
+                u32 d2 = B.dwTimeStamp - A.dwTimeStamp;
+                //			VERIFY					(d2);
+                float factor = d2 ? (float(d1) / float(d2)) : 1.f;
+                Fvector l_tOldPosition = Position();
+                NET_Last.lerp(A, B, factor);
+                if (Local())
+                {
+                    NET_Last.p_pos = l_tOldPosition;
+                }
+                else
+                {
+                    if (!bfScriptAnimation())
+                        SelectAnimation(XFORM().k, movement().detail().direction(), movement().speed());
+                }
+
+                // Signal, that last time we used interpolation
+                NET_WasInterpolating = TRUE;
+                NET_Time = dwTime;
+            }
         }
     }
-    STOP_PROFILE
 
 #ifdef DEBUG
     if (animation_movement())
@@ -695,7 +694,7 @@ void CCustomMonster::eye_pp_s2()
                                {
                                    if (this_thread_id != GetCurrentThreadId())
                                    {
-                                       PROF_THREAD("X-Ray PPL Thread")
+                                       PROF_THREAD("X-Ray PPL Thread");
                                    }
                                    feel_vision_update(eye_matrix.c, float(dwDT) / 1000.f, memory().visual().transparency_threshold());
                                });
@@ -709,20 +708,22 @@ void CCustomMonster::Exec_Visibility()
     if (!g_Alive())
         return;
 
-    PROF_EVENT("stalker/schedule_update/vision/Exec_Visibility", PROF_CAT(AI))
-
-    Device.Statistic->AI_Vis.Begin();
-    switch (eye_pp_stage % 2)
     {
-    case 0:
-        eye_pp_s1();
-        break;
-    case 1:
-        eye_pp_s2();
-        break;
+        PROF_EVENT("stalker/schedule_update/vision/Exec_Visibility", PROF_CAT(AI));
+
+        Device.Statistic->AI_Vis.Begin();
+        switch (eye_pp_stage % 2)
+        {
+        case 0:
+            eye_pp_s1();
+            break;
+        case 1:
+            eye_pp_s2();
+            break;
+        }
+        ++eye_pp_stage;
+        Device.Statistic->AI_Vis.End();
     }
-    ++eye_pp_stage;
-    Device.Statistic->AI_Vis.End();
 }
 
 void CCustomMonster::UpdateCamera()

@@ -167,7 +167,7 @@ set of seen visuals, LODs and water. Only the dynamic path binds objects and cal
 renderables. On the regular path both finish before the HUD adds its draws to the graph.
 
 The renderer gathers the two queues in sequence when `r__portal_traverse_stats` is on,
-since both paths update the same counters. In Optick, check `Main visibility split` and
+since both paths update the same counters. In Tracy, check `Main visibility split` and
 compare `calculate_main` with `Main visibility: join task` on the render thread.
 `Main visibility: join dynamic` shows how long the main visibility task waits for dynamic
 objects after it finishes the static queue.
@@ -193,7 +193,7 @@ HUD and attached camera projections, wind and grass benders still update after
 
 The regular path handles other cameras, the second viewport, precaching and portal
 diagnostics. If the final camera or resolution changed, the renderer joins both early
-tasks, discards their results and gathers again. In Optick look for
+tasks, discards their results and gathers again. In Tracy look for
 `Early visibility: launch` between `Actor: camera update` and `Actor: legs update`.
 When the actor waits for the weapon, look for the launch after the legs update
 and before `Actor: player HUD update`. Check `Early visibility accepted` in `Calculate()`.
@@ -238,7 +238,7 @@ early with the same worker count and the same gaps on the render thread.
 The largest list can grow by up to 25% over the original split. With adaptive
 splitting off, only whole ranges from the fixed split can start early.
 
-In Optick, compare `Scene early static packets` with `Scene static on workers`.
+In Tracy, compare `Scene early static packets` with `Scene static on workers`.
 Check where `Scene: record static` starts relative to the end of `Render: Frame Move`.
 An early dispatch can still start after the update if visibility takes longer.
 
@@ -608,7 +608,7 @@ divided by 1024 and draw calls for `Scene`, `Shadow maps` and `Total`. Compare t
 column first. The shadow counts can change with a stationary camera as different sun
 cascades refresh or local lights pass their visibility tests.
 
-For timings, capture a ProfiledDX11 build in Optick.
+For timings, capture a ProfiledDX11 build in Tracy.
 With `r2_mt_render 0` the `DX11 MT rendering` tag should read 0 and there should be no
 deferred lists submitted.
 
@@ -639,7 +639,7 @@ Look at both `DEFER_LIGHT_NO_OCCQ` and `DEFER_LIGHT_OCCQ`. The latter covers the
 | which resources hold up early recording | `Scene early blocked constant` and `Scene early blocked texture` list each name once per queue. Append any following `Scene early name continued` tags for names longer than 31 bytes |
 | whether the shadow workers are keeping up | match `Local shadows: retained batch` to `Local shadow atlas` and `Local shadow context`. Check `Local shadows: join` on the render thread |
 | how much uncached work reaches the workers | compare `Local shadow fresh captures` with `Local shadow fresh on workers`. Check `Local shadows: wait for capture` and the whole `GENERATE_SHMAPS` interval on the render thread |
-| whether the point light faces share grass | look for `Grass local cache hit` after `Grass local filter`. Check `Local grass faces on workers` and `Local grass: record` for the draws |
+| whether the point light faces share grass | count the `Grass local filter` zones, a face that reuses the result opens none. Check `Local grass faces on workers` and `Local grass: record` for the draws |
 | how many volumes the workers draw | compare `Local volumetric spots on workers` with `Local spots on workers`. A light can draw both a spot and a volume |
 | why `ACCUM_SPOT` takes time with most lights on workers | compare the last `Local spots: record` in each atlas with `Local spots: join` and `Local spots: submit` on the render thread |
 

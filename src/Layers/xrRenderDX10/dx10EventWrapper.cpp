@@ -3,6 +3,7 @@
 #include "dx10EventWrapper.h"
 #include "../xrRender/R_Backend.h"
 #include "dx10GpuTimeline.h"
+#include "dx10GpuProfiler.h"
 #include "../xrRender/HW.h"
 #include "../../xrEngine/renderdoc_integration.h"
 
@@ -76,7 +77,10 @@ dxPixEventWrapper::dxPixEventWrapper(CBackend& cmd_list, LPCWSTR wszName, u32 co
     : annotation(nullptr), perf_event(false),
       gpu_scope(ps_r__gpu_timeline && cmd_list.context_id == CHW::IMM_CTX_ID
                     ? gpu_timeline::scope_begin(wszName)
-                    : gpu_timeline::no_scope)
+                    : gpu_timeline::no_scope),
+      prof_scope(cmd_list.context_id == CHW::IMM_CTX_ID
+                     ? dx10GpuProfiler::BeginScope(wszName, color)
+                     : dx10GpuProfiler::no_scope)
 {
     ID3DUserDefinedAnnotation* const listener = cmd_list.pAnnotation;
     if (!listener)
@@ -96,12 +100,29 @@ dxPixEventWrapper::dxPixEventWrapper(CBackend& cmd_list, LPCWSTR wszName, u32 co
         annotation = listener;
 }
 
+bool dx10_event_begin(LPCWSTR name)
+{
+    ID3DUserDefinedAnnotation* const listener = RCache.pAnnotation;
+    if (!listener || dx10_sink(listener) == dx10_sink_none)
+        return false;
+
+    return listener->BeginEvent(name) >= 0;
+}
+
+void dx10_event_end()
+{
+    if (RCache.pAnnotation)
+        RCache.pAnnotation->EndEvent();
+}
+
 dxPixEventWrapper::~dxPixEventWrapper()
 {
     if (perf_event)
         dx10_perf().end();
     else if (annotation)
         annotation->EndEvent();
+
+    dx10GpuProfiler::EndScope(prof_scope);
 
     if (gpu_scope != gpu_timeline::no_scope)
         gpu_timeline::scope_end(gpu_scope);

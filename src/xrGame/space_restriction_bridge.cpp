@@ -80,9 +80,7 @@ bool CSpaceRestrictionBridge::inside(u32 level_vertex_id, bool partially_inside,
 
 bool CSpaceRestrictionBridge::inside(const Fsphere& sphere)
 {
-    START_PROFILE("Restricted Object/Bridge/Inside Position", PROF_CAT(Navigation));
     return (object().inside(sphere));
-    STOP_PROFILE;
 }
 
 struct CFindByXZ_predicate

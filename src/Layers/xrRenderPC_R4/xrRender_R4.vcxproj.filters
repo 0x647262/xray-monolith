@@ -801,6 +801,9 @@
     <ClInclude Include="..\xrRender\GpuTimeline.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderDX10\dx10GpuProfiler.h">
+      <Filter>Core</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderDX10\dx10GpuTimeline.h">
       <Filter>Core</Filter>
     </ClInclude>
@@ -1474,6 +1477,9 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRender\GpuTimeline.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderDX10\dx10GpuProfiler.cpp">
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderDX10\dx10GpuTimeline.cpp">

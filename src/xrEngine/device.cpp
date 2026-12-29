@@ -48,10 +48,6 @@ ENGINE_API CLoadScreenRenderer load_screen_renderer;
 ENGINE_API CRenderDevice* DevicePtr = nullptr;
 
 ENGINE_API xr_atomic_bool g_bRendering = false;
-#if XRCORE_PROFILER == PROFILER_OPTICK
-// Frames left in a profiler capture started by prof_capture
-ENGINE_API int g_prof_capture_frames = 0;
-#endif
 extern ENGINE_API float psHUD_FOV;
 extern float psCAM_ATTACHED_FOV;
 extern ENGINE_API float psCamAttachedFOV;
@@ -158,6 +154,8 @@ void CRenderDevice::End(void)
     // Present goes here, so call OA Frame end.
     if (g_SASH.IsBenchmarkRunning())
         g_SASH.DisplayFrame(Device.fTimeGlobal);
+    // Splits scope frames from main frames in averages
+    PROF_PLOT("second viewport frame", m_SecondViewport.IsSVPFrame() ? 1 : 0);
     m_pRender->End();
 
 #ifdef INGAME_EDITOR
@@ -322,8 +320,8 @@ void mt_FreezeThread(void* ptr)
 
     while (true)
     {
-        PROF_EVENT(PROF_CAT(Debug));
-
+        //	No zone around the loop body: it would stay open across the Sleep below, and a Tracy capture
+        //	waits for every thread's zones to close before it lets the exiting game finish.
         if (g_loading_events.size())
             freezetime = 25000.0f;
         else
@@ -380,22 +378,18 @@ void CRenderDevice::on_idle()
 
     PROF_FRAME("Main Thread");
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
-    if (g_prof_capture_frames > 0 && --g_prof_capture_frames == 0)
-    {
-        PROF_STOP_CAPTURE();
-        string_path fn;
-        FS.update_path(fn, "$logs$", "optick.opt");
-        FILETIME before;
-        GetSystemTimeAsFileTime(&before);
-        PROF_SAVE_CAPTURE(fn);
-        // Optick reports success even when it cannot open the file, so the file itself is checked
-        WIN32_FILE_ATTRIBUTE_DATA fa;
-        if (GetFileAttributesExA(fn, GetFileExInfoStandard, &fa) && CompareFileTime(&fa.ftLastWriteTime, &before) >= 0 && (fa.nFileSizeLow || fa.nFileSizeHigh))
-            Msg("~ profiler capture saved to %s", fn);
-        else
-            Msg("! profiler capture could not be saved to %s", fn);
-    }
+#if XR_PROFILER_ENABLED
+    // Messages sent before a viewer attaches are lost, so each new one gets the settings here. They are sent again when a
+    // loaded level starts to play, also after a restart that precaches, because the options menu and scripts change
+    // settings without a typed command
+    static uint64_t reported_connection = 0;
+    static bool reported_playing = false;
+    const uint64_t connection = xrProfiler::ConnectionId();
+    const bool playing = g_pGameLevel && g_pGameLevel->bReady && g_loading_events.empty() && !dwPrecacheFrame;
+    if (connection != reported_connection || (playing && !reported_playing))
+        profiler_report_session();
+    reported_connection = connection;
+    reported_playing = playing;
 #endif
 
 #ifdef DEDICATED_SERVER
@@ -549,7 +543,10 @@ void CRenderDevice::on_idle()
 
 #if defined(STATIC_RENDERER_R4)
     if (PCL_currentFrame)
+    {
+        PROF_EVENT("ReflexSleep", PROF_CAT(Wait));
         slReflexSleep(*PCL_currentFrame);
+    }
 #else
     if (m_pRender)
         m_pRender->LatencySleep();
@@ -615,7 +612,10 @@ void CRenderDevice::on_idle()
 
     if (record)
         frame_record.join[0] = CPU::QPC();
-    calculate_bones_tasks.wait();
+    {
+        PROF_EVENT("Wait for bones", PROF_CAT(Wait));
+        calculate_bones_tasks.wait();
+    }
     {
         PROF_EVENT("secondary_tasks.wait", PROF_CAT(Wait));
         secondary_tasks.wait();

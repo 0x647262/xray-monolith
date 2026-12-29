@@ -894,7 +894,6 @@ struct zero_wm_pred
 
 void CKinematics::CalculateWallmarks()
 {
-    PROF_EVENT("Calculate Wallmarks", PROF_CAT(VFX));
     // marks are skinned after the body, keep both on the same pose
     float end_time;
     {

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "../xrRender/du_cone.h"
 #include "..\xrRender\CHudInitializer.h"
+#include "../xrRenderDX10/dx10GpuProfiler.h"
 
 // Keep the worker eligibility check and the draw on the same shader permutation.
 struct CRenderTarget::SpotShader
@@ -356,6 +357,7 @@ void CRenderTarget::prepare_spot_volume(CBackend& immediate, light* L, const Spo
 void CRenderTarget::draw_spot_volume(CBackend& cmd_list, light* L, float intensity)
 {
     PIX_EVENT_CTX(cmd_list, ACCUM_VOLUMETRIC);
+    R4_GPU_SUBZONE_W(cmd_list.context_id == CHW::IMM_CTX_ID ? (L->m_parent ? L"vol/cone point" : L"vol/cone spot") : nullptr);
     const auto& options = RImplementation.o;
     if (options.ssfx_volumetric)
     {
