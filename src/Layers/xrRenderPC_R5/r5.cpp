@@ -480,7 +480,10 @@ void CRender::OnFrame()
 	//	Advances the interactive grass-bender animation the detail shader reads (r4.cpp). Gated on Details as R4 gates it: with no
 	//	detail manager nothing samples the result.
 	if (Details)
+	{
+		Details->StartUnpack();
 		g_pGamePersistent->GrassBendersUpdateAnimations();
+	}
 
 	//	Rain.cpp (xrEngine) reads this to pick the SSFX drop length/width/speed and particle budget; R4 publishes it at the end of
 	//	its OnFrame (r4.cpp), and o.ssfx_rain is the file-probe result r5_setup_shader_options computes.
