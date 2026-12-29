@@ -350,8 +350,9 @@ void CRender::create()
 	Device.seqFrame.Add(this, REG_PRIORITY_HIGH + 0x12345678);
 }
 
-//	r5_loader.cpp: forgets the per-model pipeline warm memo.
+//	r5_loader.cpp: ends the per-model pipeline builds and forgets their memo; releases the finished ones.
 void r5_model_warm_reset_seen();
+void r5_model_warm_poll();
 
 void CRender::destroy()
 {
@@ -361,6 +362,8 @@ void CRender::destroy()
 	delete_queued_lights();
 	drop_ui_queues();
 	Device.ModelDefferClear = nullptr;
+	//	The per-model pipeline builds can name shaders the Target owns.
+	r5_model_warm_reset_seen();
 	xr_delete(Target);
 	xr_delete(Models);
 	if (Details)
@@ -368,8 +371,8 @@ void CRender::destroy()
 	xr_delete(Details);
 	xr_delete(Wallmarks);
 	PSLibrary.OnDestroy();
-	//	Release the interned apply_lmaterial keys (see r5.h).
-	lmat_keys_release();
+	//	Release the interned apply_lmaterial key (see r5.h).
+	lmat_key_release();
 }
 
 //	The skeleton-wallmark entry points live here so the downcast to CKinematics sees the complete type and adjusts past the
@@ -454,6 +457,7 @@ bool CRender::has_details() const
 
 void CRender::OnFrame()
 {
+	PROF_EVENT("CRender::OnFrame()", PROF_CAT(Rendering));
 	// Drain the model delete queue every frame (R4 does too): without it every model_Delete lands in ModelsToDelete and the
 	// discarded models, with the VB/IB they hold, accumulate. The deffer queue has its own hook (ModelDefferClear in create()).
 	Models->DeleteQueue();
@@ -468,6 +472,7 @@ void CRender::OnFrame()
 	//	The lights destroyed since the last frame start, at R4's place: the previous frame's tasks are joined and this frame's
 	//	have not started, so nothing is using a light pointer.
 	delete_queued_lights();
+	r5_model_warm_poll();
 	//	Persist the shader manifest once a burst of compiles is over. FlushManifest is a no-op when nothing changed.
 	if (s_manifest_pending.exchange(false, std::memory_order_relaxed))
 		VK_ShaderCache::FlushManifest();
@@ -476,7 +481,10 @@ void CRender::OnFrame()
 	//	Advances the interactive grass-bender animation the detail shader reads (r4.cpp). Gated on Details as R4 gates it: with no
 	//	detail manager nothing samples the result.
 	if (Details)
+	{
+		Details->StartUnpack();
 		g_pGamePersistent->GrassBendersUpdateAnimations();
+	}
 
 	//	Rain.cpp (xrEngine) reads this to pick the SSFX drop length/width/speed and particle budget; R4 publishes it at the end of
 	//	its OnFrame (r4.cpp), and o.ssfx_rain is the file-probe result r5_setup_shader_options computes.
@@ -1004,7 +1012,8 @@ static const char* const k_r5_phase_marker[] = {
 	"R5 phase: sun smap",
 	"R5 phase: rain", "R5 phase: ssfx sss", "R5 phase: water",
 	"R5 phase: distort", "R5 phase: accumulate", "R5 phase: spot smap", "R5 phase: point smap",
-	"R5 phase: spot volumetric", "R5 phase: emissive", "R5 phase: ssao",
+	"R5 phase: spot volumetric", "R5 phase: volumetric blur", "R5 phase: volumetric combine",
+	"R5 phase: emissive", "R5 phase: ssao",
 	"R5 phase: ssfx ao", "R5 phase: ssfx ao blur", "R5 phase: ssfx il", "R5 phase: composite",
 	"R5 phase: ssfx ssr", "R5 phase: ssfx water", "R5 phase: ssfx rain", "R5 phase: forward",
 	"R5 phase: volumetric sun", "R5 phase: sunshafts", "R5 phase: luminance", "R5 phase: bloom",
@@ -1032,7 +1041,7 @@ LPCWSTR r5_phase_wname(u32 id)
 	static const LPCWSTR k_names[] = {
 		L"hom", L"skyL", L"skyMv", L"sceneBg", L"flat", L"fluid", L"dyn",
 		L"partG", L"hud", L"lods", L"details", L"prehudSnap", L"wmark", L"ssfxData", L"smap", L"rain",
-		L"ssfxSSS", L"water", L"distort", L"accum", L"smapS", L"smapP", L"vspot", L"emis", L"ssao",
+		L"ssfxSSS", L"water", L"distort", L"accum", L"smapS", L"smapP", L"vspot", L"vblur", L"vcomb", L"emis", L"ssao",
 		L"ssfxAO", L"ssfxAOb", L"ssfxIL", L"comp", L"ssfxSSR", L"ssfxWat", L"ssfxRain",
 		L"fwd", L"volsun", L"shafts", L"lum", L"bloom", L"ssfxFog", L"ssfxMblur", L"3dss", L"ppchain", L"smaa",
 		L"ssfxTaa", L"upscale", L"prevPos", L"comb2", L"flares", L"pp", L"ui3d", L"ppui",
@@ -1049,7 +1058,7 @@ LPCSTR r5_phase_name(u32 id)
 	static const LPCSTR k_names[] = {
 		"hom", "skyL", "skyMv", "sceneBg", "flat", "fluid", "dyn",
 		"partG", "hud", "lods", "details", "prehudSnap", "wmark", "ssfxData", "smap", "rain",
-		"ssfxSSS", "water", "distort", "accum", "smapS", "smapP", "vspot", "emis", "ssao",
+		"ssfxSSS", "water", "distort", "accum", "smapS", "smapP", "vspot", "vblur", "vcomb", "emis", "ssao",
 		"ssfxAO", "ssfxAOb", "ssfxIL", "comp", "ssfxSSR", "ssfxWat", "ssfxRain",
 		"fwd", "volsun", "shafts", "lum", "bloom", "ssfxFog", "ssfxMblur", "3dss", "ppchain", "smaa",
 		"ssfxTaa", "upscale", "prevPos", "comb2", "flares", "pp", "ui3d", "ppui",

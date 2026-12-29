@@ -440,6 +440,27 @@ void r5_prog_smp_material(R_constant_table& table, SimulatorStates& code)
 	code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_WRAP);
 }
 
+//	The depth comparison sampler smp_smap: linear, no mip filter, LESS_EQUAL, `addr` on all three coordinates, with a
+//	white border under D3DTADDRESS_BORDER. FALSE when the table does not reflect it.
+BOOL r5_prog_smp_smap(R_constant_table& table, SimulatorStates& code, u32 addr)
+{
+	const R_constant* S = table.get("smp_smap");
+	if (!S)
+		return FALSE;
+	const u32 slot = u32(S->samp.index);
+	code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+	code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+	code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+	code.set_SAMP(slot, D3DSAMP_ADDRESSU, addr);
+	code.set_SAMP(slot, D3DSAMP_ADDRESSV, addr);
+	code.set_SAMP(slot, D3DSAMP_ADDRESSW, addr);
+	if (D3DTADDRESS_BORDER == addr)
+		code.set_SAMP(slot, D3DSAMP_BORDERCOLOR, 0xFFFFFFFFu);
+	code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
+	code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
+	return TRUE;
+}
+
 //	Four fixed physical shadow-map sizes; a requested size rounds UP to a rung, which never
 //	coarsens the requested density and lets a bucket switch be a pointer repoint instead of a
 //	reallocation.
@@ -553,7 +574,7 @@ BOOL r5_accum_mask_init()
 	{
 		//	R4's element-2 state (CBlender_light_occq case 2): no depth test, no cull, no colour,
 		//	stencil ALWAYS with ZERO on every outcome. R4 programs write mask 0x7E when
-		//	o.dx10_msaa is set and 0xFE otherwise; R5 pins o.dx10_msaa FALSE
+		//	o.dx10_msaa is set and 0xFE otherwise; R5 has no MSAA
 		//	(r5_setup_shader_options: no multisample attachment or per-sample pipeline variants),
 		//	so 0xFE is reproduced: every bit but bit 0 goes to zero, geometry keeps its "this is a
 		//	surface" bit, and every marker is retired. An MSAA implementation must follow R4 back

@@ -604,6 +604,7 @@ void route_messages()
 
 bool create_context(const ContextKey& key)
 {
+	PROF_EVENT("VK::FsrCreateContext", PROF_CAT(Rendering));
 	g.messages.clear();
 	if (RenderDebug::Enabled())
 		route_messages();

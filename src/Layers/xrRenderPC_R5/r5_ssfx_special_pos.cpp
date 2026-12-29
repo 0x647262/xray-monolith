@@ -28,19 +28,6 @@ ref_geom g_geom;
 bool g_primed = false;
 bool g_draw_logged = false;
 
-bool geom_ensure()
-{
-	if (g_geom)
-		return true;
-	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
-	{
-		g_geom.destroy();
-		return false;
-	}
-	return true;
-}
-
 bool shader_usable()
 {
 	if (!g_shader._get())
@@ -151,7 +138,7 @@ void r5_ssfx_special_pos_prime()
 
 void r5_ssfx_special_pos_collect_prewarm(R5PrewarmEmitFn emit, void* ctx)
 {
-	if (!emit || !r5_ssfx_special_pos_active() || !shader_usable() || !geom_ensure())
+	if (!emit || !r5_ssfx_special_pos_active() || !shader_usable() || !r5_tl_geom_ensure(g_geom))
 		return;
 	ShaderElement* e = g_shader->E[0]._get();
 	const VkFormat format = RenderTargetsVK.FormatOf((VkImageView)g_rt->pRT);
@@ -164,7 +151,7 @@ void r5_ssfx_special_pos_draw()
 	if (!r5_ssfx_special_pos_active() || !FrameLoopVK.m_frame_valid)
 		return;
 	r5_ssfx_special_pos_prime();
-	if (!geom_ensure())
+	if (!r5_tl_geom_ensure(g_geom))
 		return;
 
 	// what the phases around this one staged, put back at the end

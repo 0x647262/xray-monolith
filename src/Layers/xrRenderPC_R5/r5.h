@@ -104,7 +104,7 @@ struct R5_ShaderOptions
 	u32 smapsize = 2048;
 	BOOL no_ram_textures = FALSE;
 	BOOL fp16_filter = FALSE, fp16_blend = FALSE;
-	BOOL HW_smap = FALSE, HW_smap_PCF = FALSE, HW_smap_FETCH4 = FALSE;
+	BOOL HW_smap = FALSE, HW_smap_PCF = FALSE;
 	BOOL use_branching = FALSE, use_vtf = FALSE;
 	BOOL sjitter = FALSE, Tshadows = FALSE, sunstatic = FALSE;
 	BOOL forceskinw = FALSE, advancedpp = FALSE;
@@ -114,8 +114,7 @@ struct R5_ShaderOptions
 	BOOL ssao_blur_on = FALSE, ssao_half_data = FALSE, ssao_opt_data = FALSE;
 	BOOL ssao_hbao = FALSE, ssao_hdao = FALSE, hbao_vectorized = FALSE;
 
-	BOOL dx10_msaa = FALSE, dx10_msaa_opt = FALSE;
-	u32 dx10_msaa_samples = 1, dx10_msaa_alphatest = 0;
+	u32 dx10_msaa_alphatest = 0;
 
 	BOOL dx10_sm4_1 = FALSE, sm_5 = FALSE;
 	u32 dx10_minmax_sm = 0;
@@ -124,7 +123,7 @@ struct R5_ShaderOptions
 	// file-probe feature flags, as R4 derives them. Engine-side pass gates,
 	// never emitted as preprocessor defines - see the SSFX_* values instead.
 	u32 ssfx_core = 0, ssfx_rain = 0, ssfx_blood = 0, ssfx_branches = 0;
-	u32 ssfx_hud_raindrops = 0, ssfx_ssr = 0, ssfx_terrain = 0, ssfx_volumetric = 0;
+	u32 ssfx_ssr = 0, ssfx_terrain = 0, ssfx_volumetric = 0;
 	u32 ssfx_water = 0, ssfx_ice = 0, ssfx_ao = 0, ssfx_il = 0, ssfx_sss = 0, ssfx_bloom = 0;
 	u32 ssfx_taa = 0, ssfx_fog = 0, ssfx_motionblur = 0, ssfx_motionvectors = 0;
 	u32 ssfx_glass = 0;
@@ -539,35 +538,16 @@ public:
 	//	Out of line: r5.cpp's cl_LOD binder owns the constant handle this writes through (see the set_LOD/calcLOD block there).
 	void set_LOD(float LOD);
 
-	//	By name rather than through RCache.hemi: that caches an R_constant* which the blender recorder only fills while a draw
-	//	applies its table, so on the push-descriptor path the pointer would still belong to the previous shader. A name lookup
-	//	resolves against the table now bound.
-	//	The four constant names apply_lmaterial resolves are interned once as members so a call does table lookups only. Filled
-	//	lazily on first use, released by CRender::destroy().
+	//	The sampler name apply_lmaterial resolves, interned once so a call does a table lookup only. Filled lazily on first
+	//	use, released by CRender::destroy().
 	shared_str m_lmat_k_base;
-	shared_str m_lmat_k_pos;
-	shared_str m_lmat_k_neg;
-	shared_str m_lmat_k_mat;
-	void lmat_keys_init()
-	{
-		m_lmat_k_base._set("s_base");
-		m_lmat_k_pos._set("hemi_cube_pos_faces");
-		m_lmat_k_neg._set("hemi_cube_neg_faces");
-		m_lmat_k_mat._set("L_material");
-	}
-	void lmat_keys_release()
-	{
-		m_lmat_k_base = shared_str();
-		m_lmat_k_pos = shared_str();
-		m_lmat_k_neg = shared_str();
-		m_lmat_k_mat = shared_str();
-	}
+	void lmat_key_release() { m_lmat_k_base = shared_str(); }
 
 	//	The CURRENT table's s_base sampler, or null: a table without one gets no material step, as in R4.
 	R_constant* lmat_base_sampler()
 	{
 		if (!m_lmat_k_base)
-			lmat_keys_init();
+			m_lmat_k_base._set("s_base");
 		return RCache.get_c(m_lmat_k_base);
 	}
 
@@ -604,17 +584,12 @@ public:
 		if (!glow)
 			RCache.hemi.set_glowing(0.f, 0.f, 0.f, 0.f);
 
-		//	RCache.hemi MUST be fed, not just the by-name constants: R5 runs the standard constant handlers at set_Constants, and
-		//	binder_material/binder_hemi_cube_* upload RCache.hemi, so leaving it unwritten lets any element (re)bind after this call
-		//	stomp L_material back to zero, packing material 0 into the G-buffer. Writing hemi makes the handler and the by-name set
-		//	agree in every order, and set_Element-only paths inherit the last value as R4's do.
+		//	The standard handlers have seated RCache.hemi on the bound table's constants; they upload no values themselves, so
+		//	a table bound after this call keeps what was last written to it.
 		//	Face order is CROS_impl's: +X +Y +Z then -X -Y -Z.
 		RCache.hemi.set_material(o_hemi, o_sun, 0.f, mtl_w);
 		RCache.hemi.set_pos_faces(o_hemi_cube[0], o_hemi_cube[1], o_hemi_cube[2]);
 		RCache.hemi.set_neg_faces(o_hemi_cube[3], o_hemi_cube[4], o_hemi_cube[5]);
-		RCache.set_c(m_lmat_k_pos, o_hemi_cube[0], o_hemi_cube[1], o_hemi_cube[2], 0.f);
-		RCache.set_c(m_lmat_k_neg, o_hemi_cube[3], o_hemi_cube[4], o_hemi_cube[5], 0.f);
-		RCache.set_c(m_lmat_k_mat, o_hemi, o_sun, 0.f, mtl_w);
 	}
 
 	void apply_lmaterial()

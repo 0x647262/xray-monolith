@@ -4,9 +4,7 @@
 #include "stdafx.h"
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkTexture.h"
-#include "vkBarrier.h"
 #include "vkFormatTraits.h"
-#include "vkHash.h"
 #include "vkRenderTarget.h"
 #include "vkLog.h"
 #include "vkTexture_internal.h"
@@ -1137,7 +1135,7 @@ VkImage VK_TextureRegistry::CreateFromDDS(LPCSTR debug_name, const void* dds, si
 // Header-only peek, no image creation (contract in vkTexture.h). It shares CreateFromDDS's PNG signature
 // decision, then repeats only the DDS magic/header-length check against the same DDS_HEADER type;
 // format/layer/cube/volume decoding is never repeated.
-u32 VK_TextureRegistry::PeekDDSMips(const void* dds, size_t dds_size, u32* out_width, u32* out_height)
+u32 VK_TextureRegistry::PeekDDSMips(const void* dds, size_t dds_size)
 {
 	// D3DX reports the active PNG payloads as one level. Answering that at the same parser boundary
 	// keeps normal loads and explicit reopen/promote in agreement without a second decoder path.
@@ -1146,11 +1144,5 @@ u32 VK_TextureRegistry::PeekDDSMips(const void* dds, size_t dds_size, u32* out_w
 	if (!dds || dds_size < 4 + sizeof(DDS_HEADER) || *(const u32*)dds != DDS_MAGIC)
 		return 0;
 	const DDS_HEADER* h = (const DDS_HEADER*)((const u8*)dds + 4);
-	// Two more reads off the same validated header: not a second parser and not a format decode (that
-	// is CreateFromDDS's pixel-format/DX10 branch).
-	if (out_width)
-		*out_width = h->width;
-	if (out_height)
-		*out_height = h->height;
 	return r5_dds_mip_count(*h);
 }

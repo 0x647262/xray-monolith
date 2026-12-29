@@ -28,33 +28,12 @@
 #include "../../Include/xrRender/ImGuiRender.h"
 #include "../../Include/xrRender/EnvironmentRender.h"
 #include "../../Include/xrRender/FontRender.h"
-#include "../../Include/xrRender/particles_systems_library_interface.hpp"
-#include "../../xrEngine/XR_IOConsole.h"
-#include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkGpuPhaseTimer.h"
 #include "../xrRenderVK/vkGpuProfiler.h"
 #include "../xrRender/GpuTimeline.h"
-#include "r5_create_shader.h"
-#include "r5_corpus_shader.h"
-#include "r5_rendertarget.h"
-#include "r5_bus_buffers.h"
-#include "r5_bus_mask.h"
-#include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRenderVK/vkConstantTable.h"
-#include "../xrRenderVK/vkVertexLayout.h"
-#include "../xrRenderVK/vkConstantRing.h"
-#include "../xrRenderVK/vkIndirectRing.h"
-#include "../xrRenderVK/vkSamplerCache.h"
-#include "../xrRenderVK/vkState.h"
-#include "../xrRenderVK/vkPipeline.h"
 #include "../xrRenderVK/vkTexture.h"
-#include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait
-#include "../xrRenderVK/vkResidency.h" // r5_vk_residency_resume/_stop_and_wait/_tick
-#include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h"
 #include "../xrRender/FVF.h"
-#include "../xrRender/dxRenderDeviceRender.h"
 #include "r5_debug_render.h"
 
 // The real UI-family implementations, shared with R4. Everything they touch (dynamic streams, shader creation, textures,
@@ -74,9 +53,7 @@
 #include "../xrRender/dxRainRender.h"
 #include "../xrRender/xrRender_console.h"
 
-#include "../../xrEngine/xr_ioc_cmd.h"
 #include "imgui.h"
-#include "../xrRender/ResourceManager.h"
 
 //////////////////////////////////////////////////////////////////////////
 // render-layer globals referenced by xrEngine/xrGame, normally defined in shared xrRender (xrRender_console.cpp,

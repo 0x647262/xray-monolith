@@ -1204,7 +1204,8 @@ static u32 r5_census_bucket(u64 us)
 void VK_PipelineManager::NoteCensus(const VK_PipelineKey& key, const VK_PipelineBuildInfo& info, const BuildReport& report,
                                     u64 layout_ticks, u64 total_ticks)
 {
-	//	A prewarm build, or any build off the engine thread, never stalls a draw: tallied apart from the census.
+	//	A prewarm build, or any build off the engine thread, is not a build on the render thread: tallied apart from the
+	//	census. A draw that waits for one is counted in GetGraphics (PsoCensus::waits).
 	if (info.warm || !vk_on_engine_thread())
 	{
 		census.worker_builds.fetch_add(1, std::memory_order_relaxed);
@@ -1589,7 +1590,17 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 				void unlock() { cs.Leave(); }
 			} lk{m_guard};
 			PROF_EVENT("VK::PsoInflightWait", PROF_CAT(Wait));
+			const u64 t_wait0 = CPU::QPC();
 			m_inflight_cv.wait(lk, [&] { return m_inflight.find(key) == m_inflight.end(); });
+			if (!info.warm && m_census_armed.load(std::memory_order_relaxed) && vk_on_engine_thread())
+			{
+				//	The engine thread is the only writer.
+				const u64 us = (CPU::QPC() - t_wait0) * 1000000ull / (CPU::qpc_freq ? CPU::qpc_freq : 1);
+				census.waits.fetch_add(1, std::memory_order_relaxed);
+				census.wait_us.fetch_add(us, std::memory_order_relaxed);
+				if (us > census.wait_max_us.load(std::memory_order_relaxed))
+					census.wait_max_us.store(us, std::memory_order_relaxed);
+			}
 			continue;
 		}
 
@@ -1731,19 +1742,22 @@ void VK_PipelineManager::Invalidate()
 			    "VK pso census: %u render-thread builds after prewarm (%u >= 4 ms), total %.1f ms (layout %.1f, patch %.1f, "
 			    "driver %.1f), max %.1f ms; histogram <1/<2/<4/<8/<16/>=16 ms: state-miss driver-miss %s, "
 			    "state-miss driver-hit %s, new-set driver-miss %s, new-set driver-hit %s; "
-			    "not counted: %u worker/prewarm, %u before arm; %u spike lines",
+			    "not counted: %u worker/prewarm, %u before arm; %u spike lines; "
+			    "%u draws waited for a worker's build, total %.1f ms, max %.1f ms",
 			    counted, slow, double(c.sum_us.load(std::memory_order_relaxed)) / 1000.0,
 			    double(c.layout_us.load(std::memory_order_relaxed)) / 1000.0,
 			    double(c.patch_us.load(std::memory_order_relaxed)) / 1000.0,
 			    double(c.driver_us.load(std::memory_order_relaxed)) / 1000.0,
 			    double(c.max_us.load(std::memory_order_relaxed)) / 1000.0, sm_miss, sm_hit, ns_miss, ns_hit, worker, unarmed,
-			    std::min<u32>(c.spike_lines.load(std::memory_order_relaxed), 32u));
+			    std::min<u32>(c.spike_lines.load(std::memory_order_relaxed), 32u), c.waits.load(std::memory_order_relaxed),
+			    double(c.wait_us.load(std::memory_order_relaxed)) / 1000.0,
+			    double(c.wait_max_us.load(std::memory_order_relaxed)) / 1000.0);
 		}
 	}
 
 	//	Unique, before m_guard (the lock order at m_build_gate): a worker still inside GetGraphics/GetCompute would otherwise create
-	//	a pipeline against a layout destroyed below. The prewarm joins its workers before returning, so this normally finds the
-	//	gate free.
+	//	a pipeline against a layout destroyed below. The level pre-warm joins its workers before returning and level unload joins
+	//	the per-model ones first, so this normally finds the gate free.
 	std::unique_lock<std::shared_mutex> build_gate(m_build_gate);
 	xrCriticalSectionGuard guard(m_guard);
 

@@ -132,21 +132,46 @@ public:
 		xr_vector<const SlotItemVec*> m_slots;
 		u32 m_total_items = 0;
 
+#if defined(USE_VK)
+	public:
+		//	What the Vulkan dump needs to order and cut a list without reading the listed vectors, which are scattered in
+		//	memory.
+		struct Listed
+		{
+			float dist_sq; // squared eye distance of the slot when listed; SlotItem::distance dates from its last refresh
+			u32 item_count;
+		};
+
+	private:
+		xr_vector<Listed> m_listed; // m_listed[i] describes m_slots[i]
+#endif
+
 	public:
 		// Slot lists must be finalized before insertion and remain unchanged until clear.
-		void add(const SlotItemVec& items)
+		//	dist_sq is the slot's squared eye distance; only the Vulkan renderer keeps it.
+		void add(const SlotItemVec& items, float dist_sq)
 		{
 			if (items.empty())
 				return;
 			m_slots.push_back(&items);
 			m_total_items += items.size();
+#if defined(USE_VK)
+			m_listed.push_back({dist_sq, u32(items.size())});
+#endif
 		}
 
 		void clear_not_free()
 		{
 			m_slots.clear_not_free();
 			m_total_items = 0;
+#if defined(USE_VK)
+			m_listed.clear_not_free();
+#endif
 		}
+
+#if defined(USE_VK)
+		const xr_vector<Listed>& listed() const { return m_listed; }
+#endif
 
 		bool empty() const { return m_slots.empty(); }
 		u32 total_items() const { return m_total_items; }
@@ -249,6 +274,9 @@ public:
 
 #ifndef _EDITOR
 	xrXRC xrc;
+
+	struct GroundTri { Fvector v[3]; };
+	xr_vector<GroundTri> m_ground_tris; // scratch of cache_Decompress, kept to reuse its memory
 #endif
 	//AVO: detail draw raius
 	//CacheSlot1 					cache_level1[dm_cache1_line][dm_cache1_line];
@@ -362,6 +390,7 @@ public:
 
 	void cache_Initialize();
 	void cache_Update(int sx, int sz, Fvector& view, int limit);
+	void cache_UpdateAt(Fvector view);
 	void cache_Task(int gx, int gz, Slot* D);
 	Slot* cache_Query(int sx, int sz);
 	void cache_Decompress(Slot* D);
@@ -380,7 +409,10 @@ public:
 	/// MT stuff
 	u32 m_frame_calc;
 	xr_atomic_u32 m_frame_rendered;
+	u32 m_frame_unpacked; // last frame the slots were unpacked for, under m_mt_calc_guard
 	xrCriticalSection m_mt_calc_guard;
+	xr_task_group m_unpack_task; // own group: a task of the device's group can reach Unload and would wait for itself
+	void StartUnpack();
 	void __stdcall MT_CALC();
 
 	CDetailManager();

@@ -180,18 +180,12 @@ struct VK_ResourceBinding
     shared_str  name;
     u32         set = 0;
     u32         binding = 0;        // shifted SPIR-V binding, as reflected
-    u32         spirv_id = 0;       // OpVariable result id, for debug only
     u16         index = u16(-1);    // engine resource index: class + stage + local slot
     u16         type = u16(-1);     // RC_dx10texture, RC_sampler, RC_dx11UAV
     u16         dim = 0;            // R_constant::VK_DIM_* or R5_VK_DIM_2D_ARRAY, for the view type; r5_vk_dim_buffer() for a buffer
     //	SpvReflectDescriptorType, numerically the VkDescriptorType: SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE,
     //	UNIFORM_TEXEL_BUFFER, STORAGE_TEXEL_BUFFER or STORAGE_BUFFER.
     u32         desc_type = 0;
-    //	The image's declared SpvDim and OpTypeImage Arrayed bit, sampled and storage images only (image_dim stays
-    //	-1 otherwise, since SpvDim1D is 0). `dim` folds 1D/arrayed shapes the engine cannot back into the nearest
-    //	R_constant::VK_DIM_*; these keep the exact shape.
-    u32         image_dim = u32(-1); // SpvDim (SpvDim1D, SpvDim2D, SpvDimCube, ...)
-    u32         image_arrayed = 0;
     //	OpTypeImage Image Format, storage images only. SpvImageFormatUnknown means the shader named no format,
     //	which is legal to read or write only on a device reporting shaderStorageImageReadWithoutFormat /
     //	shaderStorageImageWriteWithoutFormat.

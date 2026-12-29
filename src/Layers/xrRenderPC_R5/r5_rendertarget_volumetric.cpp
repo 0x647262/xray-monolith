@@ -8,7 +8,6 @@
 #include "r5_rendertarget.h"
 #include "r5_console.h"
 #include "r5_rt_ops.h" // r5_open_overwrite
-#include "../xrRender/tss.h" // XRDX10SAMP_COMPARISONFILTER/COMPARISONFUNC
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
@@ -567,22 +566,10 @@ BOOL CRenderTarget::vol_spot_init()
 		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
 	//	The shadow comparison sampler is required: a body with no depth compare has no shadow term,
 	//	and this pass is reached only for lights that cast one.
-	const R_constant* smp_smap = g_vol_spot.table.get("smp_smap");
-	if (!smp_smap)
+	if (!r5_prog_smp_smap(g_vol_spot.table, code))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK vol spot: 'smp_smap' missing from reflection");
 		return FALSE;
-	}
-	{
-		const u32 slot = u32(smp_smap->samp.index);
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 	}
 	g_vol_spot.state = vkState::Create(code);
 	if (!g_vol_spot.state)
@@ -673,23 +660,11 @@ BOOL CRenderTarget::vol_lv_init()
 		if (!r5_pp_prog_samplers(g_vol_lv.table, code, nullptr))
 			return FALSE;
 		//	R4's smp_smap: the depth comparison the eight taps rely on.
-		const R_constant* smp_smap = g_vol_lv.table.get("smp_smap");
-		if (!smp_smap)
+		if (!r5_prog_smp_smap(g_vol_lv.table, code))
 		{
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK vol lv: 'smp_smap' missing from reflection");
 			return FALSE;
-		}
-		{
-			const u32 slot = u32(smp_smap->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-			code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 		}
 		g_vol_lv.state = vkState::Create(code);
 		if (!g_vol_lv.state)
@@ -1149,18 +1124,7 @@ static BOOL r5_vol_sun_variant(R5VolSunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	//	SampleCmp only in an edge-tap branch its defines compile out) never reflects smp_smap, and DXC
 	//	drops the name: absent is a legitimate body, not a broken install. The s_smap check below is
 	//	the real gate on a depth source.
-	if (const R_constant* smp_smap = pass.table.get("smp_smap"))
-	{
-		const u32 slot = u32(smp_smap->samp.index);
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
-	}
+	r5_prog_smp_smap(pass.table, code);
 	pass.state = vkState::Create(code);
 	if (!pass.state)
 		return r5_drop_variant(pass, required);

@@ -11,41 +11,13 @@
 #include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom
 #include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
-#include "../xrRender/DetailModel.h"
 #include "r5_rendertarget.h"
-#include "r5_ui3d_atlas.h"
-#include "r5_fluid.h"
-#include "r5_bus_passes.h"
-#include "r5_hdr10.h"
-#include "r5_bus_mask.h"
-#include "r5_bus_readback.h"
-#include "r5_ssfx_special_pos.h"
-#include "r5_ssfx_terrain.h"
-#include "r5_ssfx_water_data.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "../../xrEngine/environment.h"
-#include "r5_create_shader.h"
-#include "../xrRender/FHierrarhyVisual.h"
-#include "../xrRender/SkeletonCustom.h"
-#include "../xrRender/flod.h"
-#include "../xrRender/ParticleGroup.h"
-#include "../xrRender/ParticleEffect.h"
-#include "../xrRender/CHudInitializer.h"
-#include "r5_custom_fov.h"
-#include "../../xrEngine/xr_ioconsole.h"
-#include "../../xrEngine/xr_ioc_cmd.h"
-#include "../../xrEngine/CustomHUD.h"
-#include "../../xrParticles/ParticlesAsyncManager.h"
 #include "../../xrCDB/ISpatial.h"
 #include "../../xrEngine/IRenderable.h"
-#include "../xrRenderVK/vkShaderCompiler.h"
-#include "../xrRenderVK/vkShaderCache.h"
-#include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRender/dxRenderDeviceRender.h"
-#include "../xrRenderVK/vkSH_Texture.h"
-#include "../xrRender/LightTrack.h"
 #include "../../xrEngine/xr_object.h"
 #include "r5_internal.h"
 
@@ -57,17 +29,6 @@
 //	caller's counters and r5_vk_demand_touch_pass; any draw the replay declines flushes first, so the per-draw
 //	path starts from a clean state. Everything per logical draw (counters, demand stamp, forward_seen) stays in
 //	the caller.
-enum R5MdiWhy : u8
-{
-	R5MDI_OK = 0,
-	R5MDI_TREE,
-	R5MDI_TYPE,
-	R5MDI_TESS,
-	R5MDI_LOD,
-	R5MDI_STATE,
-	R5MDI_NOGEOM,
-	R5MDI_WHY_COUNT
-};
 
 //	Per-frame pass legality memo: last-pass hit first, then a flat vector scanned linearly (tens of distinct
 //	passes per frame), cleared each frame with its capacity kept so nothing allocates after warm-up.
@@ -76,11 +37,11 @@ struct R5MdiFrame
 	struct Ent
 	{
 		SPass* p;
-		u8 why;
+		bool ok;
 	};
 	u32 stamp = 0; // Device.dwFrame + 1 of the last frame decided
 	SPass* last_p = nullptr;
-	u8 last_why = R5MDI_OK;
+	bool last_ok = false;
 	xr_vector<Ent> memo;
 };
 inline R5MdiFrame r5_mdi_frame_state;
@@ -102,42 +63,37 @@ inline const R5MdiFrame& r5_mdi_frame()
 //	slim one), no cl_LOD binder (set_LOD would write a per-draw constant) and an order-independent depth state
 //	(z test + write, LESS or LESSEQUAL), so reordering a group cannot change the depth result. A pass with no state
 //	at all is ineligible, never assumed legal. A pass without a hull shader holds the "null" one, whose sh is null.
-inline u8 r5_mdi_pass_why(SPass* p)
+inline bool r5_mdi_pass_ok(SPass* p)
 {
 	if (!p)
-		return R5MDI_NOGEOM;
+		return false;
 	R5MdiFrame& F = r5_mdi_frame_state;
 	if (p == F.last_p)
-		return F.last_why;
-	u8 why = 0xFFu;
+		return F.last_ok;
+	bool ok = false, memoized = false;
 	for (const R5MdiFrame::Ent& e : F.memo)
 	{
 		if (e.p == p)
 		{
-			why = e.why;
+			ok = e.ok;
+			memoized = true;
 			break;
 		}
 	}
-	if (0xFFu == why)
+	if (!memoized)
 	{
-		why = R5MDI_OK;
 		R_constant_table* t = p->constants._get();
-		if (p->hs && p->hs->sh)
-			why = R5MDI_TESS;
-		else if (t && r5_mdi_table_has_lod(t))
-			why = R5MDI_LOD;
-		else
+		if (!(p->hs && p->hs->sh) && !(t && r5_mdi_table_has_lod(t)))
 		{
 			const SState* ss = p->state._get();
 			const vkState* s = ss ? ss->state : nullptr;
-			if (!s || !s->z_enable || !s->z_write || (D3DCMP_LESS != s->z_func && D3DCMP_LESSEQUAL != s->z_func))
-				why = R5MDI_STATE;
+			ok = s && s->z_enable && s->z_write && (D3DCMP_LESS == s->z_func || D3DCMP_LESSEQUAL == s->z_func);
 		}
-		F.memo.push_back({p, why});
+		F.memo.push_back({p, ok});
 	}
 	F.last_p = p;
-	F.last_why = why;
-	return why;
+	F.last_ok = ok;
+	return ok;
 }
 
 //	The arguments V->Render(LOD) would hand RCache.Render, without drawing.
@@ -175,26 +131,21 @@ struct R5MdiReplay
 	}
 	~R5MdiReplay() { flush(); }
 
-	u8 classify(dxRender_Visual* V, ShaderElement* E, u32 iPass) const
+	bool groupable(dxRender_Visual* V, ShaderElement* E, u32 iPass) const
 	{
 		const u32 t = V->Type;
-		if (MT_TREE_ST == t || MT_TREE_PM == t)
-			return R5MDI_TREE;
 		if (MT_NORMAL != t && MT_PROGRESSIVE != t)
-			return R5MDI_TYPE;
-		if (!r5_mdi_rm_geom(V)._get())
-			return R5MDI_NOGEOM;
-		if (!scope_ok)
-			return R5MDI_STATE;
-		return r5_mdi_pass_why(E->passes[iPass]._get());
+			return false;
+		if (!r5_mdi_rm_geom(V)._get() || !scope_ok)
+			return false;
+		return r5_mdi_pass_ok(E->passes[iPass]._get());
 	}
 
 	//	true: the draw was handled (queued, or a degenerate mesh with nothing to draw). false: the caller runs the
 	//	per-draw body; the open group has been flushed, so RCache is the caller's to change.
 	bool queue(dxRender_Visual* V, ShaderElement* E, u32 iPass, float LOD)
 	{
-		const u8 why = classify(V, E, iPass);
-		if (R5MDI_OK != why)
+		if (!groupable(V, E, iPass))
 		{
 			flush();
 			return false;

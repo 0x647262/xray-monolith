@@ -265,7 +265,7 @@ enum
 
 //	One deferred GetGraphics call, self-contained by value. `info`'s pointers
 //	are not owned: see the Threading note above for what they name and why it
-//	outlives the drain.
+//	outlives the level pre-warm's drain. For a model, R5ModelWarmBatch holds it.
 struct R5WarmItem
 {
 	VK_PipelineKey key;
@@ -440,10 +440,9 @@ static void r5_raw_warm_emit(const R5PrewarmPassDesc& d, void* ctx)
 //	so none does here) and its counters change under m_guard. The deadline is one atomic latch: the first
 //	thread to see the budget spent sets it and every thread stops pulling, leaving the rest unbuilt.
 //	`executed` receives per-category counts of items handed to GetGraphics (merged from per-thread partials
-//	after the join). `drained`, when given, receives one flag per item, set once that item's GetGraphics
-//	has returned; each flag is written by one thread. Returns true when the deadline cut the queue short.
+//	after the join). Returns true when the deadline cut the queue short.
 static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32 budget_ms,
-                        u32 workers, u32 (&executed)[R5W_COUNT], xr_vector<u8>* drained = nullptr)
+                        u32 workers, u32 (&executed)[R5W_COUNT])
 {
 	if (items.empty())
 		return false;
@@ -484,8 +483,6 @@ static bool r5_warm_run(const xr_vector<R5WarmItem>& items, const CTimer& t, u32
 			info.warm = true;
 			PipelineManagerVK.GetGraphics(it.key, info);
 			++mine.n[it.category];
-			if (drained)
-				(*drained)[i] = 1;
 		}
 	};
 
@@ -933,33 +930,109 @@ static std::unique_ptr<R5WarmSeen> s_model_warm_seen;
 //	pipelines the memo names as warm, so an advance forgets the memo.
 static u64 s_model_warm_purge_epoch = 0;
 
+//	The pipeline builds of one new model. The workers only read it; the engine thread creates it and, once
+//	`running` is 0, destroys it. The references keep alive what the items point at: the model can be deleted
+//	and the object mask can drop its tables while a build runs. The icon and scope shaders belong to the render
+//	target, which goes only after a join. The shader modules need no reference: GetGraphics refuses a destroyed
+//	one, and none is destroyed under a build.
+struct R5ModelWarmBatch
+{
+	xr_vector<R5WarmItem> items;
+	xr_vector<ref_shader> shaders;
+	xr_vector<ref_declaration> decls;
+	xr_vector<ref_ctable> tables;
+	shared_str model;
+	u32 skipped_decl = 0;
+	u64 t_start = 0;
+	std::atomic<u64> t_end{0};
+	std::atomic<size_t> next{0};
+	std::atomic<u32> running{0};
+};
+//	std::vector: xalloc constructs elements by copying them, which a unique_ptr forbids.
+static std::vector<std::unique_ptr<R5ModelWarmBatch>> s_model_warm_batches;
+static xr_task_group s_model_warm_tasks;
+static std::atomic<bool> s_model_warm_stop{false};
+
+static void r5_model_warm_drain(R5ModelWarmBatch& b)
+{
+	PROF_EVENT("R5::ModelWarmDrain", PROF_CAT(Streaming));
+	while (!s_model_warm_stop.load(std::memory_order_relaxed))
+	{
+		const size_t i = b.next.fetch_add(1, std::memory_order_relaxed);
+		if (i >= b.items.size())
+			break;
+		PipelineManagerVK.GetGraphics(b.items[i].key, b.items[i].info);
+	}
+	b.t_end.store(CPU::QPC(), std::memory_order_relaxed);
+	//	Last: the engine thread may destroy the batch from here on.
+	b.running.fetch_sub(1, std::memory_order_release);
+}
+
+//	Drops the builds not started yet and waits for the running ones.
+static void r5_model_warm_join()
+{
+	s_model_warm_stop.store(true, std::memory_order_relaxed);
+	s_model_warm_tasks.wait();
+	s_model_warm_stop.store(false, std::memory_order_relaxed);
+	s_model_warm_batches.clear();
+}
+
+//	Releases the batches whose builds are done. Called once per frame (CRender::OnFrame).
+void r5_model_warm_poll()
+{
+	for (size_t i = 0; i < s_model_warm_batches.size();)
+	{
+		const R5ModelWarmBatch& b = *s_model_warm_batches[i];
+		if (0 != b.running.load(std::memory_order_acquire))
+		{
+			++i;
+			continue;
+		}
+		//	Under a millisecond every pipeline existed already or came from the driver's cache.
+		const double ms = double(b.t_end.load(std::memory_order_relaxed) - b.t_start) * 1000.0 / double(CPU::qpc_freq);
+		static u32 s_lines = 0;
+		if (ms >= 1.0 && s_lines < 64)
+		{
+			++s_lines;
+			RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
+			    "VK prewarm model: %u pipelines queued, done in the background after %.1f ms (model '%s', %u skipped for a "
+			    "declaration mismatch)",
+			    u32(b.items.size()), ms, b.model.c_str(), b.skipped_decl);
+		}
+		s_model_warm_batches.erase(s_model_warm_batches.begin() + i);
+	}
+}
+
 static void r5_model_warm_arm(bool on)
 {
 	s_model_warm_armed = on;
 	//	The post-prewarm build census runs over exactly the span the per-model warm does.
 	PipelineManagerVK.ArmCensus(on);
 	if (!on)
+	{
+		r5_model_warm_join();
 		s_model_warm_seen.reset();
+	}
 }
 
-//	Forgets every key the per-model warm has marked. Called at a device reset, after
-//	which the target formats a pipeline is keyed on can differ, and when the device is
+//	Ends the per-model builds and forgets every key the per-model warm has marked. Called at a device
+//	reset, after which the target formats a pipeline is keyed on can differ, and when the device is
 //	destroyed (r5.cpp reset_begin; r5_device_render.cpp RecreateSwapchainBracket and OnDeviceDestroy).
 void r5_model_warm_reset_seen()
 {
+	r5_model_warm_join();
 	s_model_warm_seen.reset();
 }
 
-//	Builds, on the prewarm worker path, the pipelines a model created after the level load will draw with
-//	(a weapon's HUD model is first created at its first equip; its deffer_model_hud_* x deffer_base_hud_*
-//	pipelines would otherwise compile inside the frame that first draws it, a main-thread stall of tens of
-//	ms). Same routing, input checks and counters as pass 4a: a declaration that contradicts the VS is
-//	skipped and counted, never built. Main thread only (it reads engine state like the walk); it waits for
-//	the drain, which on a warm VkPipelineCache is a cache-hit build per pipeline. r__vk_prewarm_ms is the
-//	on/off switch; the per-call budget is that value capped at 250 ms, which only bounds a pathological
-//	cold cache: every queued pipeline is drawn from the very next frame, and one the budget cut off would
-//	compile serially on the render thread. Called by CRender::model_Create (r5.cpp) with the visual it
-//	just returned.
+//	Queues, for worker threads, the pipelines a model created after the level load will draw with (a weapon's
+//	HUD model is first created at its first equip; its deffer_model_hud_* x deffer_base_hud_* pipelines would
+//	otherwise compile inside the frame that first draws it). Same routing and input checks as pass 4a: a
+//	declaration that contradicts the VS is skipped and counted, never built. Main thread only (it reads engine
+//	state like the walk), and it does not wait: a draw that comes before its pipeline is ready waits for that
+//	build in GetGraphics, or builds it itself when no worker has started it. The workers of all models together
+//	take at most half the logical CPUs (at least one per model), since frames that need the task pool run
+//	meanwhile. r__vk_prewarm_ms at 0 turns it off; its value bounds only the level pre-warm. Called by
+//	CRender::model_Create (r5.cpp) with the visual it just returned.
 void r5_prewarm_model(IRenderVisual* iv)
 {
 	extern int r__vk_prewarm_ms;
@@ -1001,36 +1074,31 @@ void r5_prewarm_model(IRenderVisual* iv)
 	if (queue.items.empty())
 		return;
 
-	CTimer t;
-	t.Start();
-	const u32 builds_before = PipelineManagerVK.builds;
-	const u32 budget_ms = std::min<u32>(u32(r__vk_prewarm_ms), 250u);
-	xr_vector<u8> drained(queue.items.size(), 0);
-	u32 executed[R5W_COUNT] = {};
-	[[maybe_unused]] const bool budget_cut = r5_warm_run(queue.items, t, budget_ms,
-	    std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)), executed, &drained);
-#if XR_PROFILER_ENABLED
-	if (budget_cut)
+	u32 busy = 0;
+	for (const auto& other : s_model_warm_batches)
+		busy += other->running.load(std::memory_order_relaxed);
+	const u32 cap = std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads / 2));
+
+	s_model_warm_batches.push_back(std::make_unique<R5ModelWarmBatch>());
+	R5ModelWarmBatch* b = s_model_warm_batches.back().get();
+	b->items = std::move(queue.items);
+	for (dxRender_Visual* V : leaves)
 	{
-		char msg[256];
-		xr_sprintf(msg, sizeof(msg), "VK prewarm model budget hit: %zu of %zu left, %.120s",
-		    size_t(std::count(drained.begin(), drained.end(), u8(0))), drained.size(),
-		    ((dxRender_Visual*)iv)->dbg_name.c_str());
-		PROF_MSG_C(msg, 0xFFA500);
+		b->shaders.push_back(V->shader);
+		b->decls.emplace_back(const_cast<SDeclaration*>(r5_mesh_decl(V)));
 	}
-#endif
-	//	The walk marked every queued key; only the ones the drain built stay marked, so
-	//	an item the budget cut off is warmed when the next model needs it.
-	for (size_t i = 0; i < queue.items.size(); ++i)
-		if (!drained[i])
-			s_model_warm_seen->erase(queue.items[i].key);
-	//	Only a call that actually had something to compile is worth a line.
-	const u32 built = PipelineManagerVK.builds - builds_before;
-	static volatile LONG s_lines = 0;
-	if (built && ::InterlockedIncrement(&s_lines) <= 64)
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-		    "VK prewarm model: %u pipelines, %.1f ms (model '%s', %u skipped for a declaration mismatch)", built,
-		    t.GetElapsed_ms_f(), ((dxRender_Visual*)iv)->dbg_name.c_str(), skipped_decl);
+	for (R5WarmItem& it : b->items)
+	{
+		it.info.warm = true;
+		b->tables.emplace_back(const_cast<R_constant_table*>(it.info.ctable));
+	}
+	b->model = ((dxRender_Visual*)iv)->dbg_name;
+	b->skipped_decl = skipped_decl;
+	b->t_start = CPU::QPC();
+	const u32 workers = std::min<u32>(u32(b->items.size()), cap > busy ? cap - busy : 1u);
+	b->running.store(workers, std::memory_order_relaxed);
+	for (u32 w = 0; w < workers; ++w)
+		s_model_warm_tasks.run([b]() { r5_model_warm_drain(*b); });
 }
 
 //	The sky, cloud and rain draws the environment issues every frame it is up. Their shaders and geometry belong to
@@ -1635,11 +1703,6 @@ void CRender::level_Load(IReader* fs)
 	R_ASSERT(0 != g_pGameLevel);
 	R_ASSERT(!b_loaded);
 
-	// Re-open texture-task admission before the shader table below can create or reload any texture
-	// (DEV->Create resolves blender texture lists, which can reach CResourceManager::_CreateTexture):
-	// level_Unload stops admission and it stays stopped otherwise. See vkSH_Texture.h.
-	r5_texture_tasks_resume();
-	r5_vk_residency_resume(); // same bracket, own task pool
 	pApp->LoadBegin();
 	DEV->DeferredLoad(TRUE);
 
@@ -1886,6 +1949,10 @@ void CRender::level_Unload()
 	r5_texture_tasks_stop_and_wait();
 	r5_vk_residency_stop_and_wait(); // same bracket, own task pool
 
+	//	The per-model warm names this level's shaders and declarations, and the object mask shaders the shader bus
+	//	releases below.
+	r5_model_warm_arm(false);
+
 	//	Cull workers (sun cascades, local-light prefetch) read Visuals[],
 	//	the walk tables and the sector list. Join both groups before any of
 	//	that is torn down or cleared below; both are idempotent no-ops when
@@ -1912,9 +1979,6 @@ void CRender::level_Unload()
 	//	alone: they hold staging buffers, not level surfaces, and look their source target up by id at capture
 	//	time.
 	r5_bus_on_level_unload();
-
-	//	The per-model warm names this level's shaders and declarations.
-	r5_model_warm_arm(false);
 
 	//	MapTextures[0..3] point into the terrain blenders' name buffers, which die with this
 	//	level's shaders: the module drops its copy and zeroes them while they are still valid.
@@ -2056,6 +2120,10 @@ void CRender::level_Unload()
 		TexturesVK.CollectGarbage(TRUE);
 		RenderTargetsVK.CollectGarbage(TRUE);
 	}
+
+	//	Here and not at the next level_Load: the main menu loads its textures through the same tasks.
+	r5_texture_tasks_resume();
+	r5_vk_residency_resume();
 
 	b_loaded = FALSE;
 }

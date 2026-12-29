@@ -242,6 +242,8 @@ BOOL VK_ConstantRing::EnsureSpill(VkDeviceSize need)
 	VmaAllocationCreateInfo aci{};
 	aci.usage = VMA_MEMORY_USAGE_AUTO;
 	aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	//	The main ring's tier. Counts only when VMA gives the buffer memory of its own.
+	aci.priority = 1.0f;
 
 	VkBuffer new_buffer = VK_NULL_HANDLE;
 	VmaAllocation new_allocation = VK_NULL_HANDLE;

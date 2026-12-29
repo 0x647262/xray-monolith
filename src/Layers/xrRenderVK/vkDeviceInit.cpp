@@ -1262,14 +1262,12 @@ void VK_HW::CreateDeviceCoreFeatures(DeviceCreateState& s)
 	r5_probe_format_features(*this, s.supported, s.f2.features);
 	r5_enable_shader_capabilities(*this, s.supported, s.f2.features);
 
-	//	geometryShader and samplerAnisotropy are required by r5_device_suitable, so these are TRUE here by
-	//	construction; they are queried and enabled the same way so a change to that gate can never start
-	//	requesting an unreported feature.
-	has_geometry_shader = s.supported.geometryShader ? TRUE : FALSE;
-	s.f2.features.geometryShader = has_geometry_shader;   // r3 .gs stages, fluid-sim base grid
-
-	has_sampler_anisotropy = s.supported.samplerAnisotropy ? TRUE : FALSE;
-	s.f2.features.samplerAnisotropy = has_sampler_anisotropy;   // D3DTEXF_ANISOTROPIC samplers
+	//	geometryShader and samplerAnisotropy are required by r5_device_suitable. Both are copied from what the
+	//	device reports, so a change to that gate can never start requesting an unreported feature. The fluid
+	//	simulation's base grid pass binds a geometry shader with no substitute, and VK_SamplerCache enables
+	//	anisotropic filtering without a feature check (VUID-VkSamplerCreateInfo-anisotropyEnable-01070).
+	s.f2.features.geometryShader = s.supported.geometryShader;       // r3 .gs stages, fluid-sim base grid
+	s.f2.features.samplerAnisotropy = s.supported.samplerAnisotropy; // D3DTEXF_ANISOTROPIC samplers
 
 	//	shaderClipDistance: enabled whenever the adapter reports it. The mounted accum_volumetric.vs
 	//	declares SV_ClipDistance0/1 and fills all six components from dot(hpos, FrustumClipPlane[i]) with
@@ -1412,17 +1410,11 @@ void VK_HW::CreateDeviceOptionalFeatureBits(DeviceCreateState& s)
 	//	Every Vulkan implementation supports robustBufferAccess (mandatory since 1.0).
 	s.f2.features.robustBufferAccess = RenderDebug::RobustRequested() ? VK_TRUE : VK_FALSE;
 
-	//	One aggregate line: geometryShader/samplerAnisotropy firing here would mean r5_device_suitable and
-	//	this query have drifted apart, and fillModeNonSolid/imageCubeArray firing is routine on hardware
-	//	missing either. DedicatedOnly because this is a one-shot device-capability record, not an
-	//	operator-facing failure.
-	if (!has_geometry_shader || !has_sampler_anisotropy || !has_fill_mode_non_solid || !has_image_cube_array ||
-	    !has_independent_blend)
+	//	One aggregate line: any of these firing is routine on hardware that misses the feature. DedicatedOnly
+	//	because this is a one-shot device-capability record, not an operator-facing failure.
+	if (!has_fill_mode_non_solid || !has_image_cube_array || !has_independent_blend)
 		RendererLog(ELogCategory::Device, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-			"VK: optional features - geometryShader %s, samplerAnisotropy %s, fillModeNonSolid %s, "
-			"imageCubeArray %s, independentBlend %s",
-			has_geometry_shader ? "yes" : "no",
-			has_sampler_anisotropy ? "yes" : "no",
+			"VK: optional features - fillModeNonSolid %s, imageCubeArray %s, independentBlend %s",
 			has_fill_mode_non_solid ? "yes" : "no",
 			has_image_cube_array ? "yes" : "no",
 			has_independent_blend ? "yes" : "no");
@@ -2018,11 +2010,15 @@ BOOL VK_HW::CreateDeviceAllocator(DeviceCreateState& s)
 	aci.device = device;
 	aci.instance = instance;
 	aci.vulkanApiVersion = VK_API_VERSION_1_3;
+	//	The driver's allocation cost grows with the size, and the thread that needs a new block waits for it,
+	//	the render thread included when it creates a texture. VMA's default of 256 MB can take over 10 ms.
+	aci.preferredLargeHeapBlockSize = 32ull << 20;
 	if (s.have_budget)
 		aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 	//	VK_EXT_memory_priority only, independent of the pageable half: VMA uses this flag to pass
 	//	VkMemoryPriorityAllocateInfoEXT at allocation time, honouring VmaAllocationCreateInfo::priority for
-	//	dedicated allocations only. Render targets, textures and the per-frame rings set their priorities.
+	//	dedicated allocations only. Render targets, textures, static and texel buffers and the per-frame
+	//	rings set their priorities.
 	if (ext_memory_priority)
 		aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
 	u64 real_heap_size = 0;
@@ -2070,6 +2066,8 @@ BOOL VK_HW::CreateDevicePoolsAndDefaults()
 		m_upload_failed_count = 0;
 		m_upload_dead = false;
 	}
+
+	CreateStagingPool();
 
 	//	Occlusion query pool. Occlusion queries need no device feature (occlusionQueryPrecise only adds
 	//	VK_QUERY_CONTROL_PRECISE_BIT, which OccqBegin sets when the feature was enabled above) and every

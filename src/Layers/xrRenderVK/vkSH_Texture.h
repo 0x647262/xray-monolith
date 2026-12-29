@@ -22,11 +22,12 @@
 // Each asynchronous admission owns one strong `ref_texture` in the pending map while its PPL callable
 // captures only the stable raw key, so queued or running work cannot outlive the caller-owned texture.
 //
-// r5_texture_tasks_resume()/r5_texture_tasks_stop_and_wait() are the global admission gate: level-load
-// and device-create resume it; level-unload, device-shutdown and vid_restart's resource reset stop it
-// FIRST (closing admission, bumping the epoch every admitted-but-not-yet-dequeued task will see, then
-// blocking on textures_load_tasks.wait() until every admitted task, queued or running, has finished)
-// before touching anything a worker's Load() reads or writes (pSurface, TexturesVK, HWVK). There is no
+// r5_texture_tasks_resume()/r5_texture_tasks_stop_and_wait() are the global admission gate. It is closed only
+// during a teardown: level-unload and vid_restart's resource reset reopen it at their end, device-create after a
+// device-shutdown. All three stop it FIRST (closing admission, bumping the epoch every
+// admitted-but-not-yet-dequeued task will see, then blocking on textures_load_tasks.wait() until every admitted
+// task, queued or running, has finished) before touching anything a worker's Load() reads or writes (pSurface,
+// TexturesVK, HWVK). There is no
 // cancel: a queued task no-ops when it dequeues (its captured epoch no longer matches), and a task already
 // inside Load() finishes its bounded work, which the wait() covers.
 // NEVER call stop_and_wait while holding creationGuard (ResourceManager.h) or any other lock a worker
@@ -78,8 +79,8 @@ void r5_texture_prefetch_adopt(CTexture* t);
 // physical RAM when that is larger. 0 = no cap. The renderer registers it as a console variable.
 extern int r__vk_ram_payload_mb;
 
-// 1 (default): UI code sizes a texture that is still loading from its file header and draws without it for up to 250 ms,
-// then waits (CTexture::vk_ui_size). Animations, videos, PNG data and compressed archive entries are always waited for.
+// 1 (default): UI code draws nothing for a texture that is still loading, for up to 250 ms, then waits
+// (CTexture::vk_ui_size). Animations and videos are always waited for.
 // 0: always waits. The renderer registers it as a console variable.
 extern int r__vk_ui_async;
 

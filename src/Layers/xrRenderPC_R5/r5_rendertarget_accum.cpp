@@ -6,13 +6,14 @@
 
 #include "stdafx.h"
 
+#include <optional>
+
 #include "r5.h"
 #include "r5_rendertarget.h"
 #include "r5_rt_ops.h"
 #include "r5_console.h"
 #include "../../xrEngine/xrLevel.h"
 #include "../../xrCDB/xrCDB.h"
-#include "../xrRender/tss.h" // XRDX10SAMP_COMPARISONFILTER/COMPARISONFUNC
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
@@ -229,18 +230,7 @@ static BOOL r5_accum_build_state(R5AccumPass& pass, D3DBLEND dest = D3DBLEND_ONE
 	//	one field, and this sampler's W must wrap while U and V clamp.
 	r5_prog_smp_material(pass.table, code);
 	//	shadow.h's SamplerComparisonState: the recipe composite_init programs for the sun cascades.
-	if (const R_constant* c = pass.table.get("smp_smap"))
-	{
-		const u32 slot = u32(c->samp.index);
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
-	}
+	r5_prog_smp_smap(pass.table, code);
 	pass.state = vkState::Create(code);
 	if (!pass.state)
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
@@ -1199,7 +1189,8 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 	//	Faces that issued a grass/detail draw for this light, summed from g_point_smap_detail_ran in
 	//	the per-face loop.
 	u32 point_faces_detail_drawn = 0;
-	R5_PHASE(R5P_smap_point);
+	//	Opened at the first face that draws: a light whose faces are all culled or gated times nothing.
+	std::optional<R5PhaseScope> gpu_phase;
 	//	No scissor during the shadow walk, as for spot: it is a light-space depth pass over the whole
 	//	target.
 	RCache.set_Scissor(nullptr, "r5_light_scissor(point smap walk)");
@@ -1240,6 +1231,8 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 			++point_faces_culled;
 			continue;
 		}
+		if (!gpu_phase)
+			gpu_phase.emplace(R5P_smap_point);
 		RImplementation.render_point_smap(L, f, al.face_xform[f], c, d, al.face_rendered[f], any_casters,
 		                                   transluent);
 		al.face_transluent[f] = transluent;
@@ -1275,6 +1268,7 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 			++af.n_dropped_zero_caster;
 		}
 	}
+	r5_point_casters_release();
 
 	//	render_point_smap's scope(s) replaced this one: reopened ONCE for all six faces, not per face,
 	//	since nothing draws into rt_Accumulator between faces. The same load-not-clear / VS-restore /

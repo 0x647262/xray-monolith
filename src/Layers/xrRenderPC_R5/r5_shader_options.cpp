@@ -10,33 +10,10 @@
 
 #include "stdafx.h"
 #include "r5_engine_interface.h"
-#include "../../xrEngine/XR_IOConsole.h"
-#include "../xrRenderVK/vkShaderCompiler.h"
-#include "r5_create_shader.h"
-#include "r5_corpus_shader.h"
-#include "r5_rendertarget.h"
 #include "r5_shader_defines.h"
-#include "r5_bus_buffers.h"
-#include "r5_bus_mask.h"
-#include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRenderVK/vkConstantTable.h"
-#include "../xrRenderVK/vkVertexLayout.h"
-#include "../xrRenderVK/vkConstantRing.h"
-#include "../xrRenderVK/vkIndirectRing.h"
-#include "../xrRenderVK/vkSamplerCache.h"
-#include "../xrRenderVK/vkState.h"
-#include "../xrRenderVK/vkPipeline.h"
-#include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait
-#include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h"
-#include "../xrRender/FVF.h"
-#include "../xrRender/dxRenderDeviceRender.h"
-#include "r5_debug_render.h"
 #include "../xrRender/xrRender_console.h"
-
-#include "../../xrEngine/xr_ioc_cmd.h"
 
 // engine-owned (xr_ioc_cmd.cpp), set from the renderer_r* token name
 extern ENGINE_API BOOL r2_sun_static;
@@ -104,7 +81,6 @@ static void r5_probe_launch_options(R5_ShaderOptions& o)
 	// SMAP / DST, as R4 derives them: the DX10+ path hardcodes all of these, there is nothing to query. Same on Vulkan.
 	o.HW_smap = TRUE;
 	o.HW_smap_PCF = TRUE;
-	o.HW_smap_FETCH4 = FALSE;
 	o.fp16_filter = TRUE;
 	o.fp16_blend = TRUE;
 
@@ -228,14 +204,10 @@ static void r5_probe_ssao(R5_ShaderOptions& o)
 //	MSAA is pinned off; HDR10 follows the swapchain.
 static void r5_probe_msaa_and_hdr10(R5_ShaderOptions& o)
 {
-	// R5 has no MSAA: R4 derives o.dx10_msaa live from the ps_r3_msaa console var (dx10_msaa = ps_r3_msaa && !hdr10,
-	// samples = 1<<ps_r3_msaa, plus the ps_r3_msaa_atest ATOC/native alpha-test modes), and R5 pins every one of those
-	// derivations OFF/1/NONE: the render-target layer and vkDraw pipeline creation have no multisample attachment and no
-	// per-sample-count pipeline variants.
-	o.dx10_msaa = FALSE;
-	o.dx10_msaa_samples = 1;
-	o.dx10_msaa_opt = FALSE;
-	o.dx10_msaa_alphatest = R5_MSAA_ATEST_NONE;
+	// R5 has no MSAA: the render-target layer and vkDraw pipeline creation have no multisample attachment and no
+	// per-sample-count pipeline variants. The alpha-test mode R4 derives from ps_r3_msaa_atest is pinned to NONE; the
+	// shared blenders read it.
+	o.dx10_msaa_alphatest = CRender::MSAA_ATEST_NONE;
 
 	//	R4 derives this from the shared console var (o.dx11_hdr10 = !!ps_r4_hdr10_on). R5 derives it from the swapchain: it is set
 	//	only when VK_HW::CreateSwapchain negotiated A2B10G10R10_UNORM_PACK32 + HDR10_ST2084_EXT (HWVK.hdr10_active()), never from
@@ -288,7 +260,6 @@ static void r5_probe_ssfx(R5_ShaderOptions& o)
 		o.ssfx_rain = FS.exist(fn, "$game_shaders$", "r3\\effects_rain_splash", ".ps") ? 1 : 0;
 		o.ssfx_blood = FS.exist(fn, "$game_shaders$", "r3\\effects_wallmark_blood", ".ps") ? 1 : 0;
 		o.ssfx_branches = FS.exist(fn, "$game_shaders$", "r3\\deffer_tree_branch_aref_bump-hq", ".ps") ? 1 : 0;
-		o.ssfx_hud_raindrops = FS.exist(fn, "$game_shaders$", "r3\\deffer_base_hud_bump", ".ps") ? 1 : 0;
 		o.ssfx_ssr = FS.exist(fn, "$game_shaders$", "r3\\ssfx_ssr", ".ps") ? 1 : 0;
 		o.ssfx_terrain = FS.exist(fn, "$game_shaders$", "r3\\deffer_terrain_high_flat_d", ".ps") ? 1 : 0;
 		o.ssfx_volumetric = FS.exist(fn, "$game_shaders$", "r3\\ssfx_volumetric_blur", ".ps") ? 1 : 0;
@@ -312,9 +283,9 @@ static void r5_probe_ssfx(R5_ShaderOptions& o)
 static void r5_log_shader_options(const R5_ShaderOptions& o, u32 vendor)
 {
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-	    "VK: shader options: smap %u, msaa %u, ssao %u (hbao %u hdao %u), minmax_sm %u, tess %u, vendor %04X, "
+	    "VK: shader options: smap %u, msaa 0, ssao %u (hbao %u hdao %u), minmax_sm %u, tess %u, vendor %04X, "
 	    "dx11_hdr10 = %u",
-	    o.smapsize, o.dx10_msaa ? o.dx10_msaa_samples : 0, ps_r_ssao,
+	    o.smapsize, ps_r_ssao,
 	    o.ssao_hbao, o.ssao_hdao, o.dx10_minmax_sm, o.dx11_enable_tessellation, vendor, o.dx11_hdr10);
 	//	`branches` and `blood` are part of this census because `branches` is not cosmetic: it is the capability gate in the shared
 	//	Blender_tree (`oBlend.value && RImplementation.o.ssfx_branches`) that swaps a tree's shader to the `tree_branch` variant.
@@ -414,7 +385,6 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	s.fp16_blend = !!o.fp16_blend;
 	s.hw_smap = !!o.HW_smap;
 	s.hw_smap_pcf = !!o.HW_smap_PCF;
-	s.hw_smap_fetch4 = !!o.HW_smap_FETCH4;
 	s.sjitter = !!o.sjitter;
 	s.use_branching = !!o.use_branching;
 	s.use_vtf = !!o.use_vtf;
@@ -429,11 +399,6 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	s.ssao_hbao = !!o.ssao_hbao;
 	s.ssao_half_data = !!o.ssao_half_data;
 	s.hbao_vectorized = !!o.hbao_vectorized;
-
-	s.msaa = !!o.dx10_msaa;
-	s.msaa_opt = !!o.dx10_msaa_opt;
-	s.msaa_samples = o.dx10_msaa_samples;
-	s.msaa_alphatest = o.dx10_msaa_alphatest;
 
 	s.skinning_mode = Engine.External.GetSkinningMode();
 

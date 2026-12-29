@@ -27,7 +27,7 @@ namespace
 	const char* CategoryName(ELogCategory category)
 	{
 		static const char* const names[] = {
-			"general", "control", "debug", "stats", "validation", "device", "memory",
+			"control", "debug", "stats", "validation", "device", "memory",
 			"resource", "pipeline", "descriptor", "synchronization", "presentation", "gap" };
 		const size_t i = size_t(category);
 		return i < sizeof(names) / sizeof(names[0]) ? names[i] : "?";
@@ -92,13 +92,11 @@ void RendererLogV(ELogCategory category, ELogSeverity severity, ERendererLogVisi
 {
 	if (!format)
 		return;
-	const bool diagnostics = RenderDebug::Enabled();
-	if (visibility == ERendererLogVisibility::DedicatedOnly && !diagnostics)
+	const bool dedicated = visibility == ERendererLogVisibility::DedicatedOnly;
+	if (dedicated && !RenderDebug::Enabled())
 		return;
-	const bool tagged = visibility == ERendererLogVisibility::DedicatedOnly ||
-		(visibility == ERendererLogVisibility::PreferDedicated && diagnostics);
 	const char mark = SeverityMark(severity);
-	const char* const tag = tagged ? CategoryName(category) : nullptr;
+	const char* const tag = dedicated ? CategoryName(category) : nullptr;
 
 	char stack[2048];
 	va_list measure;

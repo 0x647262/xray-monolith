@@ -680,7 +680,7 @@ void CModelPool::memory_stats(u32& vb_mem_video, u32& vb_mem_system, u32& ib_mem
 #elif defined(USE_VK)
 		//	The wrapper carries the byte size; there is no per-pool split on
 		//	Vulkan, so both counters get the same value the DX10 arm gives them.
-		//	m_fast is never created here, so the visual's own buffers are counted.
+		//	m_fast exists only when the file has a fast path chunk, so the visual's own buffers are counted.
 		//	A software-skinned visual has no vertex buffer of its own: its
 		//	vertices live in the shared dynamic buffer.
 		if (vis_ptr->p_rm_Indices)

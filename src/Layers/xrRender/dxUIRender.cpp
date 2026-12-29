@@ -158,7 +158,7 @@ void dxUIRender::SetScissor(Irect* rect)
 #endif	//	(RENDER == R_R3) || (RENDER == R_R4)
 }
 
-void dxUIRender::GetActiveTextureResolution(Fvector2& res)
+bool dxUIRender::GetActiveTextureResolution(Fvector2& res)
 {
 #if defined(USE_VK)
 	CTexture* T = RCache.get_BoundPixelTexture(0);
@@ -178,15 +178,17 @@ void dxUIRender::GetActiveTextureResolution(Fvector2& res)
 	if (!T)
 	{
 		res.set(1.f, 1.f);
-		return;
+		return true;
 	}
 	u32 width, height;
-	T->vk_ui_size(width, height);
+	if (!T->vk_ui_size(width, height))
+		return false;
 	res.set(float(width), float(height));
 #else
 	CTexture* T = RCache.get_ActiveTexture(0);
 	res.set(float(T->get_Width()), float(T->get_Height()));
 #endif
+	return true;
 }
 
 bool dxUIRender::GetTextureResolution(LPCSTR name, Fvector2& res)

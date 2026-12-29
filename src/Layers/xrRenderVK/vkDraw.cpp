@@ -630,8 +630,9 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 // place. So no cached object outlives a frame slot's descriptor pool or is read by the GPU while
 // rewritten.
 // A single slot thrashes when draw order alternates between a few shaders (A B A B ...), so the cache is
-// R5_DescWays self-contained ways (s_desc_ways), true LRU, each exactly the single-slot structure (own
-// arrays, own pBufferInfo/pImageInfo targets, so switching ways moves no data). A key hit on the most
+// R5_DescWays self-contained ways (s_desc_ways) in R5_DescSets sets, LRU inside a set, each exactly the
+// single-slot structure (own arrays, own pBufferInfo/pImageInfo targets, so switching ways moves no data).
+// The key picks the set, so a lookup probes R5_DescSetWays headers. A key hit on the most
 // recently used way behaves as the single slot did. A key hit on another way (a "restore") runs the same
 // per-entry validation on that way's list, so deps 2/4/5/8 are re-read live; two more guards cover what
 // a longer-dormant list could miss:
@@ -648,8 +649,8 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 //     of array reads, restores only) instead of trusting pointer identity of `state` across draws that
 //     touched other states in between.
 // Ring offsets are never cached (refreshed every draw).
-//	Way headers, split out of VK_DescAssemblyCache: a lookup probes every way's key, LRU stamp and age, and
-//	with those inside the multi-KB payload each probe landed on another cache line. Here they are one
+//	Way headers, split out of VK_DescAssemblyCache: a lookup probes the key, LRU stamp and age of every way of
+//	a set, and with those inside the multi-KB payload each probe landed on another cache line. Here they are one
 //	contiguous array (56 bytes a way). Index k describes s_desc_ways[k]; the two are always used together.
 struct VK_DescWayHeader
 {
@@ -735,12 +736,26 @@ struct VK_DescAssemblyCache
 	Entry entries[R5_MaxDescriptorWrites];
 };
 //	Way count. Fewer ways thrash: when the per-frame set of distinct (ctable, samplers, state, layout) keys
-//	exceeds the ways, every miss evicts a still-usable way. A way costs ~14 KB of static storage (~0.9 MB
-//	at 64 ways) plus a 56-byte header. The probe loop runs only when the most recently used way did not
-//	match and stops at the first key match; a miss walks all 64 headers (~3.5 KB, well under 1 us) and is
-//	followed by a full AssembleDescriptors that costs far more. Nothing else depends on the count: the key,
-//	LRU stamps, age cut-off and purge-epoch invalidation are per way.
-static constexpr u32 R5_DescWays = 64;
+//	exceeds the ways, every miss evicts a still-usable way. A way costs ~14 KB of static storage (~3.6 MB
+//	at 256 ways) plus a 56-byte header. The probe loop runs only when the most recently used way did not
+//	match and reads one set, so its cost does not grow with the way count. Nothing else depends on the
+//	count: the key, LRU stamps, age cut-off and purge-epoch invalidation are per way.
+static constexpr u32 R5_DescSets = 64;
+static constexpr u32 R5_DescSetWays = 4;
+static constexpr u32 R5_DescWays = R5_DescSets * R5_DescSetWays;
+static_assert(0 == (R5_DescSets & (R5_DescSets - 1)), "the set index is cut from a hash");
+//	First way of the set a key belongs to. The other parts of the key follow from the constant table, so they are
+//	compared but not hashed. Both uids are small counters: each goes through a full-avalanche finalizer (splitmix64).
+static u32 r5_desc_set_base(u64 ctable_uid, u64 state_uid)
+{
+	auto mix = [](u64 x)
+	{
+		x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+		x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+		return x ^ (x >> 31);
+	};
+	return u32(mix(mix(ctable_uid) ^ state_uid) & (R5_DescSets - 1)) * R5_DescSetWays;
+}
 //	A way unused for more than this many frames is dropped at lookup. Texture and
 //	view retirement is frame-delayed, and a dormant list names handles that were
 //	live when it was built: this bounds the window in which a recycled handle
@@ -847,8 +862,8 @@ static void r5_audit_canon_samplers(const VK_PipelineManager::Entry& pso, const 
 
 //	Render-thread L1 in front of PipelineManagerVK.GetGraphics(). The per-draw memo in PrepareDrawVK holds
 //	one key, so a batch alternating between shaders missed it on most switches and took the manager's mutex
-//	and hash probe each time. These direct-mapped slots answer those misses locally; there are enough of
-//	them that a scene's few hundred distinct pipelines rarely share one. All are dropped when the
+//	and hash probe each time. These direct-mapped slots answer those misses locally; there are several per
+//	pipeline for a scene's few hundred, so most have one to themselves. All are dropped when the
 //	manager's purge epoch moves: a retired module or layout can come back under the same handle, and the
 //	key compares equal by value.
 struct R5_PsoL1Slot
@@ -857,7 +872,7 @@ struct R5_PsoL1Slot
 	VK_PipelineManager::Entry entry;
 	BOOL valid = FALSE;
 };
-static constexpr u32 R5_PsoL1Bits = 8;
+static constexpr u32 R5_PsoL1Bits = 10;
 static constexpr u32 R5_PsoL1Slots = 1u << R5_PsoL1Bits;
 static R5_PsoL1Slot s_pso_l1[R5_PsoL1Slots];
 static u64 s_pso_l1_epoch = 0;
@@ -1547,13 +1562,13 @@ BOOL R5_DrawPrep::OpenDraw(R5_DrawPrep& p)
 	p.cmd = cmd;
 
 	//	A scope bound with read-only depth cannot take a depth write: a draw that would write reopens it
-	//	writable (audit mode only counts the draw). Effective write = test AND write, as the dynamic state
-	//	sets them. Before the memo below samples the scope generation, which the reopen bumps.
-	if (RenderScopeVK.DepthWriteWatch())
+	//	writable. Effective write = test AND write, as the dynamic state sets them. Before the memo below
+	//	samples the scope generation, which the reopen bumps.
+	if (RenderScopeVK.DepthReadOnly())
 	{
 		const vkState* const st = (const vkState*)be.state;
 		if (be.z_enable && st && st->z_write)
-			(void)RenderScopeVK.OnDepthWriteDraw(cmd, be.ps_name);
+			(void)RenderScopeVK.UpgradeDepthToWrite(cmd, be.ps_name);
 	}
 
 	//	Everything below is recorded against what this command buffer already
@@ -1685,49 +1700,36 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 	if (!mru_hit)
 	{
 		//	The way that just stopped being the most recently used one is now the
-		//	newest entry of the LRU order; the lowest stamp (unusable ways first,
-		//	stamp 0 never having been used) is the victim of a miss.
+		//	newest entry of the LRU order; the lowest stamp of the key's set (unusable
+		//	ways first, stamp 0 never having been used) is the victim of a miss.
 		s_desc_hdr[way_index].stamp = ++s_desc_way_clock;
-		u32 found = R5_DescWays;
-		//	An unusable most recently used way (an assemble failure dropped it) is free: take it first.
-		u32 victim = way_usable(s_desc_hdr[way_index]) ? R5_DescWays : way_index;
-		for (u32 k = 0; k < R5_DescWays; ++k)
+		const u32 set_base = r5_desc_set_base(ctable_uid, state_uid);
+		u32 victim = set_base;
+		for (u32 k = set_base; k < set_base + R5_DescSetWays; ++k)
 		{
-			if (k == way_index)
-				continue;
 			const VK_DescWayHeader& w = s_desc_hdr[k];
 			if (way_matches(w))
 			{
-				found = k;
+				victim = k;
+				restored = TRUE;
 				break;
 			}
-			if (R5_DescWays == victim)
+			const VK_DescWayHeader& v = s_desc_hdr[victim];
+			const bool w_free = !way_usable(w), v_free = !way_usable(v);
+			if ((w_free && !v_free) || (w_free == v_free && w.stamp < v.stamp))
 				victim = k;
-			else
-			{
-				const VK_DescWayHeader& v = s_desc_hdr[victim];
-				const bool w_free = !way_usable(w), v_free = !way_usable(v);
-				if ((w_free && !v_free) || (w_free == v_free && w.stamp < v.stamp))
-					victim = k;
-			}
 		}
-		if (R5_DescWays != found)
-		{
-			way_index = found;
-			restored = TRUE;
 #if XR_PROFILER_ENABLED
+		if (restored)
 			++s_diag_cache.way_switches;
-#endif
-		}
 		else
 		{
-#if XR_PROFILER_ENABLED
 			++s_diag_cache.way_misses;
 			if (way_usable(s_desc_hdr[victim]))
 				++s_diag_cache.way_evictions;
-#endif
-			way_index = victim;
 		}
+#endif
+		way_index = victim;
 		s_desc_mru = way_index;
 	}
 	VK_DescWayHeader& dh = s_desc_hdr[way_index];

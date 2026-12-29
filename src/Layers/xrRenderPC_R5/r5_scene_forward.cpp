@@ -131,7 +131,6 @@ bool CRender::ssfx_ice_on() const
 
 void CRender::render_scene_water(bool ice)
 {
-	PROF_EVENT("render_scene_water");
 	RCache.set_xform_world(Fidentity);
 	const float WindDir = g_pGamePersistent->Environment().CurrentEnv->wind_direction;
 	const float WindVel = g_pGamePersistent->Environment().CurrentEnv->wind_velocity;

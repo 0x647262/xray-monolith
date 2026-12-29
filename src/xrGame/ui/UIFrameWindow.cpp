@@ -90,7 +90,8 @@ void CUIFrameWindow::DrawElements()
 	UIRender->SetShader(*m_shader);
 
 	Fvector2 ts;
-	UIRender->GetActiveTextureResolution(ts);
+	if (!UIRender->GetActiveTextureResolution(ts))
+		return;
 
 	Frect rect;
 	GetAbsoluteRect(rect);

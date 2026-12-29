@@ -107,6 +107,7 @@
     <ClInclude Include="r5_rendertarget_internal.h" />
     <ClInclude Include="r5_rendertarget_accum_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkVertexDecl.h" />
+    <ClInclude Include="..\xrRenderVK\ResourceManagerFactories.h" />
     <ClInclude Include="r5_engine_interface.h" />
     <ClInclude Include="r5_engine_interface_internal.h" />
     <ClInclude Include="r5_bus_lifecycle.h" />

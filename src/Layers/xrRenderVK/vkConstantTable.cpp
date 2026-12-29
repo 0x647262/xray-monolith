@@ -344,6 +344,11 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
         // buffer index rides in the high bits; get_load() masks them off
         const u32 dest = stageFlag | (blk.index << cb_shift);
 
+        //	SPIRV-Reflect marks members by access chain alone, and -O3 drops a block nothing references. A block that
+        //	is here with no chain into it is therefore loaded or passed whole (only ConstantBuffer<T> can name one), and
+        //	every member counts as read: an unread constant gets no handler.
+        const bool read_whole = 0 != (ubo->block.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
+
         for (u32 mi = 0; mi < ubo->block.member_count; ++mi)
         {
             const SpvReflectBlockVariable& m = ubo->block.members[mi];
@@ -361,7 +366,7 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             stage.members.push_back(cm);
 
             // Populate R_constant_table, matching R4's parseConstants path.
-            const bool used = 0 == (m.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
+            const bool used = read_whole || 0 == (m.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED);
             R_constant* C = r5_find_constant(table, cm.name);
             if (!C)
             {
@@ -403,7 +408,7 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
 //   CubeArray      -> VK_DIM_CUBE  (nearest; no cube-array view exists)
 //   1D, 1DArray    -> VK_DIM_2D    (nearest; no 1D view exists)
 // The last two are substitutions and are reported, since a descriptor of that kind is bound with the wrong
-// view type. The exact shape stays in VK_ResourceBinding::image_dim/image_arrayed.
+// view type.
 // ---------------------------------------------------------------------------
 static u16 r5_map_image_dim(const SpvReflectDescriptorBinding& b)
 {
@@ -638,7 +643,6 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
         rb.name = b->name;
         rb.set = b->set;
         rb.binding = b->binding;
-        rb.spirv_id = b->spirv_id;
 
         // Class matters twice: the blender recorder's r_dx10Sampler asserts C->type == RC_sampler, so folding
                 // samplers into RC_dx10texture is a hard assert; and the class is half of the engine resource index, which
@@ -717,8 +721,6 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER == b->descriptor_type)
         {
             rb.dim = r5_map_image_dim(*b);
-            rb.image_dim = u32(b->image.dim);
-            rb.image_arrayed = b->image.arrayed;
         }
 
         if (SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE == b->descriptor_type)
@@ -726,8 +728,6 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             //	A storage image's view type must match its declared Dim as a sampled image's does: binding a mounted
             //	RWTexture3D through the 2D stand-in view is an invalid descriptor write.
             rb.dim = r5_map_image_dim(*b);
-            rb.image_dim = u32(b->image.dim);
-            rb.image_arrayed = b->image.arrayed;
         }
 
         // RWBuffer<T> is a storage TEXEL buffer; its Unknown format is gated by the same module capabilities as an

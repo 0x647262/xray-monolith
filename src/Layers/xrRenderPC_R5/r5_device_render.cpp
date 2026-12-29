@@ -5,32 +5,13 @@
 #include "stdafx.h"
 #include "r5_engine_interface.h"
 #include "r5_engine_interface_internal.h"
-#include "../../Include/xrRender/UISequenceVideoItem.h"
-#include "../../Include/xrRender/UIShader.h"
-#include "../../Include/xrRender/StatGraphRender.h"
-#include "../../Include/xrRender/ConsoleRender.h"
 #include "../../Include/xrRender/RenderDeviceRender.h"
-#include "../../Include/xrRender/ApplicationRender.h"
-#include "../../Include/xrRender/WallMarkArray.h"
-#include "../xrRender/dxWallMarkArray.h"
-#include "../../Include/xrRender/StatsRender.h"
-#include "../../Include/xrRender/LensFlareRender.h"
-#include "../../Include/xrRender/ThunderboltRender.h"
-#include "../../Include/xrRender/ThunderboltDescRender.h"
-#include "../../Include/xrRender/RainRender.h"
-#include "../../Include/xrRender/ImGuiRender.h"
-#include "../../Include/xrRender/EnvironmentRender.h"
-#include "../../Include/xrRender/FontRender.h"
-#include "../../Include/xrRender/particles_systems_library_interface.hpp"
-#include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/renderdoc_app.h"
 #include "../../xrEngine/renderdoc_integration.h"
 #include "../xrRender/GpuTimeline.h"
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkEngineThread.h"
 #include "../xrRenderVK/vkGpuProfiler.h"
-#include "r5_create_shader.h"
-#include "r5_corpus_shader.h"
 #include "r5_rendertarget.h"
 #include "r5_upscaler.h"
 #include "r5_latency.h"
@@ -43,12 +24,9 @@
 #include "r5_bus_lifecycle.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRenderVK/vkConstantTable.h"
-#include "../xrRenderVK/vkVertexLayout.h"
 #include "../xrRenderVK/vkConstantRing.h"
 #include "../xrRenderVK/vkIndirectRing.h"
 #include "../xrRenderVK/vkSamplerCache.h"
-#include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkPipeline.h"
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait
@@ -56,7 +34,6 @@
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkDrawTimer.h"
-#include "../xrRender/FVF.h"
 // DEV: the CResourceManager accessor the shared layer reaches through, so the standard-binder attach consults
 // the same per-renderer setup list CBlender_Compile::SetMapping walks.
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -64,9 +41,7 @@
 #include "r5_output_grade.h"
 #include "r5_reshade.h"
 #include "../xrRender/xrRender_console.h"
-#include "../xrRender/DetailManager.h"
 
-#include "../../xrEngine/xr_ioc_cmd.h"
 #include "../../xrEngine/MonitorList.h"
 
 //////////////////////////////////////////////////////////////////////////
@@ -525,7 +500,7 @@ static void r5_reset_episode_emit(ER5ResetPhase phase, u32 ordinal, u64 entry_ti
 	    s.residency.pending_worker_textures);
 }
 
-// r5_loader.cpp: forgets the per-model pipeline warm memo.
+// r5_loader.cpp: ends the per-model pipeline builds and forgets their memo.
 void r5_model_warm_reset_seen();
 
 #if XR_PROFILER_ENABLED
@@ -723,6 +698,8 @@ private:
 		//	passes and targets are dropped and rebuilt, cleared, at the next EstablishFrame(): the target CRTs are
 		//	registered with the resource manager, whose reset_begin/reset_end below would otherwise recreate them with
 		//	undefined contents.
+		//	The per-model pipeline builds name the mask shaders it drops, so they end first.
+		r5_model_warm_reset_seen();
 		r5_bus_on_device_reset();
 
 		// Both caches go stale the moment reset_begin below deletes Target: RCache's raw RT/ZB/texture identity table,
@@ -755,7 +732,6 @@ private:
 			//	so destroy them now rather than strand them behind a timeline that restarts.
 			SamplerCacheVK.CollectGarbage(TRUE);
 			r5_screenshot_mirror_release();
-			r5_model_warm_reset_seen();
 		}
 		r5_reset_episode_emit(ER5ResetPhase::Retired, episode_ordinal, episode_entry_tick, episode_last_phase_tick,
 		    ER5ResetOutcome::Pending, did_wait_idle, wait_idle_result, requested_w, requested_h);
@@ -820,6 +796,7 @@ public:
 		// DestroyHW (nothing resumes it until the next device's Create); both stops are idempotent. No lock is held.
 		r5_texture_tasks_stop_and_wait();
 		r5_vk_residency_stop_and_wait();
+		r5_model_warm_reset_seen();
 
 		// Teardown path, so the one legal device-idle wait applies: the last frame's command buffer still references
 		// the dynamic streams and every resource the manager is about to destroy. D3D gets this from COM
@@ -853,7 +830,6 @@ public:
 		//	both driven from End(), plus any mirror a resize retired) are device-local VkImages, freed while
 		//	HWVK.device is still valid.
 		r5_screenshot_mirror_free();
-		r5_model_warm_reset_seen();
 
 		if (g_ResourcesR5)
 			g_ResourcesR5->OnDeviceDestroy(bKeepTextures);

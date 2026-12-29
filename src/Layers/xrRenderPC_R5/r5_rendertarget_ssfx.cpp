@@ -289,16 +289,17 @@ void CRenderTarget::ssfx_generic_temp_update()
 }
 
 //	R4's phase_ssfx_upscale_pos (SSFX_POS_UPSCALE), o.ssfx_core only: refreshes
-//	$user$upscaled_pos/$user$upscaled_heat every frame, ahead of the 3DSS reticle that
-//	samples them and the night vision, heat vision and fake scope stages that bind them
-//	as s_position/s_heat. The work lives in the SSS scope module (r5_ssfx_scope.h); a
-//	no-op when the install ships no ssfx_upscale_pos pair. Closes the open scope, so the
-//	next pass stages its own targets.
+//	$user$upscaled_pos/$user$upscaled_heat ahead of the 3DSS reticle that samples them and
+//	the night vision, heat vision and fake scope stages that bind them as s_position/s_heat.
+//	The work lives in the SSS scope module (r5_ssfx_scope.h); a no-op when the install ships
+//	no ssfx_upscale_pos pair or while nothing reads the targets. May close the open scope, so
+//	the next pass stages its own targets.
 void CRenderTarget::phase_ssfx_upscale_pos()
 {
 	if (!RImplementation.o.ssfx_core || !Valid())
 		return;
-	r5_ssfx_upscale_frame(m_hudfull_done != FALSE);
+	const bool reticle = scope_3D_fake_enabled && !RImplementation.m_scope_reticle.empty();
+	r5_ssfx_upscale_frame(m_hudfull_done != FALSE, reticle || vision_stages_read_position());
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -312,7 +313,7 @@ void CRenderTarget::phase_ssfx_upscale_pos()
 //	R5's rt_vol_spot is R4's "$user$generic2" (r2_RT_generic2, r2_types.h), the same
 //	registry alias; R4 reuses Generic2 serially too. R5's per-light volumetric spot
 //	accumulation (phase_accumulate's spot branch) is this frame's first writer of
-//	rt_vol_spot, and phase_volumetric_spot's combine draw is its last reader (R5P_vol_spot
+//	rt_vol_spot, and phase_volumetric_spot's combine draw is its last reader (R5P_vol_combine
 //	precedes R5P_3dss_reticle in eR5Phase), so step 1 cannot clobber a pending
 //	volumetric read. rt_scene is R5's rt_Generic_0; rt_Depth is R5's base ZB
 //	(phase_forward_begin's alias).
@@ -1348,6 +1349,7 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 		}
 		return;
 	}
+	R5_PHASE(R5P_vol_blur);
 	m_vol_blur_dirty = TRUE;
 	m_vol_sun_written_this_frame = FALSE;
 	r5_stage_ensure(m_ssfxvolcombine_ready, m_ssfxvolcombine_failed, [&] { return ssfxvolcombine_init(); });
@@ -3735,8 +3737,8 @@ VK_UpscaleFrame CRenderTarget::upscale_frame(VkCommandBuffer cmd) const
 
 BOOL CRenderTarget::upscale_dispatch(VkCommandBuffer cmd)
 {
-	//	Outer zone: the scope close, the layout batch, the adapter dispatch and the return transition,
-	//	which is everything R4's UPSCALER_FSR zone has no counterpart for. "dispatch call" is the adapter alone.
+	//	The zone covers the scope close, the layout batch, the adapter dispatch and the return transition,
+	//	which is everything R4's UPSCALER_FSR zone has no counterpart for.
 	R5_GPU_SUBZONE("upscale/dispatch");
 	const VK_UpscaleFrame f = upscale_frame(cmd);
 
@@ -3749,11 +3751,7 @@ BOOL CRenderTarget::upscale_dispatch(VkCommandBuffer cmd)
 		(VkImageView)rt_scene->pRT, (VkImageView)rt_Depth->pZRT, (VkImageView)rt_MotionVectors->pRT};
 	RenderTargetsVK.TransitionBatch(cmd, inputs, f.output.image);
 
-	BOOL dispatched;
-	{
-		R5_GPU_SUBZONE("upscale/dispatch call");
-		dispatched = r5_upscaler_dispatch(f);
-	}
+	const BOOL dispatched = r5_upscaler_dispatch(f);
 
 	//	The adapter leaves the output in GENERAL; sampling it needs its resting layout back. The dispatch rebound
 	//	pipelines and descriptors behind the draw path's back.
@@ -3825,30 +3823,11 @@ void CRenderTarget::phase_ssfx_upscale()
 //	attachment and no depth, the shape of r5_set_single_RT(rt, nullptr).
 //////////////////////////////////////////////////////////////////////////
 
-static VkFormat r5_ssfx_prewarm_format(const ref_rt& rt)
-{
-	if (!rt || !rt->pRT)
-		return VK_FORMAT_UNDEFINED;
-	return RenderTargetsVK.FormatOf((VkImageView)rt->pRT);
-}
-
 static void r5_ssfx_prewarm_emit(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModule ps, const vkState* state,
                                  const SDeclaration* decl, const R_constant_table* table, LPCSTR name,
                                  const ref_rt& dst)
 {
-	const VkFormat format = r5_ssfx_prewarm_format(dst);
-	if (!vs || VK_NULL_HANDLE == ps || !state || VK_FORMAT_UNDEFINED == format)
-		return;
-	R5PrewarmPassDesc d;
-	d.vs = vs;
-	d.ps = ps;
-	d.state = state;
-	d.decl = decl;
-	d.ctable = table;
-	d.ps_name = name;
-	d.color_count = 1;
-	d.color[0] = format;
-	emit(d, ctx);
+	r5_prewarm_emit_pass(emit, ctx, vs, ps, state, decl, table, name, r5_prewarm_format(dst));
 }
 
 void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
@@ -3886,7 +3865,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	{
 		if (!rt.m_ssfx_copy_ready || !g_comp_vs)
 			return;
-		const VkFormat format = r5_ssfx_prewarm_format(dst);
+		const VkFormat format = r5_prewarm_format(dst);
 		if (VK_FORMAT_UNDEFINED == format)
 			return;
 		for (u32 i = 0; i < copy_done_count; ++i)
@@ -4155,5 +4134,16 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			                     g_ssfxbloom_combine.state, screen_decl, &g_ssfxbloom_combine.table,
 			                     "r5_ssfx_bloom_combine", rt.rt_ssfx_bloom1);
 		}
+	}
+
+	//	Upscaler resolve into rt_sceneAA. With sharpening on, the first draw of the scaling copy is the first
+	//	second-viewport frame, i.e. the moment the player aims through such a scope.
+	if (rt.upscaling() && r5_rt_has_image(rt.rt_scene) && rt.upscale_stages_ready())
+	{
+		r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_upscale_scale.ps, g_upscale_scale.state, nullptr,
+		                     &g_upscale_scale.table, "r5_upscale_scale", rt.rt_sceneAA);
+		if (rt.m_ssfx_upscale_sharp_ready)
+			r5_ssfx_prewarm_emit(emit, ctx, g_upscale_sharp.vs, g_upscale_sharp.ps, g_upscale_sharp.state, screen_decl,
+			                     &g_upscale_sharp.table, "r5_upscale_sharp", rt.rt_sceneAA);
 	}
 }

@@ -103,6 +103,14 @@ using R5PrewarmEmitFn = void (*)(const R5PrewarmPassDesc& desc, void* ctx);
 //	shader, pixel shader or state, or whose pixel shader failed to compile.
 struct SPass;
 void r5_prewarm_emit_spass(R5PrewarmEmitFn emit, void* ctx, SPass* pass, const SDeclaration* decl, VkFormat color);
+//	The same for a pass given by its parts. `decl` is null for a procedural vertex shader; a missing declaration skips
+//	the pass only when the vertex shader reads inputs. An undefined `color` skips it too.
+void r5_prewarm_emit_pass(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModule ps, const vkState* state,
+                          const SDeclaration* decl, const R_constant_table* table, LPCSTR name, VkFormat color);
+
+//	Creates `geom` once as the FVF::TL quad over the dynamic vertex stream and the shared quad indices, for a module that
+//	draws its own full-screen passes. False, with `geom` left empty, on a stride mismatch; the next call tries again.
+bool r5_tl_geom_ensure(ref_geom& geom);
 
 //	phase_accumulate's per-frame and per-light state, shared by its step routines
 //	(r5_rendertarget_accum_internal.h), and the elements it draws through.
@@ -733,8 +741,9 @@ public:
 	//	R4's SSFX volumetric blur arm (CBlender_ssfx_volumetric_blur, blender_blur.cpp;
 	//	phase_ssfx_volumetric_blur in shared xrRender rendertarget_phase_blur.cpp). Runs once per frame
 	//	after every light has accumulated, before phase_combine_volumetric's tonemap-and-add
-	//	(phase_volumetric_spot's slot): CRender::Render calls it right after phase_accumulate, under
-	//	the R5P_vol_spot timer, gated on o.ssfx_volumetric as in R4 (r4_R_render.cpp).
+	//	(phase_volumetric_spot's slot): CRender::Render calls it right after phase_accumulate,
+	//	gated on o.ssfx_volumetric as in R4 (r4_R_render.cpp). A frame with local cones is timed
+	//	as R5P_vol_blur.
 	void phase_ssfx_volumetric_blur();
 
 	//	SMAA 1x, R4's three passes in R4's slot: edge detection, blending weights, neighbourhood
@@ -1498,11 +1507,20 @@ public:  // called from CRender::Render (cross-class)
 		m_smaa_drew = FALSE;
 	}
 	//	R4's phase_ssfx_upscale_pos (SSFX_POS_UPSCALE), o.ssfx_core only: the
-	//	temporal $user$upscaled_pos/$user$upscaled_heat pass, once per non-SVP
-	//	frame whether or not a 3DSS reticle is queued, so night vision, heat
-	//	vision and fake scope can sample them. See r5_ssfx_scope.h. A no-op
-	//	when the install ships no ssfx_upscale_pos pair.
+	//	temporal $user$upscaled_pos/$user$upscaled_heat pass, run while a 3DSS
+	//	reticle, night vision, heat vision, fake scope or another shader reads
+	//	them. See r5_ssfx_scope.h. A no-op when the install ships no
+	//	ssfx_upscale_pos pair.
 	void phase_ssfx_upscale_pos();
+
+	//	Night vision, heat vision and fake scope can read upscaled_pos/heat, so their
+	//	console switches are read once per frame, before the pass above: a switch
+	//	flipped while the frame renders must not draw a stage over targets that
+	//	were not refreshed. phase_pp_chain draws by this record.
+	void latch_vision_stages();
+	//	True when phase_pp_chain will draw one of those stages this frame and its
+	//	shader reads the upscaled targets.
+	bool vision_stages_read_position() const;
 private:
 
 
@@ -1563,6 +1581,13 @@ private:
 	BOOL fakescope_init();
 	BOOL m_fakescope_ready = FALSE;
 	BOOL m_fakescope_failed = FALSE;
+	//	The three stages' switches as latch_vision_stages() read them.
+	struct
+	{
+		int night = 0; // the generation, 0 for off
+		bool heat = false;
+		bool fake_scope = false;
+	} m_vision;
 	//	Compositor. Not part of the pp-chain latch group: independent lifecycle, own targets, runs on
 	//	the PPUI tail rather than inside phase_pp_chain(). menu_color_begin/menu_distort_composite own
 	//	the lazy-init/degrade sequencing; this is the corpus stage's own ready/failed pair.

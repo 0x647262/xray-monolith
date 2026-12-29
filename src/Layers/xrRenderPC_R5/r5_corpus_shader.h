@@ -104,11 +104,12 @@ void r5_shader_recipes_start_background();
 // so CBackend::set_Constants uploads nothing for it and the shader reads whatever the
 // previous draw left in the ring (stale camera-space matrices, eye position, fog).
 //
-// r5_corpus_shader_load calls this on its own success branch, so a mounted table is never
-// published unbound. Call it once per STAGE, not once per pass: a merge only reaches names
-// already present, and re-applying is idempotent, so names an earlier stage bound keep the
-// handler they have. A reflect path that does not go through the corpus loader (a table
-// built straight off a parse_vk) owes the same call for the stages it merges.
+// Only constants that a stage reads are bound, so the call must follow the last reflection
+// into the table. r5_corpus_shader_load calls this on its own success branch, after every
+// STAGE, so a mounted table is never published unbound; re-applying is idempotent, and names
+// an earlier stage bound keep the handler they have. A path that reflects a stage without the
+// corpus loader (straight off a parse_vk), or merges tables (merge does not copy handlers),
+// owes the same call afterwards.
 //
 // Only R_constant::handler fields are written; entries, order, blocks and refcounts are
 // untouched. A per-pass set_c issued after set_Constants still wins: it writes the constant
@@ -116,7 +117,7 @@ void r5_shader_recipes_start_background();
 void r5_attach_standard_binders(R_constant_table& table);
 
 // Invariant over a COMPLETE table, checked when RenderDebug::Enabled() (-dxdebug or
-// -vkdebug): reports and counts every standard constant the table reflected and left
+// -vkdebug): reports and counts every standard constant the table reads and leaves
 // unbound. Returns 0 without the flag, and 0 when the table is sound, so a caller can fold
 // it straight into a gate.
 //
@@ -125,6 +126,6 @@ void r5_attach_standard_binders(R_constant_table& table);
 // same name on every merge.
 //
 // m_inv_V and screen_res are in the static registry; pos_decompression_params is in the
-// per-renderer list, which CRender::create fills before it compiles any shader. So a
-// reflected one is always required.
+// per-renderer list, which CRender::create fills before it compiles any shader. So one a
+// stage reads is always required.
 u32 r5_verify_standard_binders(R_constant_table& table, LPCSTR who);

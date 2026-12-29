@@ -1033,9 +1033,7 @@ void r5_skip_census_totals(u32& out_loads, u32 out_content[3], u32 out_pressure[
 //	file the original load did, not re-derive its own fallback rules.
 //
 //	Resolution decides only WHICH file is read; whether an outcome deserves an operator warning is loader
-//	policy, held by r5_resolve_dds_path below. A read-only query resolves through this core precisely
-//	because it must NOT inherit that policy: it adds no records of its own and refuses to describe a
-//	stand-in as if it were the asset.
+//	policy, held by r5_resolve_dds_path below.
 enum class R5TexSource
 {
 	Asset,       // the logical name's own file
@@ -1170,7 +1168,7 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content
 
 	IReader* file;
 	{
-		PROF_EVENT("VK::TexFileRead", PROF_CAT(IO));
+		PROF_EVENT("VK::TexFileOpen", PROF_CAT(IO));
 		file = FS.r_open(fn);
 	}
 	if (!file)
@@ -1242,7 +1240,7 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 
 	IReader* file;
 	{
-		PROF_EVENT("VK::TexFileRead", PROF_CAT(IO));
+		PROF_EVENT("VK::TexFileOpen", PROF_CAT(IO));
 		file = FS.r_open(fn);
 	}
 	if (!file)
@@ -1256,7 +1254,7 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 	const u32 content_skip = r5_texture_content_skip(fn);
 	BOOL prepared;
 	{
-		PROF_EVENT("VK::TexDecode", PROF_CAT(Streaming));
+		PROF_EVENT("VK::TexReadDecode", PROF_CAT(Streaming));
 		prepared = TexturesVK.PrepareFromDDS(fname, file->pointer(),
 			file->length(), content_skip, *payload);
 	}
@@ -1271,42 +1269,25 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 	return payload;
 }
 
-//	UI items keep the first size they are given, so this must be the size Load() parks: the header's, less the same
-//	content skip. A texture outside ui\ can still lose mips when its image is made. FALSE for what cannot be answered
-//	from a DDS header alone: animations and videos, PNG data, a missing file, and an archive entry that would have to
-//	be unpacked whole.
-static BOOL r5_dds_file_size(LPCSTR name, u32& width, u32& height)
+//	Whether a UI draw may skip frames until this texture's load ends. Not for videos: the sequence player stops a video
+//	right after its first draw, so it must be loaded by then. Animations are waited for with them, and engine-made
+//	textures ($user$, $null) because their load reads no file. Only looks names up, so the render thread opens no file
+//	here.
+static bool r5_ui_may_defer_load(LPCSTR name)
 {
+	if (strchr(name, '$'))
+		return false;
+
 	string_path fname, fn;
 	xr_strcpy(fname, name);
 	fix_texture_name(fname);
 	for (LPCSTR ext : {".seq", ".ogm", ".avi", ".gif"})
 		if (FS.exist(fn, "$game_textures$", fname, ext))
-			return FALSE;
-
-	R5TexSource kind = R5TexSource::Asset;
-	if (!r5_resolve_dds_path_quiet(name, fname, fn, kind) || R5TexSource::Asset != kind)
-		return FALSE;
-	const CLocatorAPI::file* const entry = FS.exist(fn);
-	if (!entry || (u32(-1) != entry->vfs && entry->size_real != entry->size_compressed))
-		return FALSE;
-
-	IReader* file = FS.r_open(fn);
-	if (!file)
-		return FALSE;
-	u32 w = 0, h = 0;
-	const u32 mips = VK_TextureRegistry::PeekDDSMips(file->pointer(), file->length(), &w, &h);
-	FS.r_close(file);
-	if (!mips || !w || !h)
-		return FALSE;
-
-	const u32 skip = (std::min)(r5_texture_content_skip(fn), mips - 1);
-	width = (std::max)(w >> skip, 1u);
-	height = (std::max)(h >> skip, 1u);
-	return TRUE;
+			return false;
+	return true;
 }
 
-void CTexture::vk_ui_size(u32& width, u32& height)
+bool CTexture::vk_ui_size(u32& width, u32& height)
 {
 	//	The loaders may be busy with a whole level. Past this long the draw loads the texture itself, so the UI
 	//	never stays incomplete behind their queue.
@@ -1314,33 +1295,25 @@ void CTexture::vk_ui_size(u32& width, u32& height)
 
 	if (flags.bLoading || r5_texture_task_pending(this))
 	{
-		//	With the RAM cache off, Load() makes the image at once and may drop mips of a texture outside ui\, so the
-		//	header would give a size the image never has.
-		if (r__vk_ui_async &&
-			(s_texture_ram_first.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this)))
+		if (r__vk_ui_async)
 		{
-			if (!m_vk_file_width)
-			{
-				PROF_EVENT("VK::TexHeaderSize", PROF_CAT(IO));
-				if (r5_dds_file_size(cName.c_str(), m_vk_file_width, m_vk_file_height))
-					m_vk_draw_waits.store(true, std::memory_order_release);
-			}
 			const u32 now = Device.dwTimeContinual;
-			if (!m_vk_file_asked_ms)
-				m_vk_file_asked_ms = now ? now : 1;
-			if (m_vk_file_width && now - m_vk_file_asked_ms < k_patience_ms)
+			//	Decided at the first request only: a texture that may not be deferred is waited for in that same call.
+			if (!m_vk_ui_asked_ms && r5_ui_may_defer_load(cName.c_str()))
 			{
-				width = m_vk_file_width;
-				height = m_vk_file_height;
-				return;
+				m_vk_ui_asked_ms = now ? now : 1;
+				m_vk_draw_waits.store(true, std::memory_order_release);
 			}
+			if (m_vk_ui_asked_ms && now - m_vk_ui_asked_ms < k_patience_ms)
+				return false;
 		}
 		r5_texture_wait_loading(this);
 	}
-	m_vk_file_asked_ms = 0;
-	m_vk_file_width = 0;
+	m_vk_ui_asked_ms = 0;
 	width = get_Width();
 	height = get_Height();
+	//	A failed load leaves no size, and UI code keeps the first one it gets. The next bind asks for the load again.
+	return width || flags.bLoaded;
 }
 
 //	Synchronous counterpart of the draw-time evicted-payload reload (see the RAM-first block comment at the
@@ -1826,6 +1799,8 @@ void CTexture::Unload()
 	desc.MipLevels = 0;
 	desc.ArraySize = 0;
 	bind = xr_make_delegate(this, &CTexture::apply_load);
+	//	A reload gets its own UI patience instead of one measured from a draw of the unloaded copy.
+	m_vk_ui_asked_ms = 0;
 
 	//	Retry state: a texture reloaded after this Unload (a fresh Load() off apply_load/_CreateTexture)
 	//	starts its own backoff clean rather than inheriting an unrelated earlier failure's attempt count.

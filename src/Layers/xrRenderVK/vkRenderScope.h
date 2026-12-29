@@ -26,8 +26,7 @@ public:
 	void Set(VkCommandBuffer cmd, VkImageView const rt[4], VkImageView zb, u32 width, u32 height,
 	         u32 layers = 1, VK_DepthUse zb_use = VK_DepthUse::Write);
 
-	// Read-only depth rest, latched once at render-target creation: 0 off, 1 on, 2 audit (declarations
-	// resolve to Write; draws that would have forced an upgrade are counted per pass).
+	// Read-only depth rest, latched once at render-target creation: 0 off, 1 on.
 	void SetDepthRoMode(int mode) { m_ro_mode = mode; }
 
 	// TRUE while the open scope binds its depth read-only: a draw there that writes depth must first call
@@ -46,21 +45,11 @@ public:
 		       (image == m_bound[4] && !m_zb_read);
 	}
 
-	// TRUE while a draw's depth write needs handling: the open scope is read-only, or (audit mode) it
-	// would have been.
-	BOOL DepthWriteWatch() const { return m_open && (m_zb_read || m_zb_audit_read); }
-
-	// A draw in a scope DepthWriteWatch() reported is about to write depth. Read-only scope: reopens it
-	// writable (UpgradeDepthToWrite). Audit mode: counts the pass once per scope open and logs every distinct
-	// shader that writes depth, and records nothing.
-	// `shader` names the draw for the log. FALSE when the scope could not be upgraded and the write must be
-	// masked.
-	BOOL OnDepthWriteDraw(VkCommandBuffer cmd, LPCSTR shader);
-
 	// Reopens the open read-only scope on the same attachments with depth writable, every attachment loaded,
 	// and denies read-only depth on that view for the rest of the frame (later Read requests resolve to Write,
 	// so a wrong declaration costs one reopen per frame, not one per scope). Pass names and the scope label
-	// carry over. FALSE (nothing recorded) when no read-only scope is open or a clear is armed.
+	// carry over. `shader` names the draw for the log. FALSE (nothing recorded) when no read-only scope is
+	// open or a clear is armed; the write must then be masked.
 	BOOL UpgradeDepthToWrite(VkCommandBuffer cmd, LPCSTR shader);
 
 	// The frame's default single-attachment scope: either the acquired swapchain image (presentation mode) or
@@ -219,7 +208,6 @@ public:
 	{
 		m_open = FALSE;
 		m_zb_read = FALSE;
-		m_zb_audit_read = FALSE;
 		m_ro_denied_view = VK_NULL_HANDLE;
 		++m_generation;
 		m_label_open = FALSE;
@@ -300,10 +288,9 @@ private:
 
 	VkImageView m_rt[4] = {};
 	VkImageView m_zb = VK_NULL_HANDLE;
-	//	The open scope's depth is bound in the read-only layout (the effective use), and, in audit mode, whether
-	//	it would have been. Reset by every Set and by SetFrameTarget.
+	//	The open scope's depth is bound in the read-only layout (the effective use). Reset by every Set and by
+	//	SetFrameTarget.
 	BOOL m_zb_read = FALSE;
-	BOOL m_zb_audit_read = FALSE;
 	int m_ro_mode = 0;
 	//	The open scope's attachment images (slot 4 the depth one). See BlocksSampling.
 	VkImage m_bound[VK_RenderTargets::k_scope_slots] = {};
@@ -314,8 +301,6 @@ private:
 	LPCSTR m_reopen_name = nullptr;
 	//	TRUE while that reopen runs inside Set(): it is not a scope open a DiscardNextOpen latch was armed for.
 	BOOL m_reopening = FALSE;
-	//	Audit mode: the open scope's would-be upgrade is already in the census (counted once per open).
-	BOOL m_audit_counted = FALSE;
 	//	-vkdebug census of the read-only depth rest.
 	//	Counts keyed by "pass/shader" labels: a copy, because a shader name does not outlive its shader.
 	static constexpr u32 k_ro_pass_slots = 32;
@@ -324,7 +309,6 @@ private:
 		char name[64];
 		u32 count;
 	};
-	RoPassCount m_ro_audit[k_ro_pass_slots] = {};
 	RoPassCount m_ro_logged[k_ro_pass_slots] = {};
 	static u32* RoSlot(RoPassCount* table, const char* label);
 	u32 m_ro_read_opens = 0;
@@ -334,7 +318,7 @@ private:
 	// Prints the census line, at most every few seconds, and starts the next window.
 	void NoteDepthRoCensus();
 	// -vkdebug: names the first draw of each pass that writes depth in a scope declared read-only.
-	void LogDepthRoWrite(LPCSTR shader, BOOL audit);
+	void LogDepthRoWrite(LPCSTR shader);
 	//	ArmDepthRun's targets; m_run_pending until the open that transitions them.
 	VkImageView m_run[VK_RenderTargets::k_run_max] = {};
 	u32 m_run_count = 0;

@@ -15,12 +15,13 @@
 // When the install ships both ssfx_upscale_pos and ssfx_upscale_pos_pack, R4's temporal pass
 // (CBlender_ssfx_dlss elements 3 and 4) replaces the pos/heat copies: position and heat are blended
 // with last frame's (`$user$upscaled_pos_pv`, `$user$upscaled_data_pv`, reprojected by the motion
-// vectors), which keeps thermal contours stable under TAA jitter. It runs every non-SVP frame in
-// R4's slot (r5_ssfx_upscale_frame), because night vision, heat vision and fake scope sample the
-// result whether or not a reticle is queued; an SVP frame takes the plain copies, so those stages
-// see the scope camera's own position. After a gap in main frames (cold start) the copies seed the
-// history, so the first blended frame equals the current one instead of smearing stale positions.
-// Without the shader pair only the reticle phase refreshes the targets, from copies.
+// vectors), which keeps thermal contours stable under TAA jitter. It runs in R4's slot
+// (r5_ssfx_upscale_frame) while something reads the result (night vision, heat vision, fake scope, a
+// queued reticle, or any other shader seen sampling the targets) and for a second after; an SVP frame
+// takes the plain copies, so the readers see the scope camera's own position. After a gap in main
+// frames (cold start) the history is reset so the first blended frame equals the current one instead
+// of smearing stale positions. Without the shader pair only the reticle phase refreshes the targets,
+// from copies.
 //
 // Rules this module keeps:
 //  - Nothing is recorded in create()/destroy(): they run at device/target create, outside
@@ -84,6 +85,12 @@ u32 g_last_run_seq = u32(-1);
 // o.ssfx_core and the upscale shaders both came up. Only then may the night vision, heat vision
 // and fake scope stages bind those targets instead of rt_Position/rt_Heat.
 bool g_per_frame = false;
+// the per-frame pass runs until this Device.dwTimeContinual, every read of the targets moves it on
+u32 g_wanted_until_ms = 0;
+// dwLastUsedFrame of upscaled_pos and upscaled_heat at the last check, moved by whatever samples them
+u32 g_pos_used = 0;
+u32 g_heat_used = 0;
+constexpr u32 k_reader_hold_ms = 1000;
 
 class CBlender_ssfx_scope_upscale : public IBlender
 {
@@ -146,19 +153,6 @@ bool upscale_elements_ready()
 	return true;
 }
 
-bool geom_ensure()
-{
-	if (g_geom)
-		return true;
-	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
-	{
-		g_geom.destroy();
-		return false;
-	}
-	return true;
-}
-
 // One fullscreen draw of upscale element `e` into two colour targets (the other slots null).
 void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
 {
@@ -189,10 +183,8 @@ void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
 }
 
 // R4's order: blend this frame's position/heat with the history into upscaled_pos/heat, then
-// pack those as the history of the next frame. On a cold start upscaled_pos/heat already hold
-// the unblended frame (the caller copied them) and the history is stale, so only the pack runs:
-// blending first would reproject the frame by its own motion vectors against a seed of itself.
-void run_upscale(bool cold)
+// pack those as the history of the next frame.
+void run_upscale()
 {
 	const bool saved_scissor_on = RCache.m_scissor_enabled;
 	Irect saved_scissor = RCache.m_scissor;
@@ -203,7 +195,6 @@ void run_upscale(bool cold)
 
 	//	Each draw's zone starts at its own scope open, so the previous scope's close and the barrier into
 	//	the MRT pair are in it, as R4's two draws pay their own target switch.
-	if (!cold)
 	{
 		R5_GPU_SUBZONE("3dss/upscale_pos draw");
 		draw_upscale(0, TGT_POS, TGT_HEAT);
@@ -278,6 +269,20 @@ void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src, VkF
 	    g_names[id], src ? int(src->fmt) : -1, dst ? int(dst->fmt) : -1);
 }
 
+// True while something reads upscaled_pos/upscaled_heat, and for a second after the last read.
+// known_reader is a consumer the caller can see. Any other (a shader bus pass, a mod's own shader
+// script) shows in the textures' use stamps, and gets a current target from the next frame on.
+bool pos_heat_wanted(bool known_reader)
+{
+	const u32 pos_used = g_rt[TGT_POS]->pTexture->dwLastUsedFrame;
+	const u32 heat_used = g_rt[TGT_HEAT]->pTexture->dwLastUsedFrame;
+	if (known_reader || pos_used != g_pos_used || heat_used != g_heat_used)
+		g_wanted_until_ms = Device.dwTimeContinual + k_reader_hold_ms;
+	g_pos_used = pos_used;
+	g_heat_used = heat_used;
+	return Device.dwTimeContinual < g_wanted_until_ms;
+}
+
 // Brings upscaled_pos/upscaled_heat up to date for this frame, after the caller closed the open
 // scope: the temporal pass when it can run, else plain copies of rt_Position/rt_Heat. The
 // temporal pass blends the MAIN camera's frames: never on an SVP frame (scope camera, the copies
@@ -287,7 +292,7 @@ void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src, VkF
 // Invalidates the staged render targets.
 void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 {
-	if (g_upscale_ok && !geom_ensure())
+	if (g_upscale_ok && !r5_tl_geom_ensure(g_geom))
 	{
 		g_upscale_ok = false;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
@@ -297,24 +302,43 @@ void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	const bool blended_already = g_upscale_ok && !svp && g_last_run_seq == g_main_seq;
 	const bool run = g_upscale_ok && hudfull_valid && !svp && !blended_already;
-	// Cold start: the passes did not run on the previous main frame (first frame, or scoped in
-	// again after an idle gap), so the history is stale or empty. The copies seed it.
-	const bool cold = run && (g_last_run_seq == u32(-1) || g_main_seq - g_last_run_seq > 1);
+	// Cold start: the passes did not run on the previous main frame (first frame, or a reader back
+	// after an idle gap), or that frame showed another level, so the history is stale or empty.
+	const bool cold = run && (g_last_run_seq == u32(-1) || g_main_seq - g_last_run_seq > 1 ||
+	                          !RImplementation.m_history_valid);
 
-	// the copies are the producer without the temporal pass, and its seed on a cold start
-	if (!blended_already && (!run || cold))
+	// the copies are the producer without the temporal pass
+	if (!blended_already && !run)
 	{
 		// VK-only: R4 has no copy fallback.
 		R5_GPU_SUBZONE("3dss/upscale_pos copy");
 		copy_target(cmd, TGT_POS, T->rt_Position, VK_FILTER_NEAREST);
 		copy_target(cmd, TGT_HEAT, T->rt_Heat, VK_FILTER_LINEAR);
 	}
+	// Alpha 1 in the position history reads as disoccluded, so the blend takes this frame's position
+	// and depth whole (raw sky depth is 0, which only the blend turns into far); the heat history
+	// starts as this frame's heat.
+	if (cold)
+	{
+		R5_GPU_SUBZONE("3dss/upscale_pos seed");
+		const float disoccluded[4] = {0.f, 0.f, 0.f, 1.f};
+		RenderTargetsVK.ClearColor(cmd, (VkImageView)g_rt[TGT_POS_PV]->pRT, disoccluded);
+		copy_target(cmd, TGT_DATA_PV, T->rt_Heat, VK_FILTER_LINEAR);
+	}
 	RCache.invalidate_RT();
 
 	if (run)
 	{
 		g_last_run_seq = g_main_seq;
-		run_upscale(cold);
+		// The pack draw samples both targets itself. Its use stamps are taken back, or the pass would
+		// count as its own reader and never stop.
+		CTexture* const pos = g_rt[TGT_POS]->pTexture._get();
+		CTexture* const heat = g_rt[TGT_HEAT]->pTexture._get();
+		const u32 pos_used = pos->dwLastUsedFrame;
+		const u32 heat_used = heat->dwLastUsedFrame;
+		run_upscale();
+		pos->dwLastUsedFrame = pos_used;
+		heat->dwLastUsedFrame = heat_used;
 	}
 }
 } // namespace
@@ -391,6 +415,9 @@ void r5_ssfx_scope_destroy()
 	g_upscale_ok = false;
 	g_per_frame = false;
 	g_last_run_seq = u32(-1);
+	g_wanted_until_ms = 0;
+	g_pos_used = 0;
+	g_heat_used = 0;
 	for (u32 i = 0; i < TGT_COUNT; ++i)
 	{
 		g_rt[i].destroy();
@@ -454,9 +481,9 @@ void r5_ssfx_scope_prepare(bool hudfull_valid)
 	refresh_pos_heat(T, cmd, hudfull_valid);
 }
 
-void r5_ssfx_upscale_frame(bool hudfull_valid)
+void r5_ssfx_upscale_frame(bool hudfull_valid, bool known_reader)
 {
-	if (!g_per_frame || !FrameLoopVK.m_frame_valid)
+	if (!g_per_frame || !FrameLoopVK.m_frame_valid || !pos_heat_wanted(known_reader))
 		return;
 	//	Opened before r5_rt_close_scope: that call ends the hudfull scope, which is R4's SSFX_FULLRES_STENCIL
 	//	tail and lands in this zone, outside the draw and pack children.

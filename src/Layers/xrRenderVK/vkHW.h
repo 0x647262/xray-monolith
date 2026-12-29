@@ -338,19 +338,6 @@ public:
 	BOOL has_custom_border_color_without_format = FALSE;
 	u32 max_custom_border_color_samplers = 0;
 
-	// geometryShader, probed at device creation. No degrade path: the fluid
-	// simulation's base grid pass binds a real geometry-shader module with no
-	// substitute, so r5_device_suitable rejects a device that lacks it before
-	// CreateDevice runs. Stays TRUE; probed and logged so the gate cannot
-	// silently start requesting an unreported feature.
-	BOOL has_geometry_shader = FALSE;
-
-	// samplerAnisotropy: VK_SamplerCache::GetOrCreate enables anisotropic
-	// sampling whenever the console aniso setting is above 1x, with no feature
-	// check (VUID-VkSamplerCreateInfo-anisotropyEnable-01070), so
-	// r5_device_suitable rejects a device that lacks it.
-	BOOL has_sampler_anisotropy = FALSE;
-
 	// fillModeNonSolid. FALSE makes VK_POLYGON_MODE_LINE/POINT illegal
 	// (VUID-VkPipelineRasterizationStateCreateInfo-polygonMode-01507), so every
 	// pipeline must clamp polygonMode to FILL. Non-solid callers exist
@@ -476,7 +463,8 @@ public:
 	// VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT and
 	// VmaAllocationCreateInfo::priority applies to DEDICATED allocations (shared
 	// blocks keep VMA's 0.5); the tiers are r5_rt_memory_priority (render
-	// targets) and r5_priority_for_tier (textures).
+	// targets) and r5_priority_for_tier (textures). Static and texel buffers
+	// keep 0.5, and the per-frame rings use 1.0.
 	//
 	// VK_EXT_pageable_device_local_memory is enabled only together with
 	// ext_memory_priority (the spec requires it). ext_memory_priority may be TRUE
@@ -1211,6 +1199,9 @@ private:
 	// m_staging_ring_guard (StagingCommit runs inside an upload span).
 	xr_vector<StagingChunk*> m_staging_chunks;
 	StagingChunk* m_staging_current = nullptr;
+	// One block of host memory the chunks are taken from first; null when the
+	// device could not give it. Destroyed with the ring.
+	VmaPool m_staging_pool = VK_NULL_HANDLE;
 	xrCriticalSection m_staging_ring_guard;
 
 	// ---- Upload batch state; lock order documented at the API ----
@@ -1296,6 +1287,7 @@ private:
 	// which must not drain.
 	VkResult IdleDeviceLocked(const char* why);
 	StagingChunk* CreateStagingChunk(VkDeviceSize capacity, bool transient); // ring guard held
+	void CreateStagingPool();                                                // device creation
 	mutable xrCriticalSection m_static_buffer_guard;
 
 	// What CreateShaderModule learned about each module it returned, keyed by the

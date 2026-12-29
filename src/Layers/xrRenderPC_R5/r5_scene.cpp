@@ -340,7 +340,6 @@ void CRender::render_gbuffer_geometry()
 		Target->ssfx_ice_ensure();
 	{
 		R5_PHASE(R5P_flat);
-		PROF_EVENT("R5::SceneStatic", PROF_CAT(Rendering));
 		const R5StatScope calc_scope(Device.Statistic->RenderCALC);
 		render_scene_static();
 	}
@@ -365,7 +364,6 @@ void CRender::render_gbuffer_geometry()
 	}
 	{
 		R5_PHASE(R5P_dynamic);
-		PROF_EVENT("R5::SceneDynamic", PROF_CAT(Rendering));
 		const R5StatScope calc_scope(Device.Statistic->RenderCALC);
 		render_scene_dynamic();
 	}
@@ -386,6 +384,7 @@ void CRender::render_gbuffer_geometry()
 	//	skips them.
 	if (ssfx_ice_on() && Target && !m_water.empty())
 	{
+		PROF_EVENT("R5::IceWater", PROF_CAT(Rendering));
 		Target->ssfx_ice_snapshot();
 		render_scene_water(true);
 	}
@@ -579,10 +578,7 @@ void CRender::render_sun_shadows()
 	//	composite and the exposure meter sample these maps, and both run later. The xform restore epilogue in
 	//	render_scene_smap still matters for every later draw, and the explicit set_RT/set_ZB block below keeps the next
 	//	scope from inheriting a cascade's shadow map as its depth buffer.
-	{
-		PROF_EVENT("R5::SceneSmap", PROF_CAT(Rendering));
-		render_scene_smap();
-	}
+	render_scene_smap();
 
 	//	The near cascade (rt_smap[0]) render_scene_smap just produced is already this frame's real depth
 	//	here, satisfying the reduction's one producer-side requirement. Built ahead of phase_accumulate's
@@ -640,7 +636,6 @@ void CRender::render_lighting()
 	//	which is in HUD space for such a light.
 	{
 		R5_PHASE(R5P_accum);
-		PROF_EVENT("R5::PhaseAccumulate", PROF_CAT(Rendering));
 		const R5StatScope lights_scope(Device.Statistic->RenderDUMP_Lights);
 		for (CLight_R5* L : v_all_lights)
 			L->hud_to_world_apply();
@@ -662,13 +657,9 @@ void CRender::render_lighting()
 	//	R4's phase_ssfx_volumetric_blur (`if (o.ssfx_volumetric)`), at R4's position: after the per-light loop and the
 	//	emissive block, well before phase_volumetric_spot()'s combine-time slot. It blurs rt_ssfx_volumetric through
 	//	rt_ssfx_volumetric_tmp, and upsamples it into rt_vol_spot when the shader set has no combine for it. It shares no
-	//	target with the emissive pass, so their order is submission parity, not a data dependency. Shares R5P_vol_spot with
-	//	that later call (see r5.h).
-	{
-		R5_PHASE(R5P_vol_spot);
-		if (RImplementation.o.ssfx_volumetric)
-			Target->phase_ssfx_volumetric_blur();
-	}
+	//	target with the emissive pass, so their order is submission parity, not a data dependency.
+	if (RImplementation.o.ssfx_volumetric)
+		Target->phase_ssfx_volumetric_blur();
 
 	//	Shader bus stage 'lighting': R4 runs it first thing in phase_combine, after the lights and
 	//	volumetrics and before phase_ssao / the SSFX AO and IL passes, which read the light accumulator.
@@ -889,10 +880,8 @@ void CRender::render_volumetrics_bloom()
 	}
 	{
 		//	R4's phase_combine_volumetric, the OTHER volumetric arm (spot lights rather than the sun
-		//	cascade). Shares R5P_vol_spot with the per-light march phase_accumulate already timed (see the
-		//	enum value in r5_phase.h), so the census line adds this combine draw's cost onto the same bucket the
-		//	marches paid into.
-		R5_PHASE(R5P_vol_spot);
+		//	cascade).
+		R5_PHASE(R5P_vol_combine);
 		Target->phase_volumetric_spot();
 	}
 
@@ -946,9 +935,11 @@ void CRender::render_volumetrics_bloom()
 	//	ps_ssfx_motionblur.y > 0) { phase_ssfx_motion_blur(); }`): immediately after fog scattering, before
 	//	R4's own blur-pyramid rebuild. R4 has no legacy-vs-SSFX motion-blur arbitration (see
 	//	phase_ssfx_motion_blur in r5_rendertarget.cpp), and this port does not invent one.
+	//	R4 also blurs second-viewport frames. The motion vectors of such a frame are measured against the main camera
+	//	of the frame before, so the change of zoom counts as motion and can blur the scope image even at rest.
 	{
 		R5_PHASE(R5P_ssfx_mblur);
-		if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0.f)
+		if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0.f && !m_svp_frame)
 			Target->phase_ssfx_motion_blur();
 	}
 }
@@ -967,6 +958,8 @@ void CRender::render_post_chain(const R5RenderFrame& ctx)
 	//	this function) reads it to decide whether phase_ssfx_taa already refreshed rt_prev_color itself this
 	//	frame (see that copy in r5_rendertarget.cpp).
 	m_taa_history_fresh = false;
+	//	Before phase_ssfx_upscale_pos and phase_pp_chain, which must agree on the vision stages.
+	Target->latch_vision_stages();
 	if (RImplementation.o.ssfx_core)
 	{
 		PROF_EVENT("R5::PostChain", PROF_CAT(Rendering));
@@ -1197,34 +1190,10 @@ void CRender::render_phase_census()
 		static u32 s_census_frames = 0;
 		static u32 s_census_last = 0;
 		static u32 s_smap_resizes = 0;
-		//	Camera-basis motion for the window, using the same vectors and epsilon as CLight_R5::hud_to_world_apply's basis-move
-		//	gate (r5_light.h), so the HUD reset-versus-apply ratio on the 'VK smap:' line can be read against whether the camera was
-		//	moving. s_cam_sampled, not s_census_frames, is the denominator: the first sampled frame has no previous basis, and
-		//	the sample only runs under RenderDebug::Enabled(). Never derive a rate from s_census_frames here.
-		static Fvector s_cam_prev_pos = {0, 0, 0};
-		static Fvector s_cam_prev_dir = {0, 0, 0};
-		static Fvector s_cam_prev_right = {0, 0, 0};
-		static bool s_cam_have_prev = false;
-		static u32 s_cam_moved = 0;
-		static u32 s_cam_sampled = 0;
 
 		//	RenderDebug::Enabled() is read at the site, never cached.
 		if (RenderDebug::Enabled())
-		{
 			++s_census_frames;
-			if (s_cam_have_prev)
-			{
-				++s_cam_sampled;
-				if (!s_cam_prev_pos.similar(Device.vCameraPosition, EPS) ||
-				    !s_cam_prev_dir.similar(Device.vCameraDirection, EPS) ||
-				    !s_cam_prev_right.similar(Device.vCameraRight, EPS))
-					++s_cam_moved;
-			}
-			s_cam_prev_pos.set(Device.vCameraPosition);
-			s_cam_prev_dir.set(Device.vCameraDirection);
-			s_cam_prev_right.set(Device.vCameraRight);
-			s_cam_have_prev = true;
-		}
 		//	g_r5_smap_resizes is incremented live by ensure_point_smap_size
 		//	(r5_rendertarget_accum.cpp); folded into the window sum and reset here so it never double-counts
 		//	across two reports.
@@ -1274,35 +1243,9 @@ void CRender::render_phase_census()
 				m_lmat_elided = 0;
 			}
 			//	Must read 0 once every bucket size a scene uses has been touched once (warm-up); see ensure_point_smap_size
-			//	(r5_rendertarget_accum.cpp) for what counts as a resize (a GPU allocation, never a bucket-to-bucket repoint). Two
-			//	counter groups follow with different denominators: the basis-gate group counts HUD-light apply brackets, the camera
-			//	lane counts frames with a previous basis. Never divide one group's numerator by the other's denominator.
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK smap: %u resizes this frame (%.3f avg/frame over %u frames) | buckets 768/1024/1280/1536 | "
-			    "hud basis gate per HUD-light apply/frame - applies %.2f resets %.2f | "
-			    "camera basis moved %u of %u sampled frames (second denominator, EPS gate, same test as hud basis)",
-			    s_smap_resizes, float(s_smap_resizes) / float(s_census_frames), s_census_frames,
-			    float(g_r5_hud_basis_applies) / float(s_census_frames),
-			    float(g_r5_hud_basis_resets) / float(s_census_frames),
-			    s_cam_moved, s_cam_sampled);
-			g_r5_hud_basis_applies = 0;
-			g_r5_hud_basis_resets = 0;
-			//	Event counts, never slot counts: position/rotation/cone/range/point_shadow each zero all 6
-			//	m_static_caster_frames slots per event; spot_activate zeroes exactly 1 (slot 0 only). See the
-			//	extern declaration in r5_phase.h for the reset site each counts.
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK caster reset causes (events, x6 slots unless noted): "
-			    "position %u rotation %u cone %u range %u | spot_activate %u (x1 slot) | point_shadow_reenable %u",
-			    g_r5_br_reset_position, g_r5_br_reset_rotation, g_r5_br_reset_cone, g_r5_br_reset_range,
-			    g_r5_br_reset_spot_activate, g_r5_br_reset_point_shadow);
-			g_r5_br_reset_position = 0;
-			g_r5_br_reset_rotation = 0;
-			g_r5_br_reset_cone = 0;
-			g_r5_br_reset_range = 0;
-			g_r5_br_reset_spot_activate = 0;
-			g_r5_br_reset_point_shadow = 0;
-			//	Window counters only: s_cam_have_prev and the stashed basis deliberately survive, so the first
-			//	frame of the next window still has a predecessor to diff against.
-			s_cam_moved = 0;
-			s_cam_sampled = 0;
+			//	(r5_rendertarget_accum.cpp) for what counts as a resize (a GPU allocation, never a bucket-to-bucket repoint).
+			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK smap: %u resizes this frame (%.3f avg/frame over %u frames) | buckets 768/1024/1280/1536",
+			    s_smap_resizes, float(s_smap_resizes) / float(s_census_frames), s_census_frames);
 			s_census_frames = 0;
 			s_smap_resizes = 0;
 		}

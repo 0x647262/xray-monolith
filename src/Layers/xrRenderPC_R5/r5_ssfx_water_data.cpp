@@ -134,19 +134,6 @@ bool element_ok(const ref_shader& s, u32 el)
 	return e && e->passes.size() && e->passes[0]->ps && !e->passes[0]->ps->vk_compile_failed;
 }
 
-bool geom_ensure()
-{
-	if (g_geom)
-		return true;
-	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
-	{
-		g_geom.destroy();
-		return false;
-	}
-	return true;
-}
-
 bool target_ok(const ref_rt& rt, u32 size)
 {
 	return rt && rt->pRT && rt->dwWidth == size && rt->dwHeight == size;
@@ -365,7 +352,7 @@ void r5_ssfx_rain_ripples()
 		return;
 	if (g_pGamePersistent->Environment().CurrentEnv->rain_density < EPS_L)
 		return;
-	if (!geom_ensure())
+	if (!r5_tl_geom_ensure(g_geom))
 		return;
 	// the first call of a frame sequence may land before the frame-start prime did
 	r5_ssfx_water_data_prime();
@@ -394,7 +381,7 @@ void r5_ssfx_water_waves()
 {
 	if (!g_waves_on || !FrameLoopVK.m_frame_valid)
 		return;
-	if (!geom_ensure())
+	if (!r5_tl_geom_ensure(g_geom))
 		return;
 	r5_ssfx_water_data_prime();
 	if (!g_primed)
@@ -435,7 +422,7 @@ void r5_ssfx_water_data_collect_prewarm(R5PrewarmEmitFn emit, void* ctx)
 {
 	if (!emit || (!g_ripples_on && !g_waves_on))
 		return;
-	if (!geom_ensure() || !g_geom || !g_geom->dcl)
+	if (!r5_tl_geom_ensure(g_geom) || !g_geom || !g_geom->dcl)
 		return;
 
 	if (g_ripples_on && s_rain)

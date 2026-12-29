@@ -8,7 +8,6 @@
 #include "r5_console.h"
 #include "r5_ssfx_water_data.h"
 #include "../xrRender/FVF.h" // FVF::TL / FVF::F_TL
-#include "../xrRender/tss.h" // XRDX10SAMP_COMPARISONFILTER/COMPARISONFUNC
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
@@ -112,18 +111,7 @@ static BOOL r5_rain_prog_samplers(R_constant_table& table, SimulatorStates& code
 		code.set_SAMP(u32(B->samp.index), D3DSAMP_ADDRESSW, D3DTADDRESS_WRAP);
 	if (const R_constant* J = table.get("smp_jitter"))
 		r5_set_sampler(code, u32(J->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
-	if (const R_constant* S = table.get("smp_smap"))
-	{
-		const u32 slot = u32(S->samp.index);
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
-	}
+	r5_prog_smp_smap(table, code);
 	return TRUE;
 }
 

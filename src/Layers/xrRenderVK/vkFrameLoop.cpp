@@ -1120,10 +1120,7 @@ BOOL VK_FrameLoop::EndFrame()
 		//	before the frame's own submit. Inside the queue lock so no loader submit interleaves between
 		//	this flush and the frame submit; queue_guard -> upload batch guard is the allowed lock
 		//	direction (vkHW.h).
-		{
-			PROF_EVENT("VK::FlushUploadBatch");
-			HWVK.FlushUploadBatch();
-		}
+		HWVK.FlushUploadBatch();
 
 		//	Submit and present are timed separately because they fail differently: a costly submit is
 		//	command-buffer size or driver state validation; a costly present is the compositor or a full

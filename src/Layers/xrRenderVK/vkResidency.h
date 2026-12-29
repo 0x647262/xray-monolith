@@ -39,9 +39,9 @@
 //      through the timeline-based Release/CollectGarbage path) and releases the worker's creation
 //      reference. The same call drives the controller's throttled scan/rank/admit pass: a bounded,
 //      render-thread slow tick, never per-draw and never a full census in one call.
-//   5. r5_vk_residency_resume/_stop_and_wait bracket the same level-load, level-unload,
-//      device-create/destroy and vid_restart windows as r5_texture_tasks_resume/_stop_and_wait (call
-//      sites in the CRender level-load/unload and CRenderDeviceRenderR5 device paths). stop_and_wait
+//   5. r5_vk_residency_resume/_stop_and_wait bracket the same level-unload, device-destroy/create and
+//      vid_restart windows as r5_texture_tasks_resume/_stop_and_wait (call sites in CRender::level_Unload
+//      and the CRenderDeviceRenderR5 device paths). stop_and_wait
 //      closes admission, drains every admitted worker, then drains and discards the completions that
 //      produced, so nothing publishes into a texture the caller is about to unload/destroy. The
 //      controller rides the same bracket: dwell lives on SVkResidency (reset with that struct by Unload

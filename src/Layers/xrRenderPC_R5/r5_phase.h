@@ -33,8 +33,10 @@ enum eR5Phase
 	R5P_smap_point, //   point shadow depth walk, nested in phase_accumulate's point branch:
 	                //   CRender::render_point_smap. One timer covers all six faces, as R5P_smap_spot
 	                //   covers one light's walk regardless of caster count.
-	R5P_vol_spot,   //   per-light volumetric cone march, nested in R5P_accum (CRenderTarget::phase_accumulate,
-	                //   spot branch); also covers the standalone CRenderTarget::phase_volumetric_spot combine draw
+	R5P_vol_spot,   //   per-light volumetric cone march, spot and point, nested in R5P_accum
+	                //   (CRenderTarget::phase_accumulate)
+	R5P_vol_blur,   // phase_ssfx_volumetric_blur
+	R5P_vol_combine,// phase_volumetric_spot: the combine draw of the local cones
 	R5P_emissive,   // render_scene_emissive
 	R5P_ssao,       // phase_ssao
 	R5P_ssfx_ao,    //   SSFX AO build and history save, nested in R5P_ssao
@@ -54,7 +56,8 @@ enum eR5Phase
 	                // blur-pyramid rebuild (R5P_ppchain)
 	R5P_3dss_reticle, // phase_3DSSReticle (3D shader scopes), R4's slots: vanilla path, between motion
 	                // blur and the pp chain; o.ssfx_core path, after TAA together with the
-	                // upscaled-position pass (phase_ssfx_upscale_pos). Gated on scope_3D_fake_enabled as in R4.
+	                // upscaled-position pass (phase_ssfx_upscale_pos). The reticle is gated on
+	                // scope_3D_fake_enabled as in R4; the position pass runs while something reads it.
 	R5P_ppchain,    // phase_pp_chain (blur/pp_bloom/dof/lut/gasmask/nightvision/heatvision/fakescope),
 	                // R4's slot: before phase_smaa on the vanilla path, after TAA and the 3DSS stages
 	                // on the o.ssfx_core path
@@ -76,29 +79,6 @@ enum eR5Phase
 // not per pointer-repoint bucket switch; read and reset once a second by the
 // phase census block as '* VK smap: N resizes'.
 extern u32 g_r5_smap_resizes;
-
-// HUD-light basis-move census (CLight_R5::hud_to_world_apply), drained once a
-// second by the phase census block on its '* VK smap:' line. `applies` counts
-// every accepted apply bracket (one per HUD light per frame) and is the
-// denominator for `resets`, the subset where the >EPS basis-move gate dropped
-// that light's frozen static-caster window. Defined in r5_smap_static.cpp; incremented
-// only when RenderDebug::Enabled().
-extern u32 g_r5_hud_basis_applies;
-extern u32 g_r5_hud_basis_resets;
-
-// Per-cause m_static_caster_frames reset counters, one per reset SITE
-// (set_position/set_rotation/set_cone/set_range real moves, set_active's SPOT
-// activation edge, set_shadow's POINT re-enable edge). They count events, not
-// slots: the move/point_shadow resets zero all 6 slots, spot_activate zeroes slot
-// 0 only (R4's set_active(true)->spatial_move() never touches a SPOT's omnipart
-// children, which do not exist). Printed and reset once a second by the phase
-// census; incremented only when RenderDebug::Enabled().
-extern u32 g_r5_br_reset_position;
-extern u32 g_r5_br_reset_rotation;
-extern u32 g_r5_br_reset_cone;
-extern u32 g_r5_br_reset_range;
-extern u32 g_r5_br_reset_spot_activate;
-extern u32 g_r5_br_reset_point_shadow;
 
 //	Drops a capture-tool marker for phase `id` into the frame command buffer
 //	(r5.cpp). Callers gate it on RenderDebug::MarkersEnabled().
