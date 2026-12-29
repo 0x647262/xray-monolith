@@ -211,6 +211,7 @@ extern R5Pass<> g_ssfxvolcombine;
 ref_texture& r5_shared_material_lut();
 BOOL r5_material_lut_ensure();
 void r5_prog_smp_material(R_constant_table& table, SimulatorStates& code);
+BOOL r5_prog_smp_smap(R_constant_table& table, SimulatorStates& code, u32 addr = D3DTADDRESS_CLAMP);
 
 //	Defined in r5_rendertarget_ao.cpp.
 ref_texture& r5_shared_ssao_jitter(u32 index);
@@ -238,6 +239,9 @@ void r5_pp_release_final();
 void r5_accum_release_textures();
 void r5_accum_release_lights();
 void r5_accum_release_rain();
+
+//	The format a prewarmed pass draws into, VK_FORMAT_UNDEFINED for a target with no image. Defined in r5_rendertarget.cpp.
+VkFormat r5_prewarm_format(const ref_rt& rt);
 
 //	Built-in internal pass collectors for CRenderTarget::CollectPrewarmPasses.
 void r5_accum_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx);

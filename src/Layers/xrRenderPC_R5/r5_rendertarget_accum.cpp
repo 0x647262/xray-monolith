@@ -14,7 +14,6 @@
 #include "r5_console.h"
 #include "../../xrEngine/xrLevel.h"
 #include "../../xrCDB/xrCDB.h"
-#include "../xrRender/tss.h" // XRDX10SAMP_COMPARISONFILTER/COMPARISONFUNC
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
@@ -231,18 +230,7 @@ static BOOL r5_accum_build_state(R5AccumPass& pass, D3DBLEND dest = D3DBLEND_ONE
 	//	one field, and this sampler's W must wrap while U and V clamp.
 	r5_prog_smp_material(pass.table, code);
 	//	shadow.h's SamplerComparisonState: the recipe composite_init programs for the sun cascades.
-	if (const R_constant* c = pass.table.get("smp_smap"))
-	{
-		const u32 slot = u32(c->samp.index);
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
-	}
+	r5_prog_smp_smap(pass.table, code);
 	pass.state = vkState::Create(code);
 	if (!pass.state)
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,

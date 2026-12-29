@@ -125,19 +125,6 @@ bool targets_ok(CRenderTarget& t)
 	    g_hdr10.scene->pRT && t.rt_pp._get() && t.rt_pp->pRT;
 }
 
-bool geom_ensure()
-{
-	if (g_hdr10.geom)
-		return true;
-	g_hdr10.geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (!g_hdr10.geom || g_hdr10.geom->vb_stride != sizeof(FVF::TL))
-	{
-		g_hdr10.geom.destroy();
-		return false;
-	}
-	return true;
-}
-
 // Every element the pass declares must have compiled a pixel body: a failed compile is visible
 // on the pass's SPS.
 bool shader_usable(u32 pass)
@@ -172,7 +159,7 @@ bool shaders_ensure(hdr10_family f)
 		return false;
 	g_hdr10.shaders_tried[f] = true;
 
-	bool ok = geom_ensure();
+	bool ok = r5_tl_geom_ensure(g_hdr10.geom);
 	for (u32 p = g_family_first[f]; ok && p < g_family_end[f]; ++p)
 	{
 		CBlender_hdr10_pass blender;

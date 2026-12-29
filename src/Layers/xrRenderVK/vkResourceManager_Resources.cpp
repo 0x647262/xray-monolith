@@ -5,7 +5,7 @@
 //
 // The API-neutral factories (matrices, constants, the texture/matrix/constant lists, texture
 // lookup and removal) and the pure parts of the shader, state and pass factories are in
-// xrRender/ResourceManagerFactories.h. The D3D files keep their own.
+// ResourceManagerFactories.h. The D3D files keep their own.
 //
 // Differences from the dx10 file, all forced:
 //  - the D3DX9 declaration helpers (D3DXGetDeclLength / GetDeclVertexSize /
@@ -19,7 +19,7 @@
 #pragma hdrstop
 
 #include "../xrRender/ResourceManager.h"
-#include "../xrRender/ResourceManagerFactories.h"
+#include "ResourceManagerFactories.h"
 #include "../xrRender/tss.h"
 #include "../xrRender/blenders/blender.h"
 #include "../xrRender/blenders/blender_recorder.h"
@@ -455,7 +455,7 @@ u32 r5_decl_length(const D3DVERTEXELEMENT9* dcl, u32 capacity)
 	return n;
 }
 
-static u32 r5_decl_type_size(u8 type)
+u32 r5_decl_type_size(u8 type)
 {
 	switch (type)
 	{

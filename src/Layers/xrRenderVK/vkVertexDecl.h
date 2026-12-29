@@ -1,4 +1,4 @@
-// vkVertexDecl.h : the two D3D9 declaration queries R5 reimplements.
+// vkVertexDecl.h : the D3D9 declaration queries R5 reimplements.
 //
 // Levels store their vertex layout as a D3DVERTEXELEMENT9 array, and the
 // loader has to know how long one is and how wide a vertex it describes
@@ -11,6 +11,8 @@
 // Elements a declaration array holds, D3DDECL_END included.
 constexpr u32 R5_DECL_CAPACITY = MAXD3DDECLLENGTH + 1;
 
+// byte size of one element of a D3DDECLTYPE; 0 for a type with none.
+u32 r5_decl_type_size(u8 type);
 // element count up to but not including the D3DDECL_END marker. Scans at most
 // `capacity` elements and returns `capacity` when none of them is the marker,
 // so a caller handling untrusted data tests `< capacity` instead of running off

@@ -153,19 +153,6 @@ bool upscale_elements_ready()
 	return true;
 }
 
-bool geom_ensure()
-{
-	if (g_geom)
-		return true;
-	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
-	{
-		g_geom.destroy();
-		return false;
-	}
-	return true;
-}
-
 // One fullscreen draw of upscale element `e` into two colour targets (the other slots null).
 void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
 {
@@ -305,7 +292,7 @@ bool pos_heat_wanted(bool known_reader)
 // Invalidates the staged render targets.
 void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 {
-	if (g_upscale_ok && !geom_ensure())
+	if (g_upscale_ok && !r5_tl_geom_ensure(g_geom))
 	{
 		g_upscale_ok = false;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,

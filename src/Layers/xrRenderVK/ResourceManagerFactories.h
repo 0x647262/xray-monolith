@@ -17,7 +17,7 @@
 #define ResourceManagerFactoriesH
 #pragma once
 
-#include "ResourceManager.h"
+#include "../xrRender/ResourceManager.h"
 
 void fix_texture_name(LPSTR fn);
 
