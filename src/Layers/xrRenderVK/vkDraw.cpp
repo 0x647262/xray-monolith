@@ -803,8 +803,8 @@ static void r5_audit_canon_samplers(const VK_PipelineManager::Entry& pso, const 
 
 //	Render-thread L1 in front of PipelineManagerVK.GetGraphics(). The per-draw memo in PrepareDrawVK holds
 //	one key, so a batch alternating between shaders missed it on most switches and took the manager's mutex
-//	and hash probe each time. These direct-mapped slots answer those misses locally; there are enough of
-//	them that a scene's few hundred distinct pipelines rarely share one. All are dropped when the
+//	and hash probe each time. These direct-mapped slots answer those misses locally; there are several per
+//	pipeline for a scene's few hundred, so most have one to themselves. All are dropped when the
 //	manager's purge epoch moves: a retired module or layout can come back under the same handle, and the
 //	key compares equal by value.
 struct R5_PsoL1Slot
@@ -813,7 +813,7 @@ struct R5_PsoL1Slot
 	VK_PipelineManager::Entry entry;
 	BOOL valid = FALSE;
 };
-static constexpr u32 R5_PsoL1Bits = 8;
+static constexpr u32 R5_PsoL1Bits = 10;
 static constexpr u32 R5_PsoL1Slots = 1u << R5_PsoL1Bits;
 static R5_PsoL1Slot s_pso_l1[R5_PsoL1Slots];
 static u64 s_pso_l1_epoch = 0;
