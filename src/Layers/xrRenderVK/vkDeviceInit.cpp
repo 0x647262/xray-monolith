@@ -2003,6 +2003,27 @@ BOOL VK_HW::CreateDeviceDepthStencilFormat()
 	return TRUE;
 }
 
+#if XR_PROFILER_ENABLED
+//	VMA's device-memory entry points with a zone around the driver call, whose cost grows with the size.
+static VKAPI_ATTR VkResult VKAPI_CALL r5_profiled_allocate_memory(VkDevice device,
+	const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory)
+{
+	PROF_EVENT("VK::AllocateMemory", PROF_CAT(Rendering));
+	PROF_TEXT_F("%llu KB memory type %u", info->allocationSize >> 10, info->memoryTypeIndex);
+	const VkResult result = vkAllocateMemory(device, info, callbacks, memory);
+	if (VK_SUCCESS != result)
+		PROF_TEXT_F("VkResult %d", int(result));
+	return result;
+}
+
+static VKAPI_ATTR void VKAPI_CALL r5_profiled_free_memory(VkDevice device, VkDeviceMemory memory,
+	const VkAllocationCallbacks* callbacks)
+{
+	PROF_EVENT("VK::FreeMemory", PROF_CAT(Rendering));
+	vkFreeMemory(device, memory, callbacks);
+}
+#endif
+
 BOOL VK_HW::CreateDeviceAllocator(DeviceCreateState& s)
 {
 	VmaAllocatorCreateInfo aci{};
@@ -2021,6 +2042,13 @@ BOOL VK_HW::CreateDeviceAllocator(DeviceCreateState& s)
 	//	rings set their priorities.
 	if (ext_memory_priority)
 		aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
+#if XR_PROFILER_ENABLED
+	//	Null members keep VMA's statically linked entry points. VMA copies the pointers at creation.
+	VmaVulkanFunctions profiled_functions{};
+	profiled_functions.vkAllocateMemory = r5_profiled_allocate_memory;
+	profiled_functions.vkFreeMemory = r5_profiled_free_memory;
+	aci.pVulkanFunctions = &profiled_functions;
+#endif
 	u64 real_heap_size = 0;
 	const u32 heap_index = r5_vk_largest_device_local_heap(physical_device, &real_heap_size);
 	if (vmaCreateAllocator(&aci, &vma_allocator) != VK_SUCCESS)
