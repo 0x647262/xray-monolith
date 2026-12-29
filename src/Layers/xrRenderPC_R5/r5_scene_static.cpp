@@ -290,7 +290,6 @@ namespace
 	struct FlatSortStats
 	{
 		u32 groups;
-		u32 max_bucket;
 	};
 } // namespace
 
@@ -305,8 +304,8 @@ static FlatSortStats r5_flat_sort(xr_vector<CRender::FlatDraw>& draws)
 	typedef CRender::FlatDraw FlatDraw;
 	const u32 n = u32(draws.size());
 	if (n < 2)
-		return {n, n};
-	FlatSortStats stats = {0, 0};
+		return {n};
+	FlatSortStats stats = {0};
 
 	const auto hash = [](const SPass* p, u16 pass) -> u64
 	{
@@ -394,8 +393,6 @@ static FlatSortStats r5_flat_sort(xr_vector<CRender::FlatDraw>& draws)
 		FlatGroup& g = groups[order[r]];
 		g.start = g.cursor = running;
 		running += g.count;
-		if (g.count > stats.max_bucket)
-			stats.max_bucket = g.count;
 	}
 	stats.groups = group_count;
 
@@ -969,13 +966,11 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 		PROF_EVENT("R5::FlatSort");
 		[[maybe_unused]] const u32 sort_entries = u32(m_flat_draws.size());
 		[[maybe_unused]] const FlatSortStats sort_stats = r5_flat_sort(m_flat_draws);
-		//	groups/entries is the sort's premise (a few hundred distinct passes against thousands of
-		//	entries); max bucket is the size of the largest per-group std::sort, the only comparison sort left.
+		//	groups/entries is the sort's premise (a few hundred distinct passes against thousands of entries).
 		PROF_TAG("entries", sort_entries);
 		PROF_TAG("groups", sort_stats.groups);
 		PROF_PLOT("R5/Flat Sort Entries", sort_entries);
 		PROF_PLOT("R5/Flat Sort Groups", sort_stats.groups);
-		PROF_PLOT("R5/Flat Sort Max Bucket", sort_stats.max_bucket);
 	}
 
 	PROF_EVENT("R5::StaticRecord", PROF_CAT(Rendering));

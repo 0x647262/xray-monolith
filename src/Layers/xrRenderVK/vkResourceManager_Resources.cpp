@@ -786,92 +786,6 @@ namespace
 	}
 }
 
-#if XR_PROFILER_ENABLED
-namespace
-{
-	// Waits of at least this long are counted and summarised per session.
-	constexpr float k_texture_wait_report_ms = 4.0f;
-
-	struct TextureWaitName
-	{
-		u32 count = 0;
-		float total_ms = 0.f;
-	};
-
-	xrCriticalSection s_texture_wait_guard;
-	u32 s_texture_wait_count = 0;
-	u32 s_texture_wait_queued = 0;
-	u32 s_texture_wait_stolen = 0;
-	float s_texture_wait_total_ms = 0.f;
-	float s_texture_wait_max_ms = 0.f;
-	xr_map<xr_string, TextureWaitName> s_texture_wait_names;
-
-	void r5_texture_wait_note(LPCSTR name, float ms, bool queued, bool stolen)
-	{
-		xrCriticalSectionGuard guard(s_texture_wait_guard);
-		++s_texture_wait_count;
-		s_texture_wait_queued += queued ? 1 : 0;
-		s_texture_wait_stolen += stolen ? 1 : 0;
-		s_texture_wait_total_ms += ms;
-		if (ms > s_texture_wait_max_ms)
-			s_texture_wait_max_ms = ms;
-		TextureWaitName& n = s_texture_wait_names[xr_string(name)];
-		++n.count;
-		n.total_ms += ms;
-	}
-
-	// One line per stop_and_wait (level unload, device shutdown, vid_restart),
-	// then the window restarts.
-	void r5_texture_wait_report()
-	{
-		xrCriticalSectionGuard guard(s_texture_wait_guard);
-		if (0 == s_texture_wait_count)
-			return;
-
-		const TextureWaitName* top[3] = {};
-		const xr_string* top_name[3] = {};
-		for (const auto& e : s_texture_wait_names)
-		{
-			for (int i = 0; i < 3; ++i)
-			{
-				if (top[i] && top[i]->total_ms >= e.second.total_ms)
-					continue;
-				for (int j = 2; j > i; --j)
-				{
-					top[j] = top[j - 1];
-					top_name[j] = top_name[j - 1];
-				}
-				top[i] = &e.second;
-				top_name[i] = &e.first;
-				break;
-			}
-		}
-		char names[384];
-		names[0] = 0;
-		size_t used = 0;
-		for (int i = 0; i < 3 && top[i]; ++i)
-		{
-			const int n = xr_sprintf(names + used, sizeof(names) - used, "%s%.100s %.1f ms x%u",
-				i ? ", " : "", top_name[i]->c_str(), top[i]->total_ms, top[i]->count);
-			if (n <= 0 || size_t(n) >= sizeof(names) - used)
-				break;
-			used += size_t(n);
-		}
-
-		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-			"VK texture waits >= %.0f ms: %u (%u queued behind other loads, %u loaded inline), total %.1f ms, max %.1f ms | top: %s",
-			k_texture_wait_report_ms, s_texture_wait_count, s_texture_wait_queued, s_texture_wait_stolen,
-			s_texture_wait_total_ms, s_texture_wait_max_ms, names);
-
-		s_texture_wait_count = 0;
-		s_texture_wait_queued = 0;
-		s_texture_wait_stolen = 0;
-		s_texture_wait_total_ms = 0.f;
-		s_texture_wait_max_ms = 0.f;
-		s_texture_wait_names.clear();
-	}
-}
-#endif
 
 void r5_texture_tasks_resume()
 {
@@ -905,9 +819,6 @@ void r5_texture_tasks_stop_and_wait()
 			SwitchToThread();
 		}
 	}
-#if XR_PROFILER_ENABLED
-	r5_texture_wait_report();
-#endif
 }
 
 bool r5_texture_task_pending(CTexture* t)
@@ -1025,8 +936,6 @@ void r5_texture_wait_loading(CTexture* t, bool allow_inline_load)
 		}
 	}
 	PROF_TEXT_F("%s [%s%s]", name, queued ? "queued" : "loading", evicted_reload ? ", evicted-reload" : "");
-	CTimer timer;
-	timer.Start();
 	bool stolen = false;
 #endif
 
@@ -1051,9 +960,6 @@ void r5_texture_wait_loading(CTexture* t, bool allow_inline_load)
 #if XR_PROFILER_ENABLED
 	if (stolen)
 		PROF_TEXT("Load ran on the waiting thread", sizeof("Load ran on the waiting thread") - 1);
-	const float ms = timer.GetElapsed_ms_f();
-	if (ms >= k_texture_wait_report_ms)
-		r5_texture_wait_note(name, ms, queued, stolen);
 #endif
 }
 
