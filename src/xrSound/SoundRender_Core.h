@@ -67,6 +67,9 @@ public:
     CSoundRender_Cache cache;
     u32 cache_bytes_per_line;
 
+    // File reads running ahead of the decoders; they use nothing but FS and are waited for in _clear()
+    xr_task_group read_ahead_tasks;
+
 public:
     CSoundRender_Core();
     virtual ~CSoundRender_Core();
