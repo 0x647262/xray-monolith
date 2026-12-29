@@ -499,7 +499,7 @@ public:
 	std::atomic<u32> pso_state_misses{0};
 	std::atomic<u32> pso_new_stage_sets{0};
 
-	//	Census of the pipeline builds that reach the render thread after the prewarm: what a draw waits for when it misses.
+	//	Census of the pipeline builds that reach the render thread after the prewarm: what a draw builds when it misses.
 	//	Counted only while armed (level prewarm done, see ArmCensus), on the engine thread, for builds that are not
 	//	VK_PipelineBuildInfo::warm. A sample is the whole miss path: first-touch disk-cache load and layout creation, plus
 	//	Build (fragment patching, vertex layout, the driver compile). Cumulative; Invalidate() prints it. Relaxed atomics, bumped
@@ -525,6 +525,11 @@ public:
 		std::atomic<u32> unarmed_builds{0};
 		//	Spike lines printed (capped).
 		std::atomic<u32> spike_lines{0};
+		//	Draws that waited for a build a worker had already started, and for how long in total and at most. Not part of the
+		//	counts above: the draw built nothing.
+		std::atomic<u32> waits{0};
+		std::atomic<u64> wait_us{0};
+		std::atomic<u64> wait_max_us{0};
 	};
 	PsoCensus census;
 	//	Starts / stops counting into `census`. The loader arms it once the level's prewarm has run and disarms it at level unload.
