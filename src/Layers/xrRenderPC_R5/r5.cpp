@@ -368,8 +368,8 @@ void CRender::destroy()
 	xr_delete(Details);
 	xr_delete(Wallmarks);
 	PSLibrary.OnDestroy();
-	//	Release the interned apply_lmaterial keys (see r5.h).
-	lmat_keys_release();
+	//	Release the interned apply_lmaterial key (see r5.h).
+	lmat_key_release();
 }
 
 //	The skeleton-wallmark entry points live here so the downcast to CKinematics sees the complete type and adjusts past the
