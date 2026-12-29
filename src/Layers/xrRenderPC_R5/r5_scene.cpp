@@ -1188,34 +1188,10 @@ void CRender::render_phase_census()
 		static u32 s_census_frames = 0;
 		static u32 s_census_last = 0;
 		static u32 s_smap_resizes = 0;
-		//	Camera-basis motion for the window, using the same vectors and epsilon as CLight_R5::hud_to_world_apply's basis-move
-		//	gate (r5_light.h), so the HUD reset-versus-apply ratio on the 'VK smap:' line can be read against whether the camera was
-		//	moving. s_cam_sampled, not s_census_frames, is the denominator: the first sampled frame has no previous basis, and
-		//	the sample only runs under RenderDebug::Enabled(). Never derive a rate from s_census_frames here.
-		static Fvector s_cam_prev_pos = {0, 0, 0};
-		static Fvector s_cam_prev_dir = {0, 0, 0};
-		static Fvector s_cam_prev_right = {0, 0, 0};
-		static bool s_cam_have_prev = false;
-		static u32 s_cam_moved = 0;
-		static u32 s_cam_sampled = 0;
 
 		//	RenderDebug::Enabled() is read at the site, never cached.
 		if (RenderDebug::Enabled())
-		{
 			++s_census_frames;
-			if (s_cam_have_prev)
-			{
-				++s_cam_sampled;
-				if (!s_cam_prev_pos.similar(Device.vCameraPosition, EPS) ||
-				    !s_cam_prev_dir.similar(Device.vCameraDirection, EPS) ||
-				    !s_cam_prev_right.similar(Device.vCameraRight, EPS))
-					++s_cam_moved;
-			}
-			s_cam_prev_pos.set(Device.vCameraPosition);
-			s_cam_prev_dir.set(Device.vCameraDirection);
-			s_cam_prev_right.set(Device.vCameraRight);
-			s_cam_have_prev = true;
-		}
 		//	g_r5_smap_resizes is incremented live by ensure_point_smap_size
 		//	(r5_rendertarget_accum.cpp); folded into the window sum and reset here so it never double-counts
 		//	across two reports.
@@ -1265,35 +1241,9 @@ void CRender::render_phase_census()
 				m_lmat_elided = 0;
 			}
 			//	Must read 0 once every bucket size a scene uses has been touched once (warm-up); see ensure_point_smap_size
-			//	(r5_rendertarget_accum.cpp) for what counts as a resize (a GPU allocation, never a bucket-to-bucket repoint). Two
-			//	counter groups follow with different denominators: the basis-gate group counts HUD-light apply brackets, the camera
-			//	lane counts frames with a previous basis. Never divide one group's numerator by the other's denominator.
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK smap: %u resizes this frame (%.3f avg/frame over %u frames) | buckets 768/1024/1280/1536 | "
-			    "hud basis gate per HUD-light apply/frame - applies %.2f resets %.2f | "
-			    "camera basis moved %u of %u sampled frames (second denominator, EPS gate, same test as hud basis)",
-			    s_smap_resizes, float(s_smap_resizes) / float(s_census_frames), s_census_frames,
-			    float(g_r5_hud_basis_applies) / float(s_census_frames),
-			    float(g_r5_hud_basis_resets) / float(s_census_frames),
-			    s_cam_moved, s_cam_sampled);
-			g_r5_hud_basis_applies = 0;
-			g_r5_hud_basis_resets = 0;
-			//	Event counts, never slot counts: position/rotation/cone/range/point_shadow each zero all 6
-			//	m_static_caster_frames slots per event; spot_activate zeroes exactly 1 (slot 0 only). See the
-			//	extern declaration in r5_phase.h for the reset site each counts.
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK caster reset causes (events, x6 slots unless noted): "
-			    "position %u rotation %u cone %u range %u | spot_activate %u (x1 slot) | point_shadow_reenable %u",
-			    g_r5_br_reset_position, g_r5_br_reset_rotation, g_r5_br_reset_cone, g_r5_br_reset_range,
-			    g_r5_br_reset_spot_activate, g_r5_br_reset_point_shadow);
-			g_r5_br_reset_position = 0;
-			g_r5_br_reset_rotation = 0;
-			g_r5_br_reset_cone = 0;
-			g_r5_br_reset_range = 0;
-			g_r5_br_reset_spot_activate = 0;
-			g_r5_br_reset_point_shadow = 0;
-			//	Window counters only: s_cam_have_prev and the stashed basis deliberately survive, so the first
-			//	frame of the next window still has a predecessor to diff against.
-			s_cam_moved = 0;
-			s_cam_sampled = 0;
+			//	(r5_rendertarget_accum.cpp) for what counts as a resize (a GPU allocation, never a bucket-to-bucket repoint).
+			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK smap: %u resizes this frame (%.3f avg/frame over %u frames) | buckets 768/1024/1280/1536",
+			    s_smap_resizes, float(s_smap_resizes) / float(s_census_frames), s_census_frames);
 			s_census_frames = 0;
 			s_smap_resizes = 0;
 		}

@@ -4,20 +4,6 @@
 #include "stdafx.h"
 #include "r5_smap_internal.h"
 
-//	The cause-attributed reset count, incremented in CLight_R5::hud_to_world_apply (r5_light.h) at the basis-move branch
-//	itself: how often the >EPS gate fired. Denominator: g_r5_hud_basis_applies, one HUD-light apply bracket per HUD
-//	light per frame.
-u32 g_r5_hud_basis_resets = 0;
-u32 g_r5_hud_basis_applies = 0;
-//	Per-cause m_static_caster_frames reset counters; see r5_phase.h's extern declaration for which reset site each counts
-//	and its event-vs-slot-count multiplicity. Printed/reset with the HUD basis counters above, same census window.
-u32 g_r5_br_reset_position = 0;
-u32 g_r5_br_reset_rotation = 0;
-u32 g_r5_br_reset_cone = 0;
-u32 g_r5_br_reset_range = 0;
-u32 g_r5_br_reset_spot_activate = 0;
-u32 g_r5_br_reset_point_shadow = 0;
-
 //	Sorts one static caster list in place to (SPass*, SGeometry*, old index), the grouped replay's order: total,
 //	so a walk gives the same list on a worker and inline. The keys and the permutation go through per-thread
 //	scratch (grown to the largest list that thread has sorted, copied back so the list's own buffer is kept), so

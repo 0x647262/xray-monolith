@@ -80,29 +80,6 @@ enum eR5Phase
 // phase census block as '* VK smap: N resizes'.
 extern u32 g_r5_smap_resizes;
 
-// HUD-light basis-move census (CLight_R5::hud_to_world_apply), drained once a
-// second by the phase census block on its '* VK smap:' line. `applies` counts
-// every accepted apply bracket (one per HUD light per frame) and is the
-// denominator for `resets`, the subset where the >EPS basis-move gate dropped
-// that light's frozen static-caster window. Defined in r5_smap_static.cpp; incremented
-// only when RenderDebug::Enabled().
-extern u32 g_r5_hud_basis_applies;
-extern u32 g_r5_hud_basis_resets;
-
-// Per-cause m_static_caster_frames reset counters, one per reset SITE
-// (set_position/set_rotation/set_cone/set_range real moves, set_active's SPOT
-// activation edge, set_shadow's POINT re-enable edge). They count events, not
-// slots: the move/point_shadow resets zero all 6 slots, spot_activate zeroes slot
-// 0 only (R4's set_active(true)->spatial_move() never touches a SPOT's omnipart
-// children, which do not exist). Printed and reset once a second by the phase
-// census; incremented only when RenderDebug::Enabled().
-extern u32 g_r5_br_reset_position;
-extern u32 g_r5_br_reset_rotation;
-extern u32 g_r5_br_reset_cone;
-extern u32 g_r5_br_reset_range;
-extern u32 g_r5_br_reset_spot_activate;
-extern u32 g_r5_br_reset_point_shadow;
-
 //	Drops a capture-tool marker for phase `id` into the frame command buffer
 //	(r5.cpp). Callers gate it on RenderDebug::MarkersEnabled().
 void r5_phase_marker(u32 id);
