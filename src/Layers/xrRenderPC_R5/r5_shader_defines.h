@@ -11,28 +11,17 @@
 #include <algorithm>
 #include <cstdio>
 
-enum
-{
-	R5_MSAA_ATEST_NONE = 0x0,
-	R5_MSAA_ATEST_DX10_0_ATOC = 0x1,
-	R5_MSAA_ATEST_DX10_1_NATIVE = 0x2,
-	R5_MSAA_ATEST_DX10_1_ATOC = 0x3,
-};
-
 //	The settings as the engine holds them: gating and clamping happen in r5_emit_shader_defines.
 struct R5_ShaderDefineSettings
 {
 	unsigned smap_size = 0;
 	bool fp16_filter = false, fp16_blend = false;
-	bool hw_smap = false, hw_smap_pcf = false, hw_smap_fetch4 = false;
+	bool hw_smap = false, hw_smap_pcf = false;
 	bool sjitter = false, use_branching = false, use_vtf = false, tshadows = false;
 	bool mblur = false, sunstatic = false, forceskinw = false, ssao_blur = false;
 	bool shading_rate = false; // the device takes a primitive shading rate
 
 	bool ssao_hdao = false, ssao_hbao = false, ssao_half_data = false, hbao_vectorized = false;
-
-	bool msaa = false, msaa_opt = false;
-	unsigned msaa_samples = 1, msaa_alphatest = R5_MSAA_ATEST_NONE;
 
 	int skinning_mode = -1;
 
@@ -97,7 +86,6 @@ void r5_emit_shader_defines(const R5_ShaderDefineSettings& s, Add&& add)
 	flag(s.fp16_blend, "FP16_BLEND");
 	flag(s.hw_smap, "USE_HWSMAP");
 	flag(s.hw_smap_pcf, "USE_HWSMAP_PCF");
-	flag(s.hw_smap_fetch4, "USE_FETCH4");
 	flag(s.sjitter, "USE_SJITTER");
 	flag(s.use_branching, "USE_BRANCHING");
 	flag(s.use_vtf, "USE_VTF");
@@ -115,10 +103,6 @@ void r5_emit_shader_defines(const R5_ShaderDefineSettings& s, Add&& add)
 
 	// --- AO family
 	r5_emit_ao_defines(s, add);
-
-	// --- ISAMPLE, R4's slot
-	if (s.msaa)
-		add("ISAMPLE", "0");
 
 	// --- skinning, R4's block
 	if (s.skinning_mode < 0)
@@ -186,26 +170,6 @@ void r5_emit_shader_defines(const R5_ShaderDefineSettings& s, Add&& add)
 	ssfx_int("SSFX_SSS_DIR_QUALITY", static_cast<int>(s.ssfx_sss_dir_quality), 1, 24);
 	ssfx_int("SSFX_SSS_OMNI_QUALITY", static_cast<int>(s.ssfx_sss_omni_quality), 1, 12);
 	add("SSFX_MODEXE", "1");
-
-	// --- MSAA tail
-	if (s.msaa)
-	{
-		add("USE_MSAA", "1");
-		value("MSAA_SAMPLES", int(s.msaa_samples));
-		flag(s.msaa_opt, "MSAA_OPTIMIZATION");
-		switch (s.msaa_alphatest)
-		{
-		case R5_MSAA_ATEST_DX10_0_ATOC:
-			add("MSAA_ALPHATEST_DX10_0_ATOC", "1");
-			break;
-		case R5_MSAA_ATEST_DX10_1_ATOC:
-			add("MSAA_ALPHATEST_DX10_1_ATOC", "1");
-			break;
-		case R5_MSAA_ATEST_DX10_1_NATIVE:
-			add("MSAA_ALPHATEST_DX10_1", "1");
-			break;
-		}
-	}
 
 	// The bus version gates shader-side declarations (`#if SHADER_BUS >= 8`), so it has to reach the cache key, as in R4.
 	value("SHADER_BUS", s.shader_bus);

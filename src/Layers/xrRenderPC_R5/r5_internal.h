@@ -335,7 +335,7 @@ struct R5StaticWalk
 };
 
 //	True when the pass's constant table declares the cl_LOD binder (set_LOD would write a per-draw
-//	constant), which keeps the pass out of grouped shadow replay (r5_mdi_pass_why, r5_smap_internal.h). Defined in r5.cpp.
+//	constant), which keeps the pass out of grouped shadow replay (r5_mdi_pass_ok, r5_smap_internal.h). Defined in r5.cpp.
 bool r5_mdi_table_has_lod(R_constant_table* t);
 
 //	R4's full-detail range cull (R4FullDetailRejectStatic / R4FullDetailRejectSpatial, r__dsgraph_build.cpp

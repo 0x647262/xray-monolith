@@ -8,16 +8,13 @@
 
 enum class ELogSeverity : u8
 {
-	Trace,
 	Info,
 	Warning,
 	Error,
-	Fatal,
 };
 
 enum class ELogCategory : u8
 {
-	General,
 	Control,
 	Debug,
 	Stats,
@@ -37,12 +34,10 @@ enum class ELogCategory : u8
 // MainAndDedicated:   always printed: instance/device/swapchain failures, VK_ERROR_DEVICE_LOST,
 //                       submit/present failure, validation ERROR, allocation failure after every fallback,
 //                       a correctness-degrading fallback, fatal/assert paths, an explicit console-requested report.
-// PreferDedicated:    a diagnostic record while VkLogSinkEnabled(), a main-log record otherwise. Never dropped.
 enum class ERendererLogVisibility : u8
 {
 	DedicatedOnly,
 	MainAndDedicated,
-	PreferDedicated,
 };
 
 // True while diagnostic records are printed (RenderDebug::Enabled()).
@@ -51,7 +46,7 @@ bool VkLogSinkEnabled();
 // Line formats, both written with Msg:
 //   main record        "<mark> <body>"
 //   diagnostic record  "<mark> [r5 <category>] <body>"
-// <mark> is '!' for Error/Fatal, '~' for Warning and '*' for Trace/Info, so the
+// <mark> is '!' for Error, '~' for Warning and '*' for Info, so the
 // console colouring and tooling that greps those prefixes keep working. The body
 // must therefore not carry its own mark. A body too long for one Msg call is
 // split at a line break (or at the limit) and every piece carries the same prefix.

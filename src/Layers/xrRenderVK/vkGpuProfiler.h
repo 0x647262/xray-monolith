@@ -37,9 +37,7 @@ inline u32 BeginScope(VkCommandBuffer, LPCWSTR) { return no_scope; }
 inline void EndScope(VkCommandBuffer, u32) {}
 
 // Per-frame counters.
-inline void NotePsoHit() {}
 inline void NotePsoMiss() {}
-inline void NotePsoBuild() {}
 inline void NotePushDescriptor() {}
 inline void NoteSet0FallbackAlloc() {}
 inline void NoteBarrier() {}

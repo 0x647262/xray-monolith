@@ -118,7 +118,7 @@ void FProgressive::Render(float LOD)
 // branch: same lod_id selection, same slide-window slicing, and like Render it leaves last_lod alone.
 // The other arm has the same lod_id selection and the same `last_lod = lod_id` side effect. The draw
 // itself is left to the caller. Render also falls back to the full mesh while a hull or domain shader
-// is bound. That case never gets here: the replay refuses every tessellated pass (r5_mdi_pass_why).
+// is bound. That case never gets here: the replay refuses every tessellated pass (r5_mdi_pass_ok).
 void FProgressive::vk_resolve_draw(float LOD, u32& baseV, u32& countV, u32& startI, u32& PC)
 {
 	if (m_fast)
