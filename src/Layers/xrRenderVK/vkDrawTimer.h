@@ -5,17 +5,18 @@
 // frame the sums become the plots "R5/Draw <kind> <part> (ns)": the mean per draw, less the measured cost of the
 // marks. Weight frames by "R5/Draw <kind> Samples".
 //
-// While a viewer is connected the timer runs in blocks of 64 frames ("R5/Draw Timer Mode"): 0 off, 1 plain, 2 off,
-// 3 fenced. A plain clock read does not wait for the work before it, so a cache miss can be charged to the next
-// part; a fenced one waits, which makes the total larger. An interval under about 100 ns is not resolved, and Const
-// is a sum of such intervals, one per setter call, so its size alone proves nothing. Trust a part only if its share
-// is the same in the plain and the fenced blocks. The off blocks show what the timer costs.
+// Off by default, as it slows the loops it measures. With r__vk_draw_timer 1 and a viewer connected it runs in
+// blocks of 64 frames ("R5/Draw Timer Mode"): 0 off, 1 plain, 2 off, 3 fenced. A plain clock read does not wait for
+// the work before it, so a cache miss can be charged to the next part; a fenced one waits, which makes the total
+// larger. An interval under about 100 ns is not resolved, and Const is a sum of such intervals, one per setter call,
+// so its size alone proves nothing. Trust a part only if its share is the same in the plain and the fenced blocks.
+// The off blocks show what the timer costs.
 //
 // Shadow casters, particles, grouped draws and the lists drawn after the scene (forward, HUD, LODs) are not
 // sampled.
 //
 // Only the thread that records the frame draws, so nothing here is locked. Without XR_PROFILER_ENABLED every macro
-// is empty; without a viewer no sample ever starts and a mark is one test.
+// is empty; while the timer is off or no viewer is connected no sample ever starts and a mark is one test.
 
 #pragma once
 
@@ -40,7 +41,8 @@ enum class R5DrawPart : u32
 	Way,    // choice of the cached descriptor list and the check of its entries
 	Blocks, // constant blocks copied to the ring, or the whole list rebuilt
 	Push,   // compare with what the command buffer holds, and the bookkeeping; an allocated set is all in here
-	Driver, // vkCmdPushDescriptorSet, vertex and index buffer binds, the draw call
+	PushCall, // vkCmdPushDescriptorSet
+	DrawCall, // vertex and index buffer binds, the draw call
 	Count,
 };
 
@@ -58,6 +60,8 @@ struct R5DrawTimer
 	ICN void end();
 };
 extern R5DrawTimer g_r5_draw_timer; // vkDraw.cpp
+//	1 runs the timer while a viewer is connected. Not saved.
+extern int r__vk_draw_timer; // vkDraw.cpp
 
 //	Plots the sums of the frame that just ended and sets the timer up for the next one. Call it once a frame.
 void r5_draw_timer_frame(bool connected); // vkDraw.cpp
@@ -94,7 +98,7 @@ R5_DrawCacheDiag r5_vk_take_draw_cache_diag(); // vkDraw.cpp
 #define R5_DRAW_SAMPLE(Kind) const R5DrawSample r5_draw_sample(Kind)
 //	Ends the current interval and adds it to Part
 #define R5_DRAW_MARK(Part) do { if (g_r5_draw_timer.armed) g_r5_draw_timer.hit(R5DrawPart::Part); } while (0)
-//	The same for Driver, and counts the draw
+//	The same for DrawCall, and counts the draw
 #define R5_DRAW_ISSUED() do { if (g_r5_draw_timer.armed) g_r5_draw_timer.issued(); } while (0)
 #else
 #define R5_DRAW_SAMPLE(Kind) ((void)0)

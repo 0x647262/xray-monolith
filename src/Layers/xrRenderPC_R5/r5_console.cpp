@@ -5,6 +5,7 @@
 #include "r5_upscaler.h"
 #include "r5_latency.h"
 #include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread
+#include "../xrRenderVK/vkDrawTimer.h" // r__vk_draw_timer
 #include "../xrRenderVK/vkHW.h" // r__vk_streaming_budget
 #include "../xrRenderVK/vkResidency.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r__vk_ram_payload_mb, r__vk_ui_async
@@ -195,5 +196,8 @@ void r5_register_console()
 	CMD4(CCC_FsrSetting, "r__vk_fsr_version", &r__vk_fsr_version, 3, 4);
 	CMD4(CCC_FsrSetting, "r__vk_fsr_wave64", &r__vk_fsr_wave64, 0, 1);
 	CMD4(CCC_FsrDebugView, "r__vk_fsr_debug_view", &r__vk_fsr_debug_view, 0, 1);
+#if XR_PROFILER_ENABLED
+	CMD4(CCC_IntegerNoSave, "r__vk_draw_timer", &r__vk_draw_timer, 0, 1);
+#endif
 	r5_load_vk_settings();
 }
