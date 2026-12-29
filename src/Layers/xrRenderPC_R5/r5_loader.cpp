@@ -1217,6 +1217,7 @@ struct R5LevelWarm
 	//	and states; it builds nothing.
 	void WarmBuiltinPasses()
 	{
+		PROF_EVENT("R5::WarmBuiltinPasses", PROF_CAT(Streaming));
 		R5RawWarmCtx builtin_ctx{&seen, &queue, R5W_BUILTIN};
 		R.Target->CollectPrewarmPasses(r5_raw_warm_emit, &builtin_ctx);
 		r5_ui3d_atlas_offer_pp(r5_raw_warm_emit, &builtin_ctx);
@@ -1691,6 +1692,7 @@ void CRender::level_Load(IReader* fs)
 	// reserved and left empty.
 	g_pGamePersistent->LoadTitle();
 	{
+		PROF_EVENT("R5::LevelShaders", PROF_CAT(Streaming));
 		IReader* chunk = fs->open_chunk(fsL_SHADERS);
 		R_ASSERT2(chunk, "Level doesn't builded correctly.");
 		u32 count = chunk->r_u32();
@@ -1734,25 +1736,31 @@ void CRender::level_Load(IReader* fs)
 	{
 		g_pGamePersistent->LoadTitle();
 		{
-			CStreamReader* geom = FS.rs_open("$level$", "level.geom");
-			R_ASSERT2(geom, "level.geom");
-			LoadBuffers(geom, FALSE);
-			LoadSWIs(geom);
-			FS.r_close(geom);
-		}
+			PROF_EVENT("R5::LevelGeometry", PROF_CAT(Streaming));
+			{
+				CStreamReader* geom = FS.rs_open("$level$", "level.geom");
+				R_ASSERT2(geom, "level.geom");
+				LoadBuffers(geom, FALSE);
+				LoadSWIs(geom);
+				FS.r_close(geom);
+			}
 
-		// ...and the alternate/fast geometry the shadow pass draws from
-		{
-			CStreamReader* geom = FS.rs_open("$level$", "level.geomx");
-			R_ASSERT2(geom, "level.geomX");
-			LoadBuffers(geom, TRUE);
-			FS.r_close(geom);
+			// ...and the alternate/fast geometry the shadow pass draws from
+			{
+				CStreamReader* geom = FS.rs_open("$level$", "level.geomx");
+				R_ASSERT2(geom, "level.geomX");
+				LoadBuffers(geom, TRUE);
+				FS.r_close(geom);
+			}
 		}
 
 		g_pGamePersistent->LoadTitle();
-		IReader* chunk = fs->open_chunk(fsL_VISUALS);
-		LoadVisuals(chunk);
-		chunk->close();
+		{
+			PROF_EVENT("R5::LevelVisuals", PROF_CAT(Streaming));
+			IReader* chunk = fs->open_chunk(fsL_VISUALS);
+			LoadVisuals(chunk);
+			chunk->close();
+		}
 
 		//	Static-hemi set, as CLight_DB::LoadHemi: $level$\build.lights (a separate file from `fs`), chunk 1,
 		//	sizeof(R_Light) records, D3DLIGHT_POINT only. A missing build.lights or chunk 1 is not an error (R4
@@ -1806,16 +1814,19 @@ void CRender::level_Load(IReader* fs)
 		//	user change r__detail_radius or the density setting (R4 gets this by building one per level). Safe here
 		//	rather than between levels: Unload() has already removed the MT_CALC hook and Load() below reinstalls
 		//	it, so no worker thread holds the pointer across the swap.
-		xr_delete(Details);
-		Details = xr_new<CDetailManager>();
-		//	Logs the snapshot the rebuild refreshes: the [DETAILS] geometry counts come from level.details and do
-		//	not move with density, so without this line the rebuild could not be told from a no-op.
-		RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "[DETAILS] settings - size %u, cache_line %u, cache1_line %u, fade %.1f, "
-		    "density %.2f, height %.2f, fast_update %s",
-		    dm_size, dm_cache_line, dm_cache1_line, dm_fade,
-		    ps_r__Detail_density, ps_r__Detail_height,
-		    ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE) ? "on" : "off");
-		Details->Load();
+		{
+			PROF_EVENT("R5::LevelDetails", PROF_CAT(Streaming));
+			xr_delete(Details);
+			Details = xr_new<CDetailManager>();
+			//	Logs the snapshot the rebuild refreshes: the [DETAILS] geometry counts come from level.details and do
+			//	not move with density, so without this line the rebuild could not be told from a no-op.
+			RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "[DETAILS] settings - size %u, cache_line %u, cache1_line %u, fade %.1f, "
+			    "density %.2f, height %.2f, fast_update %s",
+			    dm_size, dm_cache_line, dm_cache1_line, dm_fade,
+			    ps_r__Detail_density, ps_r__Detail_height,
+			    ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE) ? "on" : "off");
+			Details->Load();
+		}
 
 		//	SSS24 terrain height map, in R4's slot of CRender::level_Load (r4_loader.cpp): every visual's shader is
 		//	compiled by now, so RImplementation.MapTextures[0..3] hold the last terrain blender's detail names. The

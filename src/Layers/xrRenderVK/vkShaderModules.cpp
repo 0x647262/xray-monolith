@@ -571,7 +571,12 @@ std::shared_ptr<const R5LinkPlan> r5_resolve_link_plan(uint64_t producer_hash, u
 		if (known != s.plans.end())
 			return known->second;
 	}
-	std::lock_guard<std::mutex> resolve(s.resolve);
+	std::unique_lock<std::mutex> resolve(s.resolve, std::try_to_lock);
+	if (!resolve.owns_lock())
+	{
+		PROF_EVENT("VK::FxcLinkWait", PROF_CAT(Wait));
+		resolve.lock();
+	}
 	std::shared_ptr<const FxcOrigin> up_origin, ps_origin;
 	{
 		//	Another worker may have resolved this pair while this one waited for `resolve`.

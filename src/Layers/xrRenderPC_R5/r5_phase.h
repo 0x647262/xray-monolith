@@ -33,8 +33,10 @@ enum eR5Phase
 	R5P_smap_point, //   point shadow depth walk, nested in phase_accumulate's point branch:
 	                //   CRender::render_point_smap. One timer covers all six faces, as R5P_smap_spot
 	                //   covers one light's walk regardless of caster count.
-	R5P_vol_spot,   //   per-light volumetric cone march, nested in R5P_accum (CRenderTarget::phase_accumulate,
-	                //   spot branch); also covers the standalone CRenderTarget::phase_volumetric_spot combine draw
+	R5P_vol_spot,   //   per-light volumetric cone march, spot and point, nested in R5P_accum
+	                //   (CRenderTarget::phase_accumulate)
+	R5P_vol_blur,   // phase_ssfx_volumetric_blur
+	R5P_vol_combine,// phase_volumetric_spot: the combine draw of the local cones
 	R5P_emissive,   // render_scene_emissive
 	R5P_ssao,       // phase_ssao
 	R5P_ssfx_ao,    //   SSFX AO build and history save, nested in R5P_ssao

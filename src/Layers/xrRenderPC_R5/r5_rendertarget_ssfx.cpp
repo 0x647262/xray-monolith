@@ -313,7 +313,7 @@ void CRenderTarget::phase_ssfx_upscale_pos()
 //	R5's rt_vol_spot is R4's "$user$generic2" (r2_RT_generic2, r2_types.h), the same
 //	registry alias; R4 reuses Generic2 serially too. R5's per-light volumetric spot
 //	accumulation (phase_accumulate's spot branch) is this frame's first writer of
-//	rt_vol_spot, and phase_volumetric_spot's combine draw is its last reader (R5P_vol_spot
+//	rt_vol_spot, and phase_volumetric_spot's combine draw is its last reader (R5P_vol_combine
 //	precedes R5P_3dss_reticle in eR5Phase), so step 1 cannot clobber a pending
 //	volumetric read. rt_scene is R5's rt_Generic_0; rt_Depth is R5's base ZB
 //	(phase_forward_begin's alias).
@@ -1349,6 +1349,7 @@ void CRenderTarget::phase_ssfx_volumetric_blur()
 		}
 		return;
 	}
+	R5_PHASE(R5P_vol_blur);
 	m_vol_blur_dirty = TRUE;
 	m_vol_sun_written_this_frame = FALSE;
 	r5_stage_ensure(m_ssfxvolcombine_ready, m_ssfxvolcombine_failed, [&] { return ssfxvolcombine_init(); });
@@ -3736,8 +3737,8 @@ VK_UpscaleFrame CRenderTarget::upscale_frame(VkCommandBuffer cmd) const
 
 BOOL CRenderTarget::upscale_dispatch(VkCommandBuffer cmd)
 {
-	//	Outer zone: the scope close, the layout batch, the adapter dispatch and the return transition,
-	//	which is everything R4's UPSCALER_FSR zone has no counterpart for. "dispatch call" is the adapter alone.
+	//	The zone covers the scope close, the layout batch, the adapter dispatch and the return transition,
+	//	which is everything R4's UPSCALER_FSR zone has no counterpart for.
 	R5_GPU_SUBZONE("upscale/dispatch");
 	const VK_UpscaleFrame f = upscale_frame(cmd);
 
@@ -3750,11 +3751,7 @@ BOOL CRenderTarget::upscale_dispatch(VkCommandBuffer cmd)
 		(VkImageView)rt_scene->pRT, (VkImageView)rt_Depth->pZRT, (VkImageView)rt_MotionVectors->pRT};
 	RenderTargetsVK.TransitionBatch(cmd, inputs, f.output.image);
 
-	BOOL dispatched;
-	{
-		R5_GPU_SUBZONE("upscale/dispatch call");
-		dispatched = r5_upscaler_dispatch(f);
-	}
+	const BOOL dispatched = r5_upscaler_dispatch(f);
 
 	//	The adapter leaves the output in GENERAL; sampling it needs its resting layout back. The dispatch rebound
 	//	pipelines and descriptors behind the draw path's back.

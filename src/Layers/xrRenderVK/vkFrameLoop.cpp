@@ -1064,10 +1064,7 @@ BOOL VK_FrameLoop::EndFrame()
 		//	before the frame's own submit. Inside the queue lock so no loader submit interleaves between
 		//	this flush and the frame submit; queue_guard -> upload batch guard is the allowed lock
 		//	direction (vkHW.h).
-		{
-			PROF_EVENT("VK::FlushUploadBatch");
-			HWVK.FlushUploadBatch();
-		}
+		HWVK.FlushUploadBatch();
 
 		{
 			PROF_EVENT("VK::QueueSubmit2");

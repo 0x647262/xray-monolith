@@ -733,8 +733,9 @@ public:
 	//	R4's SSFX volumetric blur arm (CBlender_ssfx_volumetric_blur, blender_blur.cpp;
 	//	phase_ssfx_volumetric_blur in shared xrRender rendertarget_phase_blur.cpp). Runs once per frame
 	//	after every light has accumulated, before phase_combine_volumetric's tonemap-and-add
-	//	(phase_volumetric_spot's slot): CRender::Render calls it right after phase_accumulate, under
-	//	the R5P_vol_spot timer, gated on o.ssfx_volumetric as in R4 (r4_R_render.cpp).
+	//	(phase_volumetric_spot's slot): CRender::Render calls it right after phase_accumulate,
+	//	gated on o.ssfx_volumetric as in R4 (r4_R_render.cpp). A frame with local cones is timed
+	//	as R5P_vol_blur.
 	void phase_ssfx_volumetric_blur();
 
 	//	SMAA 1x, R4's three passes in R4's slot: edge detection, blending weights, neighbourhood

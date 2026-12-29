@@ -6,6 +6,8 @@
 
 #include "stdafx.h"
 
+#include <optional>
+
 #include "r5.h"
 #include "r5_rendertarget.h"
 #include "r5_rt_ops.h"
@@ -1199,7 +1201,8 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 	//	Faces that issued a grass/detail draw for this light, summed from g_point_smap_detail_ran in
 	//	the per-face loop.
 	u32 point_faces_detail_drawn = 0;
-	R5_PHASE(R5P_smap_point);
+	//	Opened at the first face that draws: a light whose faces are all culled or gated times nothing.
+	std::optional<R5PhaseScope> gpu_phase;
 	//	No scissor during the shadow walk, as for spot: it is a light-space depth pass over the whole
 	//	target.
 	RCache.set_Scissor(nullptr, "r5_light_scissor(point smap walk)");
@@ -1240,6 +1243,8 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 			++point_faces_culled;
 			continue;
 		}
+		if (!gpu_phase)
+			gpu_phase.emplace(R5P_smap_point);
 		RImplementation.render_point_smap(L, f, al.face_xform[f], c, d, al.face_rendered[f], any_casters,
 		                                   transluent);
 		al.face_transluent[f] = transluent;

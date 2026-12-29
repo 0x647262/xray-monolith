@@ -340,7 +340,6 @@ void CRender::render_gbuffer_geometry()
 		Target->ssfx_ice_ensure();
 	{
 		R5_PHASE(R5P_flat);
-		PROF_EVENT("R5::SceneStatic", PROF_CAT(Rendering));
 		const R5StatScope calc_scope(Device.Statistic->RenderCALC);
 		render_scene_static();
 	}
@@ -365,7 +364,6 @@ void CRender::render_gbuffer_geometry()
 	}
 	{
 		R5_PHASE(R5P_dynamic);
-		PROF_EVENT("R5::SceneDynamic", PROF_CAT(Rendering));
 		const R5StatScope calc_scope(Device.Statistic->RenderCALC);
 		render_scene_dynamic();
 	}
@@ -386,6 +384,7 @@ void CRender::render_gbuffer_geometry()
 	//	skips them.
 	if (ssfx_ice_on() && Target && !m_water.empty())
 	{
+		PROF_EVENT("R5::IceWater", PROF_CAT(Rendering));
 		Target->ssfx_ice_snapshot();
 		render_scene_water(true);
 	}
@@ -579,10 +578,7 @@ void CRender::render_sun_shadows()
 	//	composite and the exposure meter sample these maps, and both run later. The xform restore epilogue in
 	//	render_scene_smap still matters for every later draw, and the explicit set_RT/set_ZB block below keeps the next
 	//	scope from inheriting a cascade's shadow map as its depth buffer.
-	{
-		PROF_EVENT("R5::SceneSmap", PROF_CAT(Rendering));
-		render_scene_smap();
-	}
+	render_scene_smap();
 
 	//	The near cascade (rt_smap[0]) render_scene_smap just produced is already this frame's real depth
 	//	here, satisfying the reduction's one producer-side requirement. Built ahead of phase_accumulate's
@@ -640,7 +636,6 @@ void CRender::render_lighting()
 	//	which is in HUD space for such a light.
 	{
 		R5_PHASE(R5P_accum);
-		PROF_EVENT("R5::PhaseAccumulate", PROF_CAT(Rendering));
 		const R5StatScope lights_scope(Device.Statistic->RenderDUMP_Lights);
 		for (CLight_R5* L : v_all_lights)
 			L->hud_to_world_apply();
@@ -662,13 +657,9 @@ void CRender::render_lighting()
 	//	R4's phase_ssfx_volumetric_blur (`if (o.ssfx_volumetric)`), at R4's position: after the per-light loop and the
 	//	emissive block, well before phase_volumetric_spot()'s combine-time slot. It blurs rt_ssfx_volumetric through
 	//	rt_ssfx_volumetric_tmp, and upsamples it into rt_vol_spot when the shader set has no combine for it. It shares no
-	//	target with the emissive pass, so their order is submission parity, not a data dependency. Shares R5P_vol_spot with
-	//	that later call (see r5.h).
-	{
-		R5_PHASE(R5P_vol_spot);
-		if (RImplementation.o.ssfx_volumetric)
-			Target->phase_ssfx_volumetric_blur();
-	}
+	//	target with the emissive pass, so their order is submission parity, not a data dependency.
+	if (RImplementation.o.ssfx_volumetric)
+		Target->phase_ssfx_volumetric_blur();
 
 	//	Shader bus stage 'lighting': R4 runs it first thing in phase_combine, after the lights and
 	//	volumetrics and before phase_ssao / the SSFX AO and IL passes, which read the light accumulator.
@@ -889,10 +880,8 @@ void CRender::render_volumetrics_bloom()
 	}
 	{
 		//	R4's phase_combine_volumetric, the OTHER volumetric arm (spot lights rather than the sun
-		//	cascade). Shares R5P_vol_spot with the per-light march phase_accumulate already timed (see the
-		//	enum value in r5_phase.h), so the census line adds this combine draw's cost onto the same bucket the
-		//	marches paid into.
-		R5_PHASE(R5P_vol_spot);
+		//	cascade).
+		R5_PHASE(R5P_vol_combine);
 		Target->phase_volumetric_spot();
 	}
 

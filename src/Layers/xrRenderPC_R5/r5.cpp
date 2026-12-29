@@ -457,6 +457,7 @@ bool CRender::has_details() const
 
 void CRender::OnFrame()
 {
+	PROF_EVENT("CRender::OnFrame()", PROF_CAT(Rendering));
 	// Drain the model delete queue every frame (R4 does too): without it every model_Delete lands in ModelsToDelete and the
 	// discarded models, with the VB/IB they hold, accumulate. The deffer queue has its own hook (ModelDefferClear in create()).
 	Models->DeleteQueue();
@@ -1011,7 +1012,8 @@ static const char* const k_r5_phase_marker[] = {
 	"R5 phase: sun smap",
 	"R5 phase: rain", "R5 phase: ssfx sss", "R5 phase: water",
 	"R5 phase: distort", "R5 phase: accumulate", "R5 phase: spot smap", "R5 phase: point smap",
-	"R5 phase: spot volumetric", "R5 phase: emissive", "R5 phase: ssao",
+	"R5 phase: spot volumetric", "R5 phase: volumetric blur", "R5 phase: volumetric combine",
+	"R5 phase: emissive", "R5 phase: ssao",
 	"R5 phase: ssfx ao", "R5 phase: ssfx ao blur", "R5 phase: ssfx il", "R5 phase: composite",
 	"R5 phase: ssfx ssr", "R5 phase: ssfx water", "R5 phase: ssfx rain", "R5 phase: forward",
 	"R5 phase: volumetric sun", "R5 phase: sunshafts", "R5 phase: luminance", "R5 phase: bloom",
@@ -1039,7 +1041,7 @@ LPCWSTR r5_phase_wname(u32 id)
 	static const LPCWSTR k_names[] = {
 		L"hom", L"skyL", L"skyMv", L"sceneBg", L"flat", L"fluid", L"dyn",
 		L"partG", L"hud", L"lods", L"details", L"prehudSnap", L"wmark", L"ssfxData", L"smap", L"rain",
-		L"ssfxSSS", L"water", L"distort", L"accum", L"smapS", L"smapP", L"vspot", L"emis", L"ssao",
+		L"ssfxSSS", L"water", L"distort", L"accum", L"smapS", L"smapP", L"vspot", L"vblur", L"vcomb", L"emis", L"ssao",
 		L"ssfxAO", L"ssfxAOb", L"ssfxIL", L"comp", L"ssfxSSR", L"ssfxWat", L"ssfxRain",
 		L"fwd", L"volsun", L"shafts", L"lum", L"bloom", L"ssfxFog", L"ssfxMblur", L"3dss", L"ppchain", L"smaa",
 		L"ssfxTaa", L"upscale", L"prevPos", L"comb2", L"flares", L"pp", L"ui3d", L"ppui",
@@ -1055,7 +1057,7 @@ LPCSTR r5_phase_name(u32 id)
 	static const LPCSTR k_names[] = {
 		"hom", "skyL", "skyMv", "sceneBg", "flat", "fluid", "dyn",
 		"partG", "hud", "lods", "details", "prehudSnap", "wmark", "ssfxData", "smap", "rain",
-		"ssfxSSS", "water", "distort", "accum", "smapS", "smapP", "vspot", "emis", "ssao",
+		"ssfxSSS", "water", "distort", "accum", "smapS", "smapP", "vspot", "vblur", "vcomb", "emis", "ssao",
 		"ssfxAO", "ssfxAOb", "ssfxIL", "comp", "ssfxSSR", "ssfxWat", "ssfxRain",
 		"fwd", "volsun", "shafts", "lum", "bloom", "ssfxFog", "ssfxMblur", "3dss", "ppchain", "smaa",
 		"ssfxTaa", "upscale", "prevPos", "comb2", "flares", "pp", "ui3d", "ppui",
