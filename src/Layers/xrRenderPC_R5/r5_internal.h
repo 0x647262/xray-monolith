@@ -153,6 +153,9 @@ inline constexpr u32 R5_FULLY_MASK = u32(-1);
 //	MT_HIERRARHY/MT_LOD never a leaf). eNoShadow is tested on LEAVES only, where R4 also prunes whole
 //	nodes carrying it.
 //
+//	In a camera walk every scratch.mark goes with exactly one out.push_back: render_static_camera_walk reads its result back
+//	from the marks and drops `out`'s order. A shadow walk also marks LOD parents that it does not list.
+//
 //	Single-frustum sectors go through the multi-frustum body with n == 1: R4's add_Static (planes
 //	narrowed in place) and add_Static_MultiFrustum (per-frustum masks) admit identically for n == 1,
 //	so one body carries both and cannot drift.
@@ -209,6 +212,7 @@ struct R5StaticWalk
 			add_children_leafs(vi);
 			return;
 		}
+		//	Marked above: list it before any return below (see the struct comment).
 		FLOD* pV = static_cast<FLOD*>(V);
 		const float dsq = cam.distance_to_sqr(pV->vis.sphere.P);
 		const float ssa = (pV->vis.sphere.R * pV->vis.sphere.R / (dsq + EPS)) * pV->lod_factor;

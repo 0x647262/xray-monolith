@@ -600,7 +600,9 @@ void CRender::render_static_camera_walk(R5StaticFrame& ctx)
 			R5StaticWalk cam_walk{Visuals, m_walk_child_begin, m_walk_children, m_camera_walk_scratch,
 			                      m_camera_walk_vis, false, &HOM, Device.vCameraPosition};
 			cam_walk.run(m_camera_sector_frustums, m_walk_sector_root);
-			std::sort(m_camera_walk_vis.begin(), m_camera_walk_vis.end());
+			//	The camera walk marks exactly what it lists, so the marks give its output in ascending order without a sort.
+			//	The shadow walks use the list the walk itself fills; here it is overwritten.
+			m_camera_walk_scratch.write_marked(m_camera_walk_vis);
 			//	HOM tests/rasters feed the census.
 			ctx.hom_tests += cam_walk.hom_tests;
 			ctx.hom_rasters += cam_walk.hom_rasters;

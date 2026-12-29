@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <intrin.h> // _BitScanForward64
+
 //
 // One resolved static-caster draw command, the unit CLight_R5::m_static_caster_cache
 // records (see that field for the R4 settle-window port). It holds what
@@ -55,6 +57,18 @@ struct R5_WalkScratch
 		if (!word)
 			touched.push_back(vi >> 6);
 		word |= u64(1) << (vi & 63);
+	}
+	//	Replaces `out` with the marked indices, ascending.
+	void write_marked(xr_vector<u32>& out) const
+	{
+		out.clear();
+		for (u32 w = 0, words = u32(bits.size()); w < words; ++w)
+			for (u64 word = bits[w]; word; word &= word - 1)
+			{
+				unsigned long bit;
+				_BitScanForward64(&bit, word);
+				out.push_back(w * 64 + bit);
+			}
 	}
 };
 
