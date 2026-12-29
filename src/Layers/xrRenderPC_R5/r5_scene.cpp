@@ -967,6 +967,8 @@ void CRender::render_post_chain(const R5RenderFrame& ctx)
 	//	this function) reads it to decide whether phase_ssfx_taa already refreshed rt_prev_color itself this
 	//	frame (see that copy in r5_rendertarget.cpp).
 	m_taa_history_fresh = false;
+	//	Before phase_ssfx_upscale_pos and phase_pp_chain, which must agree on the vision stages.
+	Target->latch_vision_stages();
 	if (RImplementation.o.ssfx_core)
 	{
 		PROF_EVENT("R5::PostChain", PROF_CAT(Rendering));

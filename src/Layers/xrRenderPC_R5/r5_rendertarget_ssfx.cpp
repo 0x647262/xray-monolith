@@ -289,16 +289,17 @@ void CRenderTarget::ssfx_generic_temp_update()
 }
 
 //	R4's phase_ssfx_upscale_pos (SSFX_POS_UPSCALE), o.ssfx_core only: refreshes
-//	$user$upscaled_pos/$user$upscaled_heat every frame, ahead of the 3DSS reticle that
-//	samples them and the night vision, heat vision and fake scope stages that bind them
-//	as s_position/s_heat. The work lives in the SSS scope module (r5_ssfx_scope.h); a
-//	no-op when the install ships no ssfx_upscale_pos pair. Closes the open scope, so the
-//	next pass stages its own targets.
+//	$user$upscaled_pos/$user$upscaled_heat ahead of the 3DSS reticle that samples them and
+//	the night vision, heat vision and fake scope stages that bind them as s_position/s_heat.
+//	The work lives in the SSS scope module (r5_ssfx_scope.h); a no-op when the install ships
+//	no ssfx_upscale_pos pair or while nothing reads the targets. May close the open scope, so
+//	the next pass stages its own targets.
 void CRenderTarget::phase_ssfx_upscale_pos()
 {
 	if (!RImplementation.o.ssfx_core || !Valid())
 		return;
-	r5_ssfx_upscale_frame(m_hudfull_done != FALSE);
+	const bool reticle = scope_3D_fake_enabled && !RImplementation.m_scope_reticle.empty();
+	r5_ssfx_upscale_frame(m_hudfull_done != FALSE, reticle || vision_stages_read_position());
 }
 
 //////////////////////////////////////////////////////////////////////////

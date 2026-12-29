@@ -1498,11 +1498,20 @@ public:  // called from CRender::Render (cross-class)
 		m_smaa_drew = FALSE;
 	}
 	//	R4's phase_ssfx_upscale_pos (SSFX_POS_UPSCALE), o.ssfx_core only: the
-	//	temporal $user$upscaled_pos/$user$upscaled_heat pass, once per non-SVP
-	//	frame whether or not a 3DSS reticle is queued, so night vision, heat
-	//	vision and fake scope can sample them. See r5_ssfx_scope.h. A no-op
-	//	when the install ships no ssfx_upscale_pos pair.
+	//	temporal $user$upscaled_pos/$user$upscaled_heat pass, run while a 3DSS
+	//	reticle, night vision, heat vision, fake scope or another shader reads
+	//	them. See r5_ssfx_scope.h. A no-op when the install ships no
+	//	ssfx_upscale_pos pair.
 	void phase_ssfx_upscale_pos();
+
+	//	Night vision, heat vision and fake scope can read upscaled_pos/heat, so their
+	//	console switches are read once per frame, before the pass above: a switch
+	//	flipped while the frame renders must not draw a stage over targets that
+	//	were not refreshed. phase_pp_chain draws by this record.
+	void latch_vision_stages();
+	//	True when phase_pp_chain will draw one of those stages this frame and its
+	//	shader reads the upscaled targets.
+	bool vision_stages_read_position() const;
 private:
 
 
@@ -1563,6 +1572,13 @@ private:
 	BOOL fakescope_init();
 	BOOL m_fakescope_ready = FALSE;
 	BOOL m_fakescope_failed = FALSE;
+	//	The three stages' switches as latch_vision_stages() read them.
+	struct
+	{
+		int night = 0; // the generation, 0 for off
+		bool heat = false;
+		bool fake_scope = false;
+	} m_vision;
 	//	Compositor. Not part of the pp-chain latch group: independent lifecycle, own targets, runs on
 	//	the PPUI tail rather than inside phase_pp_chain(). menu_color_begin/menu_distort_composite own
 	//	the lazy-init/degrade sequencing; this is the corpus stage's own ready/failed pair.
