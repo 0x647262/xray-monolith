@@ -39,16 +39,19 @@ void r5_ssfx_scope_prime();
 // frame, which the temporal pass samples as s_fullres_hud; without it only copies run.
 void r5_ssfx_scope_prepare(bool hudfull_valid);
 
-// R4's phase_ssfx_upscale_pos slot (o.ssfx_core only), once per rendered frame whether or not a
-// reticle is queued: the temporal upscaled_pos/upscaled_heat blend on a main-camera frame, plain
-// copies of rt_Position/rt_Heat on an SVP frame. A no-op unless the install ships the
-// ssfx_upscale_pos shader pair and the module came up with it. Closes the open render scope and
-// invalidates the staged RT bindings. hudfull_valid as for r5_ssfx_scope_prepare.
-void r5_ssfx_upscale_frame(bool hudfull_valid);
+// R4's phase_ssfx_upscale_pos slot (o.ssfx_core only), once per rendered frame: the temporal
+// upscaled_pos/upscaled_heat blend on a main-camera frame, plain copies of rt_Position/rt_Heat on
+// an SVP frame. A no-op unless the install ships the ssfx_upscale_pos shader pair and the module
+// came up with it, and while nothing reads the targets: known_reader says that a consumer the
+// caller can see reads them this frame, other shaders are noticed by their sampling. Otherwise
+// closes the open render scope and invalidates the staged RT bindings. hudfull_valid as for
+// r5_ssfx_scope_prepare.
+void r5_ssfx_upscale_frame(bool hudfull_valid, bool known_reader);
 
 // The targets the night vision, heat vision and fake scope stages bind as s_position / s_heat
 // under o.ssfx_core. Null when r5_ssfx_upscale_frame is not the per-frame producer (the caller
 // then binds rt_Position / rt_Heat, as R4 does without the module). Valid until
-// r5_ssfx_scope_destroy.
+// r5_ssfx_scope_destroy. A stage that draws them must be one r5_ssfx_upscale_frame was told about
+// that frame, otherwise they may hold an older frame.
 CRT* r5_ssfx_upscaled_pos();
 CRT* r5_ssfx_upscaled_heat();

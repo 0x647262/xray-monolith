@@ -54,7 +54,8 @@ enum eR5Phase
 	                // blur-pyramid rebuild (R5P_ppchain)
 	R5P_3dss_reticle, // phase_3DSSReticle (3D shader scopes), R4's slots: vanilla path, between motion
 	                // blur and the pp chain; o.ssfx_core path, after TAA together with the
-	                // upscaled-position pass (phase_ssfx_upscale_pos). Gated on scope_3D_fake_enabled as in R4.
+	                // upscaled-position pass (phase_ssfx_upscale_pos). The reticle is gated on
+	                // scope_3D_fake_enabled as in R4; the position pass runs while something reads it.
 	R5P_ppchain,    // phase_pp_chain (blur/pp_bloom/dof/lut/gasmask/nightvision/heatvision/fakescope),
 	                // R4's slot: before phase_smaa on the vanilla path, after TAA and the 3DSS stages
 	                // on the o.ssfx_core path

@@ -1445,9 +1445,9 @@ static void r5_phase_gasmask_drops(const ref_rt& dst, u32 chain)
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
 }
 
-static void r5_phase_nightvision(const ref_rt& dst, u32 chain)
+static void r5_phase_nightvision(const ref_rt& dst, u32 chain, int generation)
 {
-	const u32 gen = u32(clampr(ps_r2_nightvision, 1, 3)) - 1;
+	const u32 gen = u32(clampr(generation, 1, 3)) - 1;
 	r5_set_single_RT(dst->pRT, nullptr);
 	R5_GPU_SUBZONE("pp/nightvision");
 	r5_open_overwrite(dst, "pp_chain nightvision");
@@ -1520,6 +1520,23 @@ static void r5_phase_fakescope(const ref_rt& dst, u32 chain, float w, float h)
 	//	R4's screen quad in device pixels (the mounted vertex body maps it to clip space through the uploaded extent).
 	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
 	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255));
+}
+
+void CRenderTarget::latch_vision_stages()
+{
+	m_vision.night = ps_r2_nightvision;
+	m_vision.heat = ps_r2_heatvision > 0;
+	m_vision.fake_scope = scope_fake_enabled != 0;
+}
+
+bool CRenderTarget::vision_stages_read_position() const
+{
+	//	The fake scope is on by default, and the shader it ships with declares no s_position. Its table is empty until
+	//	the stage is set up, so until then it counts as a reader.
+	const bool fake_scope_reads = !m_fakescope_ready || g_fakescope.table.get("s_position");
+	//	a stage whose setup failed never draws again
+	return m_ppchain_ok && ((m_vision.night > 0 && !m_nightvision_failed) || (m_vision.heat && !m_heatvision_failed) ||
+	                        (m_vision.fake_scope && !m_fakescope_failed && fake_scope_reads));
 }
 
 //	Blur octave chain + pp-bloom source. R4's slot: after phase_bloom(), before phase_smaa() (see this function's
@@ -1645,7 +1662,7 @@ void CRenderTarget::phase_pp_chain()
 
 	//	Night vision. R4's exact gate ps_r2_nightvision > 0, in R4's position after gasmask and before heat vision. See
 	//	nightvision_init's header for the unit-latch reasoning and the element-selection-by-value citation.
-	if (ps_r2_nightvision > 0)
+	if (m_vision.night > 0)
 	{
 		r5_stage_ensure(m_nightvision_ready, m_nightvision_failed, [&] { return nightvision_init(); },
 			[&]
@@ -1654,14 +1671,14 @@ void CRenderTarget::phase_pp_chain()
 			});
 		if (m_nightvision_ready)
 		{
-			r5_phase_nightvision(pp_chain_dst(), m_pp_chain);
+			r5_phase_nightvision(pp_chain_dst(), m_pp_chain, m_vision.night);
 			pp_chain_flip();
 		}
 	}
 
 	//	Heat vision. R4's exact gate ps_r2_heatvision > 0, in R4's position after night vision and before fake scope. See
 	//	heatvision_init's header for why a clean fail-to-compile here is the same inert result as R4's on this corpus.
-	if (ps_r2_heatvision > 0)
+	if (m_vision.heat)
 	{
 		r5_stage_ensure(m_heatvision_ready, m_heatvision_failed, [&] { return heatvision_init(); },
 			[&]
@@ -1678,7 +1695,7 @@ void CRenderTarget::phase_pp_chain()
 
 	//	Fake scope. R4's exact gate scope_fake_enabled, in R4's position after heat vision and before SMAA. See
 	//	fakescope_init's header for the same corpus-absence reasoning as heat vision.
-	if (scope_fake_enabled)
+	if (m_vision.fake_scope)
 	{
 		r5_stage_ensure(m_fakescope_ready, m_fakescope_failed, [&] { return fakescope_init(); },
 			[&]
