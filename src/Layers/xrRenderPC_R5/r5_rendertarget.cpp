@@ -756,7 +756,7 @@ void CRenderTarget::create_gbuffer_targets()
 	rt_MotionVectors.create(r2_RT_ssfx_motion_vectors, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_Depth.create(r2_RT_depth, m_width, m_height, D3DFMT_D24S8);
 	//	r__vk_depth_ro is latched here for the life of the targets: 1 rests the scene depth in a read-only depth
-	//	layout between scopes, 2 only audits which scopes would need a write.
+	//	layout between scopes.
 	RenderScopeVK.SetDepthRoMode(r__vk_depth_ro);
 	if (1 == r__vk_depth_ro && r5_rt_has_image(rt_Depth))
 		RenderTargetsVK.EnableDepthReadRest((VkImageView)rt_Depth->pZRT);

@@ -189,7 +189,7 @@ void r5_register_console()
 	CMD4(CCC_VK_Integer, "r__vk_ram_payload_mb", &r__vk_ram_payload_mb, 0, 65536);
 	CMD4(CCC_VK_Integer, "r__vk_ui_async", &r__vk_ui_async, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_spot_atlas_pack", &r__vk_spot_atlas_pack, 0, 1);
-	CMD4(CCC_VK_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 2);
+	CMD4(CCC_VK_Integer, "r__vk_depth_ro", &r__vk_depth_ro, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_low_latency", &r__vk_low_latency, 0, 1);
 	CMD4(CCC_VK_Integer, "r__vk_detail_async", &r__vk_detail_async, 0, 1);
 	CMD4(CCC_FsrSetting, "r__vk_fsr_version", &r__vk_fsr_version, 3, 4);

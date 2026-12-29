@@ -1515,13 +1515,13 @@ BOOL R5_DrawPrep::OpenDraw(R5_DrawPrep& p)
 	p.cmd = cmd;
 
 	//	A scope bound with read-only depth cannot take a depth write: a draw that would write reopens it
-	//	writable (audit mode only counts the draw). Effective write = test AND write, as the dynamic state
-	//	sets them. Before the memo below samples the scope generation, which the reopen bumps.
-	if (RenderScopeVK.DepthWriteWatch())
+	//	writable. Effective write = test AND write, as the dynamic state sets them. Before the memo below
+	//	samples the scope generation, which the reopen bumps.
+	if (RenderScopeVK.DepthReadOnly())
 	{
 		const vkState* const st = (const vkState*)be.state;
 		if (be.z_enable && st && st->z_write)
-			(void)RenderScopeVK.OnDepthWriteDraw(cmd, be.ps_name);
+			(void)RenderScopeVK.UpgradeDepthToWrite(cmd, be.ps_name);
 	}
 
 	//	Everything below is recorded against what this command buffer already
