@@ -171,6 +171,20 @@ namespace xrProfiler
 // Runtime zone name, copied by Tracy
 #define PROF_EVENT_DYNAMIC(Name) SuppressVarShadowWarning(ZoneTransientN(___tracy_scoped_zone, Name, true))
 #define PROF_TAG(Name, Value) ZoneTextF("%s: %lld", Name, static_cast<long long>(Value))
+// Text on the enclosing PROF_EVENT zone, copied by Tracy. The arguments are evaluated only while a viewer is connected.
+// The text must be shorter than 65535 bytes
+#define PROF_TEXT(Text, Length)          \
+    do                                   \
+    {                                    \
+        if (::xrProfiler::IsConnected()) \
+            ZoneText(Text, Length);      \
+    } while (0)
+#define PROF_TEXT_F(...)                               \
+    do                                                 \
+    {                                                  \
+        if (::xrProfiler::IsConnected())               \
+            ___tracy_scoped_zone.TextFmt(__VA_ARGS__); \
+    } while (0)
 // Names the zone that threads show while they wait for one xrCriticalSection, instead of the common
 // "xrCriticalSection::Enter". Call it before a second thread can use the lock. Name must be a string literal
 #define PROF_LOCK_NAME(Lock, Name)                                                                         \
@@ -228,6 +242,8 @@ namespace xrProfiler
 #define PROF_EVENT_AUX(...)
 #define PROF_EVENT_DYNAMIC(Name)
 #define PROF_TAG(Name, Value)
+#define PROF_TEXT(Text, Length)
+#define PROF_TEXT_F(...)
 #define PROF_LOCK_NAME(Lock, Name)
 #define PROF_THREAD(Name)
 #define PROF_FRAME(Name)

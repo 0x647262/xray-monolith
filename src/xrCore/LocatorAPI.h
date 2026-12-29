@@ -216,6 +216,9 @@ public:
     FS_Path* get_path(LPCSTR path);
     FS_Path* append_path(LPCSTR path_alias, LPCSTR root, LPCSTR add, BOOL recursive);
     LPCSTR update_path(string_path& dest, LPCSTR initial, LPCSTR src);
+    // The part of a path below the game folder ($fs_root$), or the file name alone for any other path, so that
+    // text that leaves the machine holds no user name. Points into path, never null
+    LPCSTR path_below_root(LPCSTR path);
 
     int file_list(FS_FileSet& dest, LPCSTR path, u32 flags = FS_ListFiles, LPCSTR mask = 0);
 
