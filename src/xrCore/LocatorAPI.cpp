@@ -1475,10 +1475,21 @@ T* CLocatorAPI::r_open_impl(LPCSTR path, LPCSTR _fname)
 	file_open_data data;
 	LPCSTR source_name = &fname[0];
 
+	const u64 open_start = xrProfiler::IsConnected() ? CPU::QPC() : 0;
+	// Names the file on the zone of an open that took 0.5 ms or more
+	const auto name_slow_open = [&]
+	{
+		if (open_start && CPU::QPC() - open_start >= CPU::qpc_freq / 2000)
+		{
+			PROF_TEXT_F("%s", path_below_root(fname));
+		}
+	};
+
 	if (!check_for_file(path, _fname, fname, data))
 	{
 		if (m_Flags.test(flPrintLTX))
 			Log("Warning : Unable to find", _fname);
+		name_slow_open();
 		return (0);
 	}
 
@@ -1496,6 +1507,7 @@ T* CLocatorAPI::r_open_impl(LPCSTR path, LPCSTR _fname)
 	if (m_Flags.test(flDumpFileActivity))
 		_register_open_file(R, fname);
 
+	name_slow_open();
 	return (R);
 }
 
@@ -1723,6 +1735,28 @@ bool CLocatorAPI::path_exist(LPCSTR path)
 {
 	PathPairIt P = pathes.find(path);
 	return (P != pathes.end());
+}
+
+LPCSTR CLocatorAPI::path_below_root(LPCSTR path)
+{
+	if (!path)
+		return "";
+
+	const PathPairIt root = pathes.find("$fs_root$");
+	if (root != pathes.end())
+	{
+		LPCSTR prefix = root->second->m_Path;
+		const size_t length = xr_strlen(prefix);
+		// ".." can step out of the folder again
+		if (0 == _strnicmp(path, prefix, length) && !strstr(path + length, ".."))
+			return path + length;
+	}
+
+	LPCSTR name = path;
+	for (LPCSTR c = path; *c; ++c)
+		if (*c == '\\' || *c == '/')
+			name = c + 1;
+	return name;
 }
 
 FS_Path* CLocatorAPI::append_path(LPCSTR path_alias, LPCSTR root, LPCSTR add, BOOL recursive)

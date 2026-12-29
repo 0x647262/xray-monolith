@@ -223,6 +223,7 @@ void CScriptBinder::shedule_Update(u32 time_delta)
 	PROF_EVENT("CScriptBinder::shedule_Update", PROF_CAT(Script));
 #if XR_PROFILER_ENABLED
 	++g_prof_binder_updates;
+	const u64 update_start = xrProfiler::IsConnected() ? CPU::QPC() : 0;
 #endif
 	if (m_object)
 	{
@@ -236,6 +237,14 @@ void CScriptBinder::shedule_Update(u32 time_delta)
 			clear();
 		}
 	}
+#if XR_PROFILER_ENABLED
+	// Names the object on the zone of an update that took more than 1 ms
+	if (update_start && CPU::QPC() - update_start > CPU::qpc_freq / 1000)
+	{
+		if (CGameObject* object = smart_cast<CGameObject*>(this))
+			PROF_TEXT_F("%s", object->cNameSect_str());
+	}
+#endif
 }
 
 void CScriptBinder::save(NET_Packet& output_packet)
