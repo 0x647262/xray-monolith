@@ -1156,7 +1156,7 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content
 
 	IReader* file;
 	{
-		PROF_EVENT("VK::TexFileRead", PROF_CAT(IO));
+		PROF_EVENT("VK::TexFileOpen", PROF_CAT(IO));
 		file = FS.r_open(fn);
 	}
 	if (!file)
@@ -1227,7 +1227,7 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 
 	IReader* file;
 	{
-		PROF_EVENT("VK::TexFileRead", PROF_CAT(IO));
+		PROF_EVENT("VK::TexFileOpen", PROF_CAT(IO));
 		file = FS.r_open(fn);
 	}
 	if (!file)
@@ -1241,7 +1241,7 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 	const u32 content_skip = r5_texture_content_skip(fn);
 	BOOL prepared;
 	{
-		PROF_EVENT("VK::TexDecode", PROF_CAT(Streaming));
+		PROF_EVENT("VK::TexReadDecode", PROF_CAT(Streaming));
 		prepared = TexturesVK.PrepareFromDDS(fname, file->pointer(),
 			file->length(), content_skip, *payload);
 	}

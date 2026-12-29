@@ -675,7 +675,10 @@ void CDetailManager::cache_UpdateAt(Fvector view)
 void CDetailManager::StartUnpack()
 {
     // No unpack task may outlive its frame, and waiting keeps the group's list of finished tasks short.
-    m_unpack_task.wait();
+    {
+        PROF_EVENT("details_unpack_wait", PROF_CAT(Wait));
+        m_unpack_task.wait();
+    }
 
     if (0 == dtSlots)
         return;
