@@ -1674,11 +1674,6 @@ void CRender::level_Load(IReader* fs)
 	R_ASSERT(0 != g_pGameLevel);
 	R_ASSERT(!b_loaded);
 
-	// Re-open texture-task admission before the shader table below can create or reload any texture
-	// (DEV->Create resolves blender texture lists, which can reach CResourceManager::_CreateTexture):
-	// level_Unload stops admission and it stays stopped otherwise. See vkSH_Texture.h.
-	r5_texture_tasks_resume();
-	r5_vk_residency_resume(); // same bracket, own task pool
 	pApp->LoadBegin();
 	DEV->DeferredLoad(TRUE);
 
@@ -2094,6 +2089,10 @@ void CRender::level_Unload()
 		TexturesVK.CollectGarbage(TRUE);
 		RenderTargetsVK.CollectGarbage(TRUE);
 	}
+
+	//	Here and not at the next level_Load: the main menu loads its textures through the same tasks.
+	r5_texture_tasks_resume();
+	r5_vk_residency_resume();
 
 	b_loaded = FALSE;
 }
