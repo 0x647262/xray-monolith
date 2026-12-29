@@ -2109,9 +2109,10 @@ static void r5_set_final_closure_constants(bool use_aa)
 
 static void r5_set_final_mblur_constants()
 {
-	//	Mblur's runtime half; see below for the full gate.
-	const bool mblur_on =
-		ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR) && RImplementation.m_history_valid;
+	//	Mblur's runtime half; see below for the full gate. Off in a second-viewport frame: m_prev_full is the main
+	//	camera's, so the change of zoom would count as motion.
+	const bool mblur_on = ps_r2_anomaly_flags.test(R2_AN_FLAG_MBLUR) && RImplementation.m_history_valid &&
+	                      !RImplementation.m_svp_frame;
 	//	Mblur.h's three globals, shared by the AA and mounted arms (the copy arm reflects none of them, and set_c by name
 	//	is a no-op for a name the bound table does not carry). The compile-time half of the gate is R4's:
 	//	r5_build_shader_defines emits USE_MBLUR from R2_AN_FLAG_MBLUR, so with the flag off at init mblur.h compiles its
