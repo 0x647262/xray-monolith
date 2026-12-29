@@ -86,26 +86,35 @@ struct DetailInstanceBlock
 	u32 count = 0; // blades; zero until the block is allocated
 };
 
+//	One slot of an object's run, in the order its blades are gathered. item_count is the one recorded when the slot was
+//	listed: the chunk capacities and the walk that fills them both go by it.
+struct GatherSlot
+{
+	const CDetailManager::SlotItemVec* items;
+	u32 item_count;
+};
+
 //	Radial buckets of the scene-pass slot order, and the fewest slots worth a sort: below it the listing order is as good.
 constexpr u32 kSlotBuckets = 64;
 constexpr size_t kSlotSortMinSlots = 16;
 
 //	Appends the slots of one object to `out` nearest first, so the scene pass's early-z rejects the grass behind them. A
-//	stable counting sort on linear eye distance (sqrt of SlotItem::distance, which is identical for every blade of a slot),
-//	so it is O(slots) with no comparisons and keeps fine bucket resolution in the near field where grass overdraw is highest.
-//	The buckets span the farthest finite slot actually listed rather than a fixed radius, so any r__detail_radius gets the
-//	full spread. VisibleSlotList::add never lists an empty vector, so [0] is always there. NaN or non-positive distances
-//	land in bucket 0; non-finite large distances clamp to the farthest bucket.
-static void r5_bucket_sort_slots_front_to_back(const CDetailManager::VisibleSlotList& vis,
-                                               xr_vector<const CDetailManager::SlotItemVec*>& out)
+//	stable counting sort on linear eye distance (sqrt of the squared distance recorded with each listed slot), so it is
+//	O(slots) with no comparisons and keeps fine bucket resolution in the near field where grass overdraw is highest. It
+//	reads only the list's own arrays, never the scattered slot vectors. The buckets span the farthest finite slot actually
+//	listed rather than a fixed radius, so any r__detail_radius gets the full spread. NaN or non-positive distances land in
+//	bucket 0; non-finite large distances clamp to the farthest bucket.
+static void r5_bucket_sort_slots_front_to_back(const CDetailManager::VisibleSlotList& vis, xr_vector<GatherSlot>& out)
 {
-	//	One distance per slot, read once: the slots are scattered in the pool and each read is a cache miss.
+	const xr_vector<CDetailManager::VisibleSlotList::Listed>& listed = vis.listed();
+
+	//	One square root per slot, used by both passes below.
 	static xr_vector<float> dist;
 	dist.clear();
 	float max_d = 1.f;
-	for (const CDetailManager::SlotItemVec* items : vis)
+	for (const CDetailManager::VisibleSlotList::Listed& slot : listed)
 	{
-		const float dsq = (*items)[0]->distance;
+		const float dsq = slot.dist_sq;
 		const float d = (dsq > 0.f) ? _sqrt(dsq) : 0.f;
 		dist.push_back(d);
 		if (d > max_d && std::isfinite(d))
@@ -138,7 +147,18 @@ static void r5_bucket_sort_slots_front_to_back(const CDetailManager::VisibleSlot
 
 	size_t i = 0;
 	for (const CDetailManager::SlotItemVec* items : vis)
-		out[offsets[bucket_of(dist[i++])]++] = items;
+	{
+		out[offsets[bucket_of(dist[i])]++] = {items, listed[i].item_count};
+		++i;
+	}
+}
+
+//	Appends the slots of one object to `out` in the order they were listed.
+static void r5_append_slots_in_listing_order(const CDetailManager::VisibleSlotList& vis, xr_vector<GatherSlot>& out)
+{
+	size_t i = 0;
+	for (const CDetailManager::SlotItemVec* items : vis)
+		out.push_back({items, vis.listed()[i++].item_count});
 }
 } // namespace
 
@@ -634,7 +654,7 @@ struct DetailGatherScratch
 	xr_vector<GatherChunk> chunks;
 	//	Every instanced object's visible slots, one run per object, in the order its blades are gathered: nearest first in the
 	//	scene pass, the listing order in a shadow pass. Filled before any worker starts and only read by them.
-	xr_vector<const SlotItemVec*> sorted_slots;
+	xr_vector<GatherSlot> sorted_slots;
 	//	Per object: draws from detail_buffer, so draw_detail_batched leaves its demand to the gather.
 	xr_vector<u8> object_instanced;
 };
@@ -653,7 +673,7 @@ void cut_detail_chunks(DetailGatherScratch& scratch, u32 object, u32 slot_begin,
 	u32 cap = 0;
 	for (u32 slot_index = slot_begin; slot_index < slot_end;)
 	{
-		cap += u32(scratch.sorted_slots[slot_index]->size());
+		cap += scratch.sorted_slots[slot_index].item_count;
 		++slot_index;
 		if (cap >= k_gather_chunk_blades || slot_index == slot_end)
 		{
@@ -669,7 +689,7 @@ void cut_detail_chunks(DetailGatherScratch& scratch, u32 object, u32 slot_begin,
 u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager::vis_list& list, u32 lod_id,
                        bool smap_phase, shared_str& detail_buffer, DetailGatherScratch& scratch)
 {
-	xr_vector<const SlotItemVec*>& sorted_slots = scratch.sorted_slots;
+	xr_vector<GatherSlot>& sorted_slots = scratch.sorted_slots;
 
 	scratch.runs.assign(objects.size(), InstanceRun{0, 0});
 	scratch.object_instanced.assign(objects.size(), u8(0));
@@ -699,7 +719,7 @@ u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager:
 		if (!smap_phase && size_t(vis.end() - vis.begin()) >= kSlotSortMinSlots)
 			r5_bucket_sort_slots_front_to_back(vis, sorted_slots);
 		else
-			sorted_slots.insert(sorted_slots.end(), vis.begin(), vis.end());
+			r5_append_slots_in_listing_order(vis, sorted_slots);
 		cut_detail_chunks(scratch, O, slot_begin, u32(sorted_slots.size()), total_max_blades);
 	}
 	return total_max_blades;
@@ -709,7 +729,7 @@ u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager:
 struct DetailGatherJob
 {
 	const CDetailManager::DetailVec* objects = nullptr;
-	const SlotItemVec* const* sorted_slots = nullptr;
+	const GatherSlot* sorted_slots = nullptr;
 	DetailInstance* out = nullptr;
 	DetailBladeCull cull{};
 	bool stamp_demand = false;
@@ -726,8 +746,11 @@ ICF void gather_detail_blades(const DetailGatherJob& job, GatherChunk& c, Next&&
 	float max_ssa = 0.f;
 	for (u32 s = c.slot_begin; s < c.slot_end; ++s)
 	{
-		const SlotItemVec* items = job.sorted_slots[s];
-		const size_t count = items->size();
+		const SlotItemVec* items = job.sorted_slots[s].items;
+		//	out_cap is the sum of these same counts over the chunk's slots, so `written` cannot pass it. The vector can be
+		//	shorter: a list that grass shadows kept, and that was not cleared because they were switched off since, holds
+		//	entries from before the slot's refresh.
+		const size_t count = _min(job.sorted_slots[s].item_count, items->size());
 		float max_scale = 0.f;
 		for (size_t i = 0; i < count; ++i)
 		{
@@ -926,7 +949,7 @@ void upload_detail_instances(DetailGatherScratch& scratch, const DetailInstance*
 	//	is split into chunks that worker threads drain. A chunk is a run of whole SlotItemVecs of
 	//	ONE object, about k_gather_chunk_blades blades, so one very common species still splits
 	//	across workers. Each chunk owns a disjoint slice of `staged` sized by its blades' upper
-	//	bound (the sum of its vectors' sizes) and writes only that slice plus its own result
+	//	bound (the sum of its slots' recorded item counts) and writes only that slice plus its own result
 	//	fields. Blades are disjoint between chunks: a SlotItem is reachable from exactly one
 	//	SlotPart::r_items vector and a slot is listed once per frame, in one of the dump's three
 	//	variants, so the alpha step in detail_blade_visible also touches memory only one

@@ -159,6 +159,20 @@ public:
         xr_vector<VisibleSlot> m_slots;
         u32 m_total_items = 0;
 
+#if defined(USE_VK)
+    public:
+        //	What the Vulkan dump needs to order and cut a list without reading the listed vectors, which are scattered in
+        //	memory.
+        struct Listed
+        {
+            float dist_sq; // squared eye distance of the slot when listed; SlotItem::distance dates from its last refresh
+            u32 item_count;
+        };
+
+    private:
+        xr_vector<Listed> m_listed; // m_listed[i] describes m_slots[i]
+#endif
+
     public:
         // Slot lists must be finalized before insertion and remain unchanged until clear.
         void add(const RenderItems& items, float distance)
@@ -171,13 +185,26 @@ public:
             m_slots.push_back(&items);
 #endif
             m_total_items += items.size();
+#if defined(USE_VK)
+            m_listed.push_back({distance, u32(items.size())});
+#endif
         }
 
         void clear_not_free()
         {
             m_slots.clear_not_free();
             m_total_items = 0;
+#if defined(USE_VK)
+            m_listed.clear_not_free();
+#endif
         }
+
+#if defined(USE_VK)
+        const xr_vector<Listed>& listed() const
+        {
+            return m_listed;
+        }
+#endif
 
         bool empty() const
         {

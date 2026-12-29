@@ -532,7 +532,11 @@ void CDetailManager::UpdateVisibleM()
                     if (sp.id == DetailSlot::ID_Empty)
                         continue;
                     for (u32 variant = 0; variant < 3; ++variant)
+#if defined(USE_VK)
+                        m_visibles[variant][sp.id].add(sp.r_items[variant], EYE.distance_to_sqr(S.vis.sphere.P));
+#else
                         m_visibles[variant][sp.id].add(sp.r_items[variant], S.distance);
+#endif
                 }
             }
         }
