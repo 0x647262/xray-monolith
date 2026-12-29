@@ -9,9 +9,7 @@
 #include "vkPipeline.h"
 #include "vkState.h"
 #include "vkConstantRing.h"
-#include "vkIndirectRing.h"
 #include "vkConstantBuffer.h"
-#include "vkSkinBones.h"
 #include "vkSH_Texture.h" // MarkUsedThisFrame
 #include "vkConstantTable.h"
 #include "vkTexture.h"

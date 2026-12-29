@@ -9,43 +9,12 @@
 #include "../xrRenderVK/vkImageTransfer.h"
 #include "../xrRenderVK/vkReadback.h"
 #include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread
-#include "../../xrEngine/XR_IOConsole.h"
 #include "../../xrEngine/CameraManager.h"
 #include "../../xrEngine/FDemoRecord.h"
-#include "../xrRenderVK/vkShaderCompiler.h"
-#include "r5_create_shader.h"
-#include "r5_corpus_shader.h"
-#include "r5_rendertarget.h"
 #include "r5_hdr10_screenshot.h" // r5_hdr10_encode_png16 / r5_png_encode_bgra8 / r5_hdr10_to_sdr_bgra - PNG writer and HDR10 helpers
-#include "r5_clamp.h" // r5_clamp_finite - NaN-safe quality/scale clamps
-#include "r5_bus_buffers.h"
-#include "r5_bus_readback.h"
-#include "r5_bus_textures.h"
-#include "r5_bus_targets.h"
-#include "r5_bus_mask.h"
-#include "r5_bus_passes.h"
-#include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRenderVK/vkConstantTable.h"
-#include "../xrRenderVK/vkVertexLayout.h"
-#include "../xrRenderVK/vkConstantRing.h"
-#include "../xrRenderVK/vkIndirectRing.h"
-#include "../xrRenderVK/vkSamplerCache.h"
-#include "../xrRenderVK/vkState.h"
-#include "../xrRenderVK/vkPipeline.h"
-#include "../xrRenderVK/vkTexture.h"
-#include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait
-#include "../xrRenderVK/vkResidency.h" // r5_vk_residency_resume/_stop_and_wait/_tick
-#include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h"
-#include "../xrRender/FVF.h"
 #include "../xrRender/dxRenderDeviceRender.h"
-#include "r5_debug_render.h"
-#include "r5_output_grade.h"
 #include "../xrRender/xrRender_console.h"
-#include "../xrRender/DetailManager.h"
-
-#include "../../xrEngine/xr_ioc_cmd.h"
 
 //////////////////////////////////////////////////////////////////////////
 //	Screenshots.

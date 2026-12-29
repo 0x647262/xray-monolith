@@ -18,7 +18,6 @@
 #include "stdafx.h"
 #include "vkRenderTarget.h"
 #include "vkBarrier.h"
-#include "vkDraw.h"
 #include "vkFormatTraits.h"
 #include "vkLog.h"
 #include "vkGpuProfiler.h"

@@ -10,33 +10,10 @@
 
 #include "stdafx.h"
 #include "r5_engine_interface.h"
-#include "../../xrEngine/XR_IOConsole.h"
-#include "../xrRenderVK/vkShaderCompiler.h"
-#include "r5_create_shader.h"
-#include "r5_corpus_shader.h"
-#include "r5_rendertarget.h"
 #include "r5_shader_defines.h"
-#include "r5_bus_buffers.h"
-#include "r5_bus_mask.h"
-#include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkLog.h"
-#include "../xrRenderVK/vkConstantTable.h"
-#include "../xrRenderVK/vkVertexLayout.h"
-#include "../xrRenderVK/vkConstantRing.h"
-#include "../xrRenderVK/vkIndirectRing.h"
-#include "../xrRenderVK/vkSamplerCache.h"
-#include "../xrRenderVK/vkState.h"
-#include "../xrRenderVK/vkPipeline.h"
-#include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkSH_Texture.h" // r5_texture_tasks_resume/_stop_and_wait
-#include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h"
-#include "../xrRender/FVF.h"
-#include "../xrRender/dxRenderDeviceRender.h"
-#include "r5_debug_render.h"
 #include "../xrRender/xrRender_console.h"
-
-#include "../../xrEngine/xr_ioc_cmd.h"
 
 // engine-owned (xr_ioc_cmd.cpp), set from the renderer_r* token name
 extern ENGINE_API BOOL r2_sun_static;

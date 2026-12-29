@@ -21,7 +21,6 @@
 #include "vkRenderTarget.h" // RenderTargetsVK.Stats for HeapPressureSkip's log lines
 #include "vkLog.h"
 #include "vkWsi.h" // WsiVK.DeviceWaitIdle
-#include "../xrRenderVK/vkDebugGate.h"
 #define VMA_IMPLEMENTATION
 #include "vk_mem_alloc.h"
 

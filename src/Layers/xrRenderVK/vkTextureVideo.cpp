@@ -4,8 +4,6 @@
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkTexture.h"
 #include "vkBarrier.h"
-#include "vkFormatTraits.h"
-#include "vkHash.h"
 #include "vkRenderTarget.h"
 #include "vkLog.h"
 
