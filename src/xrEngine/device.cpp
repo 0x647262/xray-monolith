@@ -558,7 +558,10 @@ void CRenderDevice::on_idle()
 
 #if defined(STATIC_RENDERER_R4)
     if (PCL_currentFrame)
+    {
+		PROF_EVENT("ReflexSleep", PROF_CAT(Wait));
         slReflexSleep(*PCL_currentFrame);
+    }
 #else
 	if (m_pRender)
 		m_pRender->LatencySleep();

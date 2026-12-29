@@ -536,6 +536,7 @@ void CScriptEngine::process_file_if_exists(LPCSTR file_name, bool warn_if_not_ex
 		//#endif // MASTER_GOLD
 		m_reload_modules = false;
 		PROF_EVENT("CScriptEngine::load script", PROF_CAT(Script));
+		PROF_TEXT_F("%s", FS.path_below_root(S));
 		load_file_into_namespace(S, *file_name ? file_name : "_G");
 	}
 }

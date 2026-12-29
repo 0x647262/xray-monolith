@@ -427,7 +427,6 @@ void CCustomMonster::net_update::lerp(CCustomMonster::net_update& A, CCustomMons
 
 void CCustomMonster::update_sound_player()
 {
-	PROF_EVENT("AI: [Monsters] Update sounds", PROF_CAT(Audio));
 	sound().update(client_update_fdelta());
 }
 
@@ -469,7 +468,7 @@ void CCustomMonster::UpdateCL()
 			STOP_PROFILE
 		}
 
-		START_PROFILE("CustomMonster/client_update/network extrapolation", PROF_CAT(GameLogic))
+		{
 			if (NET.empty())
 			{
 				update_animation_movement_controller();
@@ -522,7 +521,7 @@ void CCustomMonster::UpdateCL()
 					NET_Time = dwTime;
 				}
 			}
-		STOP_PROFILE
+		}
 
 #ifdef DEBUG
 	if( animation_movement() )

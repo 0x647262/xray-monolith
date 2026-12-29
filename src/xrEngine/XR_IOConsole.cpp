@@ -293,6 +293,7 @@ void CConsole::RemoveCommand(IConsole_Command* cc)
 
 void CConsole::OnFrame()
 {
+	PROF_EVENT("CConsole::OnFrame", PROF_CAT(UI));
 	m_editor->on_frame();
 
 	if (Device.dwFrame % 10 == 0)
