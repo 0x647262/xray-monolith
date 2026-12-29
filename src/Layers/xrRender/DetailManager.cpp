@@ -494,7 +494,7 @@ void CDetailManager::UpdateVisibleM()
 					SlotPart& sp = S.G[sp_id];
 					if (sp.id == DetailSlot::ID_Empty) continue;
 					for (u32 variant = 0; variant < 3; ++variant)
-						m_visibles[variant][sp.id].add(sp.r_items[variant]);
+						m_visibles[variant][sp.id].add(sp.r_items[variant], dist_sq);
 				}
 			}
 		}
