@@ -61,11 +61,13 @@ void Destroy();
 void AbandonFrame();
 
 // Called twice per frame. First with the frame's `cmd`, after the last zone closed and before
-// vkEndCommandBuffer: closes any zone still open on it. Disconnect resets and tiers 2/3 (which read
-// back here) record vkCmdResetQueryPool into `cmd`, so always call it outside a render pass. Then with
-// VK_NULL_HANDLE once the frame is submitted and the queue lock released: tier 1 reads back finished
-// timestamps and resets their queries on the host, which costs a few hundred microseconds the GPU must
-// not wait for. Call NoteSubmitted() once the command buffer actually reaches the queue.
+// vkEndCommandBuffer: closes any zone still open on it. Tier 1 records a copy of the previous submitted
+// frame's timestamps into cached host memory; disconnect resets and tiers 2/3 (which read back here)
+// record vkCmdResetQueryPool. Both go into `cmd`, so always call it outside a render pass. Then with
+// VK_NULL_HANDLE once the frame is submitted and the queue lock released: tier 1 reads finished timestamps
+// from that copy and resets their queries on the host. Without cached host memory, or for a query the copy
+// does not hold, it asks the query pool, which can cost a few hundred microseconds the GPU must not wait
+// for. Call NoteSubmitted() once the command buffer actually reaches the queue.
 void Collect(VkCommandBuffer cmd);
 void NoteSubmitted();
 
