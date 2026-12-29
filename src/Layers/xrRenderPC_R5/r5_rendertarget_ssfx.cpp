@@ -4135,4 +4135,15 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			                     "r5_ssfx_bloom_combine", rt.rt_ssfx_bloom1);
 		}
 	}
+
+	//	Upscaler resolve into rt_sceneAA. With sharpening on, the first draw of the scaling copy is the first
+	//	second-viewport frame, i.e. the moment the player aims through such a scope.
+	if (rt.upscaling() && r5_rt_has_image(rt.rt_scene) && rt.upscale_stages_ready())
+	{
+		r5_ssfx_prewarm_emit(emit, ctx, g_comp_vs, g_upscale_scale.ps, g_upscale_scale.state, nullptr,
+		                     &g_upscale_scale.table, "r5_upscale_scale", rt.rt_sceneAA);
+		if (rt.m_ssfx_upscale_sharp_ready)
+			r5_ssfx_prewarm_emit(emit, ctx, g_upscale_sharp.vs, g_upscale_sharp.ps, g_upscale_sharp.state, screen_decl,
+			                     &g_upscale_sharp.table, "r5_upscale_sharp", rt.rt_sceneAA);
+	}
 }
