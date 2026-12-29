@@ -53,7 +53,8 @@ void CBlender_Compile::r_Constant(LPCSTR name, R_constant_setup* s)
 {
 	R_ASSERT(s);
 	R_constant* C = ctable.get(name);
-	if (C) C->handler = s;
+	// a handler recomputes and writes its value on every switch to the table, wasted on a constant no stage reads
+	if (C && C->used) C->handler = s;
 }
 
 void CBlender_Compile::r_ColorWriteEnable(bool cR, bool cG, bool cB, bool cA)
