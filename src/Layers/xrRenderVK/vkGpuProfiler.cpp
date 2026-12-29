@@ -11,6 +11,7 @@
 // frame, after the frame's submit; it falls back to vkCmdResetQueryPool on the frame command buffer
 // only for the one-shot reset after a profiler disconnect. Tiers 2 and 3 reset with vkCmdResetQueryPool on the frame
 // command buffer every frame, which executes in submission order after the GPU wrote the queries.
+// Tier 1 reads those timestamps from a copy the GPU made, not from the query pool (QueryMirror).
 
 #include "stdafx.h"
 #include "vkGpuProfiler.h"
@@ -20,7 +21,11 @@
 #include "vkBarrier.h"
 #include "vkHW.h"
 #include "vkLog.h"
+#include "vkReadback.h"
+#include "vkRetire.h"
 
+//	Tracy takes its Vulkan functions from the two lookups below instead of linking them
+#define TRACY_VK_USE_SYMBOL_TABLE
 #include <tracy/TracyVulkan.hpp>
 
 #include <atomic>
@@ -138,6 +143,320 @@ namespace
 		}
 	}
 
+	//	vkGetQueryPoolResults on the pool costs a few hundred microseconds a frame on the AMD driver. Each frame
+	//	therefore copies the queries of the frame submitted before it into cached host memory, and Tracy's read-back
+	//	is answered from that copy. A copy never waits: a query the host resets while a waiting copy is pending
+	//	never becomes available, and the GPU hangs.
+	struct QueryMirror
+	{
+		enum class State : u8
+		{
+			Recording, // `cmd` is writing the queries
+			Waiting,   // submitted, its copy not yet on the queue
+			Copied,    // readable once `stamp` has passed
+		};
+
+		//	The queries one frame wrote
+		struct Range
+		{
+			struct Piece
+			{
+				u32 begin = 0, end = 0; // [begin, end)
+			} piece[2];                 // the second starts at query 0, where the pool wraps
+			VkCommandBuffer cmd = VK_NULL_HANDLE;
+			VK_RetireStamp stamp; // of the frame that holds the copy
+			State state = State::Recording;
+			bool copy_recorded = false; // in a command buffer not yet submitted
+			bool gap = false;           // not one stretch of the pool: never copied
+		};
+
+		//	The driver's functions behind the hooks
+		PFN_vkCmdWriteTimestamp write = nullptr;
+		PFN_vkGetQueryPoolResults get = nullptr;
+		PFN_vkResetQueryPool reset = nullptr;
+
+		VkQueryPool pool = VK_NULL_HANDLE; // null while off
+		u32 size = 0;                      // queries in the pool
+		VK_ReadbackBuffer memory;          // per query: value, availability
+		xr_vector<Range> ranges;           // oldest first; a query is in one at most
+		u32 driver_reads = 0;              // queries the driver was asked for since the last plot
+		u64 checked_connection = ~u64(0);
+
+		static constexpr VkDeviceSize k_stride = 2 * sizeof(u64);
+		static constexpr VkQueryResultFlags k_flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+
+		//	Stays off without host-visible, coherent, cached memory
+		bool Open(VkQueryPool query_pool)
+		{
+			constexpr VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+				VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+			if (!size || !memory.Create(size * k_stride, "gpu profiler timestamps"))
+				return false;
+			VkMemoryPropertyFlags got = 0;
+			vmaGetAllocationMemoryProperties(HWVK.vma_allocator, memory.alloc, &got);
+			if (wanted != (got & wanted))
+			{
+				memory.Destroy();
+				return false;
+			}
+			pool = query_pool;
+			return true;
+		}
+
+		//	The device must be idle
+		void Close()
+		{
+			Drop();
+			pool = VK_NULL_HANDLE;
+			memory.Destroy();
+		}
+
+		//	Every query is the driver's from here on
+		void Drop() { ranges.clear(); }
+
+		void Wrote(VkCommandBuffer cmd, u32 query)
+		{
+			Range* r = !ranges.empty() && State::Recording == ranges.back().state ? &ranges.back() : nullptr;
+			if (!r || r->cmd != cmd)
+			{
+				if (r)
+					ranges.pop_back(); // never submitted
+				Range next;
+				next.cmd = cmd;
+				next.piece[0] = {query, query + 1};
+				ranges.push_back(next);
+				return;
+			}
+			Range::Piece& last = r->piece[r->piece[1].end ? 1 : 0];
+			if (query == last.end)
+				++last.end;
+			else if (0 == query && !r->piece[1].end && last.end == size)
+				r->piece[1] = {0, 1};
+			else
+				r->gap = true;
+		}
+
+		//	Records the copy of every frame that was submitted without one
+		void RecordCopy(VkCommandBuffer cmd)
+		{
+			bool recorded = false;
+			for (Range& r : ranges)
+			{
+				if (State::Waiting != r.state)
+					continue;
+				for (const Range::Piece& p : r.piece)
+					if (p.begin < p.end)
+						vkCmdCopyQueryPoolResults(cmd, pool, p.begin, p.end - p.begin, memory.buffer, p.begin * k_stride,
+							k_stride, k_flags);
+				r.stamp = VK_RetireStamp::Frame();
+				r.copy_recorded = recorded = true;
+			}
+			if (recorded)
+				memory.HostBarrier(cmd);
+		}
+
+		//	The command buffer of this frame is on the queue
+		void Submitted()
+		{
+			for (size_t i = 0; i < ranges.size();)
+			{
+				Range& r = ranges[i];
+				if (r.copy_recorded)
+				{
+					r.state = State::Copied;
+					r.copy_recorded = false;
+				}
+				else if (State::Recording == r.state)
+				{
+					if (r.gap)
+					{
+						ranges.erase(ranges.begin() + i);
+						continue;
+					}
+					r.state = State::Waiting;
+				}
+				++i;
+			}
+		}
+
+		static bool Readable(const Range& r, const VK_RetireGate& gate)
+		{
+			return State::Copied == r.state && gate.Passed(r.stamp);
+		}
+
+		const Range* Find(u32 query) const
+		{
+			for (const Range& r : ranges)
+				for (const Range::Piece& p : r.piece)
+					if (query >= p.begin && query < p.end)
+						return &r;
+			return nullptr;
+		}
+
+		void Ask(VkDevice device, u32 first, u32 count, u64* out)
+		{
+			if (!count)
+				return;
+			get(device, pool, first, count, count * k_stride, out, k_stride, k_flags);
+			driver_reads += count;
+		}
+
+		//	Once per connection: a finished copy against the driver's values
+		void Check(VkDevice device, const Range& r)
+		{
+			const u64 connection = xrProfiler::ConnectionId();
+			if (connection == checked_connection)
+				return;
+			checked_connection = connection;
+			const u64* const copy = reinterpret_cast<const u64*>(memory.mapped);
+			u32 total = 0, differ = 0, missing = 0;
+			for (const Range::Piece& p : r.piece)
+				for (u32 q = p.begin; q < p.end; ++q, ++total)
+				{
+					u64 driver[2] = {};
+					get(device, pool, q, 1, k_stride, driver, k_stride, k_flags);
+					if (!copy[2 * q + 1])
+						++missing;
+					else if (!driver[1] || driver[0] != copy[2 * q])
+						++differ;
+				}
+			char msg[128];
+			xr_sprintf(msg, "VK: GPU timestamp copy check: %u queries, %u differ, %u missing", total, differ, missing);
+			PROF_MSG(msg);
+		}
+
+		//	vkGetQueryPoolResults as Tracy calls it: value and availability per query
+		void Read(VkDevice device, u32 first, u32 count, u64* out)
+		{
+			const VK_RetireGate gate(false);
+			const u64* const copy = reinterpret_cast<const u64*>(memory.mapped);
+			u32 done = 0; // queries before this one are answered
+			for (u32 i = 0; i < count; ++i)
+			{
+				const u32 q = first + i;
+				const Range* const r = Find(q);
+				//	A frame whose copy is not finished is not available yet, and the driver is not asked
+				const bool pending = r && !Readable(*r, gate);
+				if (r && !pending)
+					Check(device, *r);
+				//	Without a range, or where the copy ran ahead of the timestamp, the driver answers
+				if (!pending && (!r || !copy[2 * q + 1]))
+					continue;
+				Ask(device, first + done, i - done, out + 2 * done);
+				done = i + 1;
+				out[2 * i] = pending ? 0 : copy[2 * q];
+				out[2 * i + 1] = pending ? 0 : copy[2 * q + 1];
+			}
+			Ask(device, first + done, count - done, out + 2 * done);
+		}
+
+		//	vkResetQueryPool: the queries leave their ranges
+		void Reset(VkDevice device, u32 first, u32 count)
+		{
+			if (!count)
+				return; // nothing was available
+			const VK_RetireGate gate(false);
+			bool busy = false;
+			for (Range& r : ranges)
+				for (Range::Piece& p : r.piece)
+				{
+					if (first >= p.end || p.begin >= first + count)
+						continue;
+					if (!Readable(r, gate))
+						busy = true;
+					else if (first <= p.begin)
+						p.begin = _min(first + count, p.end);
+					else
+						p.end = first;
+				}
+			//	Tracy resets only what it has read. A reset of a frame that is not readable means the viewer left
+			//	after Collect still saw it, and Tracy is resetting the whole pool under queries the GPU still writes.
+			if (busy)
+			{
+				HWVK.WaitIdle("profiler disconnect");
+				Drop();
+			}
+			for (size_t i = 0; i < ranges.size();)
+			{
+				const Range& r = ranges[i];
+				if (r.piece[0].begin >= r.piece[0].end && r.piece[1].begin >= r.piece[1].end)
+					ranges.erase(ranges.begin() + i);
+				else
+					++i;
+			}
+			reset(device, pool, first, count);
+		}
+	} s_mirror;
+
+	//	What Tracy calls in place of the driver. All forward while the mirror is off.
+	VKAPI_ATTR void VKAPI_CALL hook_write_timestamp(VkCommandBuffer cmd, VkPipelineStageFlagBits stage, VkQueryPool pool,
+		uint32_t query)
+	{
+		s_mirror.write(cmd, stage, pool, query);
+		if (s_mirror.pool)
+			s_mirror.Wrote(cmd, query);
+	}
+
+	VKAPI_ATTR VkResult VKAPI_CALL hook_get_results(VkDevice device, VkQueryPool pool, uint32_t first, uint32_t count,
+		size_t size, void* data, VkDeviceSize stride, VkQueryResultFlags flags)
+	{
+		//	Any other shape is Tracy's one waiting read at creation
+		if (!s_mirror.pool || QueryMirror::k_flags != flags || QueryMirror::k_stride != stride)
+			return s_mirror.get(device, pool, first, count, size, data, stride, flags);
+		s_mirror.Read(device, first, count, static_cast<u64*>(data));
+		return VK_SUCCESS;
+	}
+
+	VKAPI_ATTR void VKAPI_CALL hook_reset(VkDevice device, VkQueryPool pool, uint32_t first, uint32_t count)
+	{
+		if (s_mirror.pool)
+		{
+			s_mirror.Reset(device, first, count);
+			return;
+		}
+		if (!count)
+			return;
+		s_mirror.size = count; // Tracy's constructor resets the whole pool before the mirror opens
+		s_mirror.reset(device, pool, first, count);
+	}
+
+	bool s_tracy_domains = false; // Tracy gets the calibrateable time domains: tiers 1 and 2
+
+	//	The two lookups Tracy builds its symbol table with
+	VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL tracy_instance_proc(VkInstance instance, const char* name)
+	{
+		//	HWVK holds the EXT or the KHR entry point. For an uncalibrated context the null keeps Tracy from
+		//	reading its calibration pointer, which it leaves unset there.
+		if (0 == strcmp(name, "vkGetPhysicalDeviceCalibrateableTimeDomainsEXT"))
+			return s_tracy_domains
+				? reinterpret_cast<PFN_vkVoidFunction>(HWVK.pfnGetPhysicalDeviceCalibrateableTimeDomains)
+				: nullptr;
+		return vkGetInstanceProcAddr(instance, name);
+	}
+
+	VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL tracy_device_proc(VkDevice device, const char* name)
+	{
+		if (0 == strcmp(name, "vkGetCalibratedTimestampsEXT"))
+			return reinterpret_cast<PFN_vkVoidFunction>(HWVK.pfnGetCalibratedTimestamps);
+		const PFN_vkVoidFunction driver = vkGetDeviceProcAddr(device, name);
+		if (0 == strcmp(name, "vkCmdWriteTimestamp"))
+		{
+			s_mirror.write = reinterpret_cast<PFN_vkCmdWriteTimestamp>(driver);
+			return reinterpret_cast<PFN_vkVoidFunction>(hook_write_timestamp);
+		}
+		if (0 == strcmp(name, "vkGetQueryPoolResults"))
+		{
+			s_mirror.get = reinterpret_cast<PFN_vkGetQueryPoolResults>(driver);
+			return reinterpret_cast<PFN_vkVoidFunction>(hook_get_results);
+		}
+		if (0 == strcmp(name, "vkResetQueryPool"))
+		{
+			s_mirror.reset = reinterpret_cast<PFN_vkResetQueryPool>(driver);
+			return reinterpret_cast<PFN_vkVoidFunction>(hook_reset);
+		}
+		return driver;
+	}
+
 	// Tracy looks at the first 4 calibrateable domains only: a QPC domain reported beyond them would be
 	// invisible to it, so it is not counted here either.
 	bool probe_qpc_domain()
@@ -197,9 +516,10 @@ namespace
 			// The queue is shared with upload threads
 			xrCriticalSectionGuard guard(HWVK.queue_guard);
 			ctx = calibrated
-				? TracyVkContextCalibrated(HWVK.physical_device, HWVK.device, HWVK.queue_graphics, cmd,
-					  HWVK.pfnGetPhysicalDeviceCalibrateableTimeDomains, HWVK.pfnGetCalibratedTimestamps)
-				: TracyVkContext(HWVK.physical_device, HWVK.device, HWVK.queue_graphics, cmd);
+				? TracyVkContextCalibrated(HWVK.instance, HWVK.physical_device, HWVK.device, HWVK.queue_graphics, cmd,
+					  tracy_instance_proc, tracy_device_proc)
+				: TracyVkContext(HWVK.instance, HWVK.physical_device, HWVK.device, HWVK.queue_graphics, cmd,
+					  tracy_instance_proc, tracy_device_proc);
 		}
 		// Tracy waited for the queue to go idle, so nothing still uses the pool
 		vkDestroyCommandPool(HWVK.device, pool, nullptr);
@@ -246,15 +566,15 @@ void Init()
 	}
 
 	const bool qpc = probe_qpc_domain();
+	s_tracy_domains = qpc;
 	int tier = 0;
 	if (HWVK.has_host_query_reset && qpc)
 	{
 		// Core since 1.2 and required of a 1.3 device, so the core name always resolves
-		const auto reset = reinterpret_cast<PFN_vkResetQueryPoolEXT>(vkGetDeviceProcAddr(HWVK.device, "vkResetQueryPool"));
-		if (reset)
+		if (vkGetDeviceProcAddr(HWVK.device, "vkResetQueryPool"))
 		{
-			s_ctx = TracyVkContextHostCalibrated(HWVK.physical_device, HWVK.device, reset,
-				HWVK.pfnGetPhysicalDeviceCalibrateableTimeDomains, HWVK.pfnGetCalibratedTimestamps);
+			s_ctx = TracyVkContextHostCalibrated(HWVK.instance, HWVK.physical_device, HWVK.device, tracy_instance_proc,
+				tracy_device_proc);
 			s_host_reset = true;
 			tier = 1;
 		}
@@ -273,6 +593,9 @@ void Init()
 	}
 
 	TracyVkContextName(s_ctx, "Vulkan Graphics", 15);
+	if (1 == tier && !s_mirror.Open(s_ctx->GetQueryPool()))
+		RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+			"VK: Tracy reads GPU timestamps from the query pool - no cached host memory for a copy");
 	s_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
 	s_depth = 0;
 	s_phase_overflow = 0;
@@ -299,6 +622,7 @@ void Destroy()
 	s_phase_overflow = 0;
 	s_recorded_this_frame = false;
 	s_was_connected = false;
+	s_mirror.Close();
 	TracyVkDestroy(s_ctx);
 	s_ctx = nullptr;
 	s_host_reset = false;
@@ -309,6 +633,8 @@ void AbandonFrame()
 {
 	if (!s_ctx)
 		return;
+	// The caller idled the device, so the driver can answer for every query
+	s_mirror.Drop();
 	// Each context takes a new 8-bit Tracy id and a new "Vulkan Graphics" track, so one is rebuilt only when
 	// this frame wrote timestamps that were never collected.
 	if (!s_recorded_this_frame)
@@ -337,7 +663,14 @@ void Collect(VkCommandBuffer cmd)
 	{
 		// Without a command buffer the disconnect reset waits for the next Collect that has one
 		if (host)
+		{
 			TracyVkCollectHost(s_ctx);
+			if (s_mirror.pool)
+			{
+				PROF_PLOT("VK/Timestamp Driver Reads", s_mirror.driver_reads);
+				s_mirror.driver_reads = 0;
+			}
+		}
 		return;
 	}
 	if (disconnect_reset)
@@ -348,10 +681,15 @@ void Collect(VkCommandBuffer cmd)
 		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 		vk_barrier::Record(cmd, barrier);
 		s_was_connected = false;
+		// The reset covers every query, so this frame copies none
+		s_mirror.Drop();
 	}
-	// Tier 1 needs no command buffer: EndFrame calls again without one after the submit
+	// Tier 1 reads back and resets without a command buffer: EndFrame calls again after the submit
 	if (host)
+	{
+		s_mirror.RecordCopy(cmd);
 		return;
+	}
 	// Collect records vkCmdResetQueryPool into cmd; keep the dirty bit until vkQueueSubmit2
 	// succeeds so a failed vkEndCommandBuffer still triggers AbandonFrame().
 	if (TracyIsConnected || disconnect_reset)
@@ -362,6 +700,7 @@ void Collect(VkCommandBuffer cmd)
 void NoteSubmitted()
 {
 	s_recorded_this_frame = false;
+	s_mirror.Submitted();
 }
 
 void EnterPhase(VkCommandBuffer cmd, u32 phase, LPCSTR name, u32 color)
