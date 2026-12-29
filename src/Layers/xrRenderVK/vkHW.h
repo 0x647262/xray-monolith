@@ -1198,6 +1198,9 @@ private:
 	// m_staging_ring_guard (StagingCommit runs inside an upload span).
 	xr_vector<StagingChunk*> m_staging_chunks;
 	StagingChunk* m_staging_current = nullptr;
+	// One block of host memory the chunks are taken from first; null when the
+	// device could not give it. Destroyed with the ring.
+	VmaPool m_staging_pool = VK_NULL_HANDLE;
 	xrCriticalSection m_staging_ring_guard;
 
 	// ---- Upload batch state; lock order documented at the API ----
@@ -1283,6 +1286,7 @@ private:
 	// which must not drain.
 	VkResult IdleDeviceLocked(const char* why);
 	StagingChunk* CreateStagingChunk(VkDeviceSize capacity, bool transient); // ring guard held
+	void CreateStagingPool();                                                // device creation
 	mutable xrCriticalSection m_static_buffer_guard;
 
 	// What CreateShaderModule learned about each module it returned, keyed by the
