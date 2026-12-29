@@ -77,6 +77,32 @@ static inline u32 hash2(u32 x, u32 y)
     return (u32)(r >> 32);
 }
 
+#ifndef _EDITOR
+// Box query triangles a blade can land on, in query order. Passable ones are skipped; the first one of a foreign sector ends the list.
+// A blade that hits none of them stays below the slot box and fails the height check.
+static void GatherGroundTris(xrXRC& query, xr_vector<CDetailManager::GroundTri>& ground)
+{
+    const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
+    const Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
+    const CDB::RESULT* results = query.r_begin();
+    const int count = query.r_count();
+
+    ground.clear_not_free();
+    for (int i = 0; i < count; i++)
+    {
+        const CDB::TRI& T = tris[results[i].id];
+        if (GMLib.GetMaterialByIdx(T.material)->Flags.test(SGameMtl::flPassable))
+            continue;
+
+        //Detect sector
+        if (RImplementation.pOutdoorSector && RImplementation.getSector(T.sector) != RImplementation.pOutdoorSector)
+            return;
+
+        ground.push_back({verts[T.verts[0]], verts[T.verts[1]], verts[T.verts[2]]});
+    }
+}
+#endif
+
 //#define		DBG_SWITCHOFF_RANDOMIZE
 void CDetailManager::cache_Decompress(Slot* S)
 {
@@ -102,8 +128,6 @@ void CDetailManager::cache_Decompress(Slot* S)
     xrc.box_options(CDB::OPT_FULL_TEST);
     xrc.box_query(g_pGameLevel->ObjectSpace.GetStaticModel(), bC, bD);
     u32 triCount = xrc.r_count();
-    CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
-    Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
 #endif
 
     if (triCount == 0)
@@ -137,6 +161,11 @@ void CDetailManager::cache_Decompress(Slot* S)
     // Prepare to actual-bounds-calculations
     Fbox Bounds;
     Bounds.invalidate();
+
+#ifndef _EDITOR
+    // Once per slot: none of this depends on the blade.
+    GatherGroundTris(xrc, m_ground_tris);
+#endif
 
     // Decompressing itself
     for (u32 z = 0; z <= d_size; z++)
@@ -209,12 +238,12 @@ void CDetailManager::cache_Decompress(Slot* S)
             Fvector dir;
             dir.set(0, -1, 0);
             Fvector3 terrain_normal;
+            terrain_normal.set(0, 1, 0);
 
             float r_u, r_v, r_range;
-            bool no_push = false;
+#ifdef _EDITOR
             for (u32 tid = 0; tid < triCount; tid++)
             {
-#ifdef _EDITOR
                 Fvector verts[3];
                 SBoxPickInfo& I = pinf[tid];
                 for (int k = 0; k < (int)I.inf.size(); k++)
@@ -233,32 +262,11 @@ void CDetailManager::cache_Decompress(Slot* S)
                         }
                     }
                 }
+            }
 #else
-                CDB::TRI& T = tris[xrc.r_begin()[tid].id];
-                SGameMtl* mtl = GMLib.GetMaterialByIdx(T.material);
-
-                if (mtl->Flags.test(SGameMtl::flPassable))
-                    continue;
-
-                //Detect sector
-                if (RImplementation.pOutdoorSector)
-                {
-#if defined(USE_VK)
-                    //	R5's pOutdoorSector is a CSector_R5; both sector types share IRender_Sector.
-                    IRender_Sector* sector = RImplementation.getSector(T.sector);
-                    if (sector != static_cast<IRender_Sector*>(RImplementation.pOutdoorSector))
-#else
-                    CSector* sector = (CSector*)RImplementation.getSector(T.sector);
-                    if (sector != RImplementation.pOutdoorSector)
-#endif
-                    {
-                        no_push = true;
-                        break;
-                    }
-                }
-
-                Fvector Tv[3] = {verts[T.verts[0]], verts[T.verts[1]], verts[T.verts[2]]};
-                if (CDB::TestRayTri(Item_P, dir, Tv, r_u, r_v, r_range, TRUE))
+            for (GroundTri& tri : m_ground_tris)
+            {
+                if (CDB::TestRayTri(Item_P, dir, tri.v, r_u, r_v, r_range, TRUE))
                 {
                     if (r_range >= 0)
                     {
@@ -266,19 +274,17 @@ void CDetailManager::cache_Decompress(Slot* S)
                         if (y_test > y)
                             y = y_test;
                     }
-                    terrain_normal.mknormal(Tv[0], Tv[1], Tv[2]);
+                    terrain_normal.mknormal(tri.v[0], tri.v[1], tri.v[2]);
                     break;
                 }
-#endif
             }
+#endif
 
             // Slope Limit
             float DotP = terrain_normal.dotproduct(dir);
             if (DotP > -(1.0f - r_scale.randF(ps_ssfx_terrain_grass_slope * 0.8f, ps_ssfx_terrain_grass_slope)))
                 continue;
 
-            if (no_push)
-                continue;
             if (y < D.vis.box.min.y)
                 continue;
             Item_P.y = y;

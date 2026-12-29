@@ -308,6 +308,12 @@ public:
 
 #ifndef _EDITOR
     xrXRC xrc;
+
+    struct GroundTri
+    {
+        Fvector v[3];
+    };
+    xr_vector<GroundTri> m_ground_tris; // scratch of cache_Decompress, kept to reuse its memory
 #endif
     //AVO: detail draw raius
     //CacheSlot1 					cache_level1[dm_cache1_line][dm_cache1_line];
