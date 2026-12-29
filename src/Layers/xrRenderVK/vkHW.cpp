@@ -21,6 +21,60 @@
 #include "vkRenderTarget.h" // RenderTargetsVK.Stats for HeapPressureSkip's log lines
 #include "vkLog.h"
 #include "vkWsi.h" // WsiVK.DeviceWaitIdle
+
+#if XR_PROFILER_ENABLED
+#include <mutex>
+#include <shared_mutex>
+
+//	VMA's two lock types, with a zone on every wait. The locks are of the kind VMA would use itself
+//	(std::shared_mutex is an SRW lock).
+class ProfiledVmaMutex
+{
+public:
+	void Lock()
+	{
+		if (m_mutex.try_lock())
+			return;
+		PROF_EVENT("Lock: VMA", PROF_CAT(Wait));
+		m_mutex.lock();
+	}
+	void Unlock() { m_mutex.unlock(); }
+	bool TryLock() { return m_mutex.try_lock(); }
+
+private:
+	std::mutex m_mutex;
+};
+
+class ProfiledVmaRWMutex
+{
+public:
+	void LockRead()
+	{
+		if (m_mutex.try_lock_shared())
+			return;
+		PROF_EVENT("Lock: VMA", PROF_CAT(Wait));
+		m_mutex.lock_shared();
+	}
+	void UnlockRead() { m_mutex.unlock_shared(); }
+	bool TryLockRead() { return m_mutex.try_lock_shared(); }
+	void LockWrite()
+	{
+		if (m_mutex.try_lock())
+			return;
+		PROF_EVENT("Lock: VMA", PROF_CAT(Wait));
+		m_mutex.lock();
+	}
+	void UnlockWrite() { m_mutex.unlock(); }
+	bool TryLockWrite() { return m_mutex.try_lock(); }
+
+private:
+	std::shared_mutex m_mutex;
+};
+
+#define VMA_MUTEX ProfiledVmaMutex
+#define VMA_RW_MUTEX ProfiledVmaRWMutex
+#endif
+
 #define VMA_IMPLEMENTATION
 #include "vk_mem_alloc.h"
 

@@ -1083,6 +1083,8 @@ u32 r5_phase_color(u32 id)
 	case R5P_ssfx_sss:
 	case R5P_accum:
 	case R5P_vol_spot:
+	case R5P_vol_blur:
+	case R5P_vol_combine:
 	case R5P_emissive:
 	case R5P_ssao:
 	case R5P_ssfx_ao:

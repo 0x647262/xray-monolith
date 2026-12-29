@@ -1025,9 +1025,6 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 #if XR_PROFILER_ENABLED
 		PROF_TEXT_F("vs='%s' ps='%s' %s", info.vs_name ? info.vs_name : "?", info.ps_name ? info.ps_name : "?",
 		    info.debug_name ? info.debug_name : "?");
-		LARGE_INTEGER prof_freq, prof_t0, prof_t1;
-		::QueryPerformanceFrequency(&prof_freq);
-		::QueryPerformanceCounter(&prof_t0);
 #endif
 		const u64 t_create0 = CPU::QPC();
 		ctx = r5_creation_context_open("graphics pipeline");
@@ -1060,14 +1057,11 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 		}
 		create_ticks = CPU::QPC() - t_create0;
 		prep_ticks = t_create0 - plan.t_start;
-#if XR_PROFILER_ENABLED
-		::QueryPerformanceCounter(&prof_t1);
-		const double build_ms = double(prof_t1.QuadPart - prof_t0.QuadPart) * 1000.0 / double(prof_freq.QuadPart);
-#endif
 		//	After the timed region: resolves five uids (one lock) and takes a leaf lock, both negligible next to the compile above.
 		if (VK_SUCCESS == res)
 			state_miss = NoteBuilt(plan, key, info, layout);
 #if XR_PROFILER_ENABLED
+		const double build_ms = double(create_ticks) * 1000.0 / double(CPU::qpc_freq);
 		if (build_ms > 2.0)
 		{
 			char prof_msg[256];
