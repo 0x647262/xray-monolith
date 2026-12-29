@@ -73,7 +73,8 @@ void CUIStaticItem::RenderInternal(const Fvector2& in_pos)
     UI().AlignPixel(pos.y);
 
     Fvector2 ts;
-    UIRender->GetActiveTextureResolution(ts);
+    if (!UIRender->GetActiveTextureResolution(ts))
+        return;
 
     if (!uFlags.test(flValidSize))
         SetSize(ts);
@@ -142,7 +143,8 @@ void CUIStaticItem::RenderInternal(float angle)
     Fvector2 ts;
     Fvector2 hp;
 
-    UIRender->GetActiveTextureResolution(ts);
+    if (!UIRender->GetActiveTextureResolution(ts))
+        return;
     hp.set(0.5f / ts.x, 0.5f / ts.y);
 
     if (!uFlags.test(flValidSize))

@@ -28,7 +28,7 @@ public:
     //.	virtual void StartLineList(u32 iMaxVerts);
     //.	virtual void FlushLineList();
     virtual void SetScissor(Irect* rect = NULL);
-    virtual void GetActiveTextureResolution(Fvector2& res);
+    virtual bool GetActiveTextureResolution(Fvector2& res);
     virtual bool GetTextureResolution(LPCSTR name, Fvector2& res);
 
     //.	virtual void PushPoint(float x, float y, u32 c, float u, float v);
