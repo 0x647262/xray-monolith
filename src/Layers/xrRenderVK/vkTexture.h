@@ -150,14 +150,7 @@ public:
 	// reuses the DDS_HEADER layout CreateFromDDS parses (vkTextureDDS.cpp), never a second parser. 0 on a
 	// blob too short or not a supported payload, as CreateFromDDS's validity check. Used by the residency
 	// controller (vkResidency.cpp) to compute skipped mips without re-deriving file layout rules.
-	//
-	// out_width/out_height, when supplied, receive the header's declared top-level extent (the on-disk
-	// source size before any skip), for diagnostics that report it next to the resident image's extent.
-	// They are left untouched for a PNG payload and on every failure return, so a caller that pre-zeroes
-	// them can tell "not available" from a real extent. Source format is deliberately not offered:
-	// decoding it is CreateFromDDS's pixel-format/DX10 branch, which would become a second parser.
-	static u32 PeekDDSMips(const void* dds, size_t dds_size,
-	                       u32* out_width = nullptr, u32* out_height = nullptr);
+	static u32 PeekDDSMips(const void* dds, size_t dds_size);
 
 	// The bindable view for a handle; the fallback view when the handle is null or unknown. Never
 	// returns VK_NULL_HANDLE once Init has run. Trusts the view_type the record was created with: a

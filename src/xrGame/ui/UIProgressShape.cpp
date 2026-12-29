@@ -76,7 +76,8 @@ void CUIProgressShape::Draw()
 
 	UIRender->SetShader(*GetShader());
 	Fvector2 tsize;
-	UIRender->GetActiveTextureResolution(tsize);
+	if (!UIRender->GetActiveTextureResolution(tsize))
+		return;
 
 
 	UIRender->StartPrimitive(m_sectorCount * 3, IUIRender::ptTriList, UI().m_currentPointType);
