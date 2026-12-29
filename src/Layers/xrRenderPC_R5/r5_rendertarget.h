@@ -103,6 +103,14 @@ using R5PrewarmEmitFn = void (*)(const R5PrewarmPassDesc& desc, void* ctx);
 //	shader, pixel shader or state, or whose pixel shader failed to compile.
 struct SPass;
 void r5_prewarm_emit_spass(R5PrewarmEmitFn emit, void* ctx, SPass* pass, const SDeclaration* decl, VkFormat color);
+//	The same for a pass given by its parts. `decl` is null for a procedural vertex shader; a missing declaration skips
+//	the pass only when the vertex shader reads inputs. An undefined `color` skips it too.
+void r5_prewarm_emit_pass(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModule ps, const vkState* state,
+                          const SDeclaration* decl, const R_constant_table* table, LPCSTR name, VkFormat color);
+
+//	Creates `geom` once as the FVF::TL quad over the dynamic vertex stream and the shared quad indices, for a module that
+//	draws its own full-screen passes. False, with `geom` left empty, on a stride mismatch; the next call tries again.
+bool r5_tl_geom_ensure(ref_geom& geom);
 
 //	phase_accumulate's per-frame and per-light state, shared by its step routines
 //	(r5_rendertarget_accum_internal.h), and the elements it draws through.

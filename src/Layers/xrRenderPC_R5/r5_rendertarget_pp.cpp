@@ -2693,31 +2693,6 @@ void r5_pp_release_final()
 //	here is never latched where the live path has recovery of its own (pp_begin's HDR10 fallback, phase_combine_final's
 //	demotion): the live call site retries and handles it.
 
-static VkFormat r5_pp_prewarm_format(const ref_rt& rt)
-{
-	if (!rt || !rt->pRT)
-		return VK_FORMAT_UNDEFINED;
-	return RenderTargetsVK.FormatOf((VkImageView)rt->pRT);
-}
-
-static void r5_pp_prewarm_emit(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModule ps, const vkState* state,
-                               const SDeclaration* decl, const R_constant_table* table, LPCSTR name,
-                               VkFormat format)
-{
-	if (!vs || VK_NULL_HANDLE == ps || !state || VK_FORMAT_UNDEFINED == format)
-		return;
-	R5PrewarmPassDesc d;
-	d.vs = vs;
-	d.ps = ps;
-	d.state = state;
-	d.decl = decl;
-	d.ctable = table;
-	d.ps_name = name;
-	d.color_count = 1;
-	d.color[0] = format;
-	emit(d, ctx);
-}
-
 static bool r5_pp_prewarm_shader_exists(LPCSTR r3_name)
 {
 	string_path fn;
@@ -2743,7 +2718,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	const SDeclaration* screen_decl = screen_geom ? screen_geom->dcl._get() : nullptr;
 
 	const VkFormat swap_format = HWVK.swapchain_format;
-	const VkFormat pp_format = r5_pp_prewarm_format(rt.rt_pp);
+	const VkFormat pp_format = r5_prewarm_format(rt.rt_pp);
 
 	//	Actor post-process: phase_pp draws into the presented target through the mounted post-process stub and R4's
 	//	TL_2c3uv quad. pp_begin inits it on the first frame.
@@ -2752,11 +2727,11 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	if (rt.m_pp_ready)
 	{
 		const SDeclaration* pp_decl = g_pp_geom ? g_pp_geom->dcl._get() : nullptr;
-		r5_pp_prewarm_emit(emit, ctx, g_pp_plain.vs, g_pp_plain.ps, g_pp_plain.state, pp_decl, &g_pp_plain.table, "r5_pp", swap_format);
+		r5_prewarm_emit_pass(emit, ctx, g_pp_plain.vs, g_pp_plain.ps, g_pp_plain.state, pp_decl, &g_pp_plain.table, "r5_pp", swap_format);
 		//	Null module = the colour-map element never compiled (pp_init retired it).
 		if (VK_NULL_HANDLE != g_ppcm.ps)
-			r5_pp_prewarm_emit(emit, ctx, g_ppcm.vs, g_ppcm.ps, g_ppcm.state, pp_decl, &g_ppcm.table, "r5_pp_cm",
-			                   swap_format);
+			r5_prewarm_emit_pass(emit, ctx, g_ppcm.vs, g_ppcm.ps, g_ppcm.state, pp_decl, &g_ppcm.table, "r5_pp_cm",
+			                     swap_format);
 	}
 
 	//	Final combine. phase_combine_final picks edge-AA or not from the r2_aa flag, plain or distorted from
@@ -2784,15 +2759,15 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			{
 				R5FinalPass& pass = family[element];
 				if (!hdr10_owns_frame)
-					r5_pp_prewarm_emit(emit, ctx, pass.vs, pass.ps, pass.state, final_decl, &pass.table,
-					                   final_name, swap_format);
-				r5_pp_prewarm_emit(emit, ctx, pass.vs, pass.ps, pass.state, final_decl, &pass.table, final_name,
-				                   pp_format);
+					r5_prewarm_emit_pass(emit, ctx, pass.vs, pass.ps, pass.state, final_decl, &pass.table,
+					                     final_name, swap_format);
+				r5_prewarm_emit_pass(emit, ctx, pass.vs, pass.ps, pass.state, final_decl, &pass.table, final_name,
+				                     pp_format);
 			}
 			//	G-buffer visualiser arm: vertex-id triangle, no declaration; pp_begin refuses the frame under it, so it draws only to
 			//	the swapchain.
-			r5_pp_prewarm_emit(emit, ctx, g_comp_vs, g_final_copy.ps, g_final_copy.state, nullptr,
-			                   &g_final_copy.table, "r5_combine_final_copy", swap_format);
+			r5_prewarm_emit_pass(emit, ctx, g_comp_vs, g_final_copy.ps, g_final_copy.state, nullptr,
+			                     &g_final_copy.table, "r5_combine_final_copy", swap_format);
 		}
 	}
 
@@ -2801,7 +2776,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	//	(identical in practice, deduplicated here).
 	if (!rt.m_ppchain_ok || !rt.rt_pp_scratch || !rt.post_scene() || !rt.rt_Position)
 		return;
-	const VkFormat chain_format[2] = {r5_pp_prewarm_format(rt.post_scene()), r5_pp_prewarm_format(rt.rt_pp_scratch)};
+	const VkFormat chain_format[2] = {r5_prewarm_format(rt.post_scene()), r5_prewarm_format(rt.rt_pp_scratch)};
 	auto emit_chain = [&](SVS* vs, VkShaderModule ps, const vkState* state, const R_constant_table* table,
 	                      LPCSTR name)
 	{
@@ -2809,7 +2784,7 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 		{
 			if (1 == i && chain_format[1] == chain_format[0])
 				break;
-			r5_pp_prewarm_emit(emit, ctx, vs, ps, state, screen_decl, table, name, chain_format[i]);
+			r5_prewarm_emit_pass(emit, ctx, vs, ps, state, screen_decl, table, name, chain_format[i]);
 		}
 	};
 
@@ -2826,8 +2801,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 		if (rt.m_ppblur_ready)
 			for (const ref_rt* dst : {&rt.rt_blur_h_2, &rt.rt_blur_2, &rt.rt_blur_h_4, &rt.rt_blur_4, &rt.rt_blur_h_8,
 			                          &rt.rt_blur_8})
-				r5_pp_prewarm_emit(emit, ctx, g_ppblur.vs, g_ppblur.ps, g_ppblur.state, screen_decl, &g_ppblur.table,
-				                   "r5_pp_blur", r5_pp_prewarm_format(*dst));
+				r5_prewarm_emit_pass(emit, ctx, g_ppblur.vs, g_ppblur.ps, g_ppblur.state, screen_decl, &g_ppblur.table,
+				                     "r5_pp_blur", r5_prewarm_format(*dst));
 		if (!RImplementation.o.ssfx_bloom && rt.rt_pp_bloom)
 		{
 			r5_stage_ensure(rt.m_ppbloom_ready, rt.m_ppbloom_failed, [&] { return rt.ppbloom_init(); },
@@ -2836,8 +2811,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 					RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK pp_chain: pp_bloom setup failed, pp_bloom disabled");
 				});
 			if (rt.m_ppbloom_ready)
-				r5_pp_prewarm_emit(emit, ctx, g_ppbloom.vs, g_ppbloom.ps, g_ppbloom.state, screen_decl,
-				                   &g_ppbloom.table, "r5_pp_bloom", r5_pp_prewarm_format(rt.rt_pp_bloom));
+				r5_prewarm_emit_pass(emit, ctx, g_ppbloom.vs, g_ppbloom.ps, g_ppbloom.state, screen_decl,
+				                     &g_ppbloom.table, "r5_pp_bloom", r5_prewarm_format(rt.rt_pp_bloom));
 		}
 	}
 
@@ -2853,8 +2828,8 @@ void r5_pp_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 			});
 		if (rt.m_ppdof_ready)
 		{
-			r5_pp_prewarm_emit(emit, ctx, g_ppdof.vs, g_ppdof.ps, g_ppdof.state, screen_decl, &g_ppdof.table,
-			                   "r5_depth_of_field", r5_pp_prewarm_format(rt.rt_dof));
+			r5_prewarm_emit_pass(emit, ctx, g_ppdof.vs, g_ppdof.ps, g_ppdof.state, screen_decl, &g_ppdof.table,
+			                     "r5_depth_of_field", r5_prewarm_format(rt.rt_dof));
 			emit_chain(g_ppdofcopy.vs, g_ppdofcopy.ps, g_ppdofcopy.state, &g_ppdofcopy.table, "r5_post_processing");
 		}
 	}

@@ -220,23 +220,10 @@ bool inputs_changed()
 	return false;
 }
 
-bool geom_ensure()
-{
-	if (g_geom)
-		return true;
-	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (!g_geom || g_geom->vb_stride != sizeof(FVF::TL))
-	{
-		g_geom.destroy();
-		return false;
-	}
-	return true;
-}
-
 // The fullscreen draw into mip 0 and the mip chain. FALSE with nothing recorded when it cannot run.
 bool build_map()
 {
-	if (!g_rt || !g_rt->pRT || !g_shader || !geom_ensure())
+	if (!g_rt || !g_rt->pRT || !g_shader || !r5_tl_geom_ensure(g_geom))
 		return false;
 
 	// what the phases around this one staged, put back at the end
@@ -368,7 +355,7 @@ void r5_ssfx_terrain_level_loaded()
 
 void r5_ssfx_terrain_collect_prewarm(R5PrewarmEmitFn emit, void* ctx)
 {
-	if (!emit || !g_rt || !g_rt->pRT || !g_shader || g_failed || !geom_ensure())
+	if (!emit || !g_rt || !g_rt->pRT || !g_shader || g_failed || !r5_tl_geom_ensure(g_geom))
 		return;
 	ShaderElement* e = g_shader->E[0]._get();
 	if (!e)

@@ -8,7 +8,6 @@
 #include "r5_rendertarget.h"
 #include "r5_console.h"
 #include "../xrRender/FVF.h" // FVF::TL / FVF::F_TL
-#include "../xrRender/tss.h" // XRDX10SAMP_COMPARISONFILTER/COMPARISONFUNC
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
@@ -430,26 +429,11 @@ static BOOL r5_sun_variant(R5SunPass& pass, LPCSTR ps_name, LPCSTR dbg,
 	if (const R_constant* c = pass.table.get("smp_jitter"))
 		r5_set_sampler(code, u32(c->samp.index), D3DTEXF_POINT, D3DTADDRESS_WRAP);
 	//	The depth comparison sampler is required: without it the body has nothing to test its map against.
-	const R_constant* smp_smap = pass.table.get("smp_smap");
-	if (!smp_smap)
+	if (!r5_prog_smp_smap(pass.table, code, border_smap ? D3DTADDRESS_BORDER : D3DTADDRESS_CLAMP))
 	{
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 		    "VK sun accum: 'smp_smap' missing from %s reflection", dbg);
 		return r5_drop_variant(pass, required);
-	}
-	{
-		const u32 slot = u32(smp_smap->samp.index);
-		const u32 addr = border_smap ? D3DTADDRESS_BORDER : D3DTADDRESS_CLAMP;
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, addr);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, addr);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSW, addr);
-		if (border_smap)
-			code.set_SAMP(slot, D3DSAMP_BORDERCOLOR, 0xFFFFFFFFu);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFILTER, TRUE);
-		code.set_SAMP(slot, XRDX10SAMP_COMPARISONFUNC, D3D_COMPARISON_LESS_EQUAL);
 	}
 	pass.state = vkState::Create(code);
 	return pass.state ? TRUE : r5_drop_variant(pass, required);

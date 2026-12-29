@@ -211,7 +211,7 @@ namespace r5v
 
     // The entry point the engine's resource manager picks from the source text
     // (resource_factory::FindVSEntry / FindPSEntry,
-    // src/Layers/xrRender/ResourceManagerFactories.h): legacy vertex and pixel
+    // src/Layers/xrRenderVK/ResourceManagerFactories.h): legacy vertex and pixel
     // shaders name it main_vs_* / main_ps_*, comments count, and of several names
     // the highest model wins. Everything else is "main". `key` carries the stage
     // extension.

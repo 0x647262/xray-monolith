@@ -132,6 +132,19 @@ struct R5ScreenVertexKD
 	Fvector2 uv0;
 };
 
+bool r5_tl_geom_ensure(ref_geom& geom)
+{
+	if (geom)
+		return true;
+	geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
+	if (!geom || geom->vb_stride != sizeof(FVF::TL))
+	{
+		geom.destroy();
+		return false;
+	}
+	return true;
+}
+
 BOOL r5_screen_geom_ensure()
 {
 	if (g_screen_geom_tried)
@@ -2617,20 +2630,34 @@ void CRenderTarget::phase_wallmarks_level()
 	RCache.set_xform_world(Fidentity);
 }
 
-void r5_prewarm_emit_spass(R5PrewarmEmitFn emit, void* ctx, SPass* pass, const SDeclaration* decl, VkFormat color)
+VkFormat r5_prewarm_format(const ref_rt& rt)
 {
-	if (!pass || !pass->vs || !pass->ps || pass->ps->vk_compile_failed || !pass->state || VK_FORMAT_UNDEFINED == color)
+	return (rt && rt->pRT) ? RenderTargetsVK.FormatOf((VkImageView)rt->pRT) : VK_FORMAT_UNDEFINED;
+}
+
+void r5_prewarm_emit_pass(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModule ps, const vkState* state,
+                          const SDeclaration* decl, const R_constant_table* table, LPCSTR name, VkFormat color)
+{
+	if (!vs || VK_NULL_HANDLE == ps || !state || (!decl && !vs->signature.empty()) || VK_FORMAT_UNDEFINED == color)
 		return;
 	R5PrewarmPassDesc d;
-	d.vs = pass->vs._get();
-	d.ps = (VkShaderModule)pass->ps->ps;
-	d.state = (const vkState*)pass->state->state;
+	d.vs = vs;
+	d.ps = ps;
+	d.state = state;
 	d.decl = decl;
-	d.ctable = pass->constants._get();
-	d.ps_name = pass->ps->cName.c_str();
+	d.ctable = table;
+	d.ps_name = name;
 	d.color_count = 1;
 	d.color[0] = color;
 	emit(d, ctx);
+}
+
+void r5_prewarm_emit_spass(R5PrewarmEmitFn emit, void* ctx, SPass* pass, const SDeclaration* decl, VkFormat color)
+{
+	if (!pass || !pass->vs || !pass->ps || pass->ps->vk_compile_failed || !pass->state)
+		return;
+	r5_prewarm_emit_pass(emit, ctx, pass->vs._get(), (VkShaderModule)pass->ps->ps, (const vkState*)pass->state->state,
+	                     decl, pass->constants._get(), pass->ps->cName.c_str(), color);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -2654,26 +2681,10 @@ void CRenderTarget::CollectPrewarmPasses(R5PrewarmEmitFn emit, void* ctx)
 	{
 		const VkFormat scene_format = RenderTargetsVK.FormatOf((VkImageView)rt_scene->pRT);
 		const VkFormat src_format = RenderTargetsVK.FormatOf((VkImageView)rt_bloom_src->pRT);
-		auto format_of = [](const ref_rt& rt)
-		{
-			return (rt && rt->pRT) ? RenderTargetsVK.FormatOf((VkImageView)rt->pRT) : VK_FORMAT_UNDEFINED;
-		};
 		auto emit_one = [&](SVS* vs, VkShaderModule ps, const vkState* state, const R_constant_table* table,
 		                    LPCSTR name, const SDeclaration* decl, const ref_rt& dst)
 		{
-			const VkFormat format = format_of(dst);
-			if (!vs || VK_NULL_HANDLE == ps || !state || !decl || VK_FORMAT_UNDEFINED == format)
-				return;
-			R5PrewarmPassDesc d;
-			d.vs = vs;
-			d.ps = ps;
-			d.state = state;
-			d.decl = decl;
-			d.ctable = table;
-			d.ps_name = name;
-			d.color_count = 1;
-			d.color[0] = format;
-			emit(d, ctx);
+			r5_prewarm_emit_pass(emit, ctx, vs, ps, state, decl, table, name, r5_prewarm_format(dst));
 		};
 
 		//	phase_composite: the lit scene into the LDR frame and the bloom source, with the scene depth

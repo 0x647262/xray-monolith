@@ -3823,30 +3823,11 @@ void CRenderTarget::phase_ssfx_upscale()
 //	attachment and no depth, the shape of r5_set_single_RT(rt, nullptr).
 //////////////////////////////////////////////////////////////////////////
 
-static VkFormat r5_ssfx_prewarm_format(const ref_rt& rt)
-{
-	if (!rt || !rt->pRT)
-		return VK_FORMAT_UNDEFINED;
-	return RenderTargetsVK.FormatOf((VkImageView)rt->pRT);
-}
-
 static void r5_ssfx_prewarm_emit(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModule ps, const vkState* state,
                                  const SDeclaration* decl, const R_constant_table* table, LPCSTR name,
                                  const ref_rt& dst)
 {
-	const VkFormat format = r5_ssfx_prewarm_format(dst);
-	if (!vs || VK_NULL_HANDLE == ps || !state || VK_FORMAT_UNDEFINED == format)
-		return;
-	R5PrewarmPassDesc d;
-	d.vs = vs;
-	d.ps = ps;
-	d.state = state;
-	d.decl = decl;
-	d.ctable = table;
-	d.ps_name = name;
-	d.color_count = 1;
-	d.color[0] = format;
-	emit(d, ctx);
+	r5_prewarm_emit_pass(emit, ctx, vs, ps, state, decl, table, name, r5_prewarm_format(dst));
 }
 
 void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
@@ -3884,7 +3865,7 @@ void r5_ssfx_collect_prewarm(CRenderTarget& rt, R5PrewarmEmitFn emit, void* ctx)
 	{
 		if (!rt.m_ssfx_copy_ready || !g_comp_vs)
 			return;
-		const VkFormat format = r5_ssfx_prewarm_format(dst);
+		const VkFormat format = r5_prewarm_format(dst);
 		if (VK_FORMAT_UNDEFINED == format)
 			return;
 		for (u32 i = 0; i < copy_done_count; ++i)

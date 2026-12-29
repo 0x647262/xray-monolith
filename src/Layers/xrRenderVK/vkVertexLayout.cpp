@@ -4,6 +4,7 @@
 #include "vkVertexLayout.h"
 #include "vkHW.h"
 #include "vkLog.h"
+#include "vkVertexDecl.h" // r5_decl_type_size
 
 // Maps D3DDECLUSAGE to the HLSL semantic prefix. Same table as ConvertSemantic in dx10BufferUtils.cpp,
 // which R4's CreateInputLayout path matches against.
@@ -55,32 +56,6 @@ static VkFormat r5_map_vertex_format(BYTE type)
     case D3DDECLTYPE_FLOAT16_2: return VK_FORMAT_R16G16_SFLOAT;
     case D3DDECLTYPE_FLOAT16_4: return VK_FORMAT_R16G16B16A16_SFLOAT;
     default:                    return VK_FORMAT_UNDEFINED;
-    }
-}
-
-// byte size of a D3DDECLTYPE, for stride computation
-static u32 r5_vertex_type_size(BYTE type)
-{
-    switch (type)
-    {
-    case D3DDECLTYPE_FLOAT1:    return 4;
-    case D3DDECLTYPE_FLOAT2:    return 8;
-    case D3DDECLTYPE_FLOAT3:    return 12;
-    case D3DDECLTYPE_FLOAT4:    return 16;
-    case D3DDECLTYPE_D3DCOLOR:  return 4;
-    case D3DDECLTYPE_UBYTE4:    return 4;
-    case D3DDECLTYPE_UBYTE4N:   return 4;
-    case D3DDECLTYPE_SHORT2:    return 4;
-    case D3DDECLTYPE_SHORT4:    return 8;
-    case D3DDECLTYPE_SHORT2N:   return 4;
-    case D3DDECLTYPE_SHORT4N:   return 8;
-    case D3DDECLTYPE_USHORT2N:  return 4;
-    case D3DDECLTYPE_USHORT4N:  return 8;
-    case D3DDECLTYPE_UDEC3:     return 4;
-    case D3DDECLTYPE_DEC3N:     return 4;
-    case D3DDECLTYPE_FLOAT16_2: return 4;
-    case D3DDECLTYPE_FLOAT16_4: return 8;
-    default:                    return 0;
     }
 }
 
@@ -273,7 +248,7 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         const D3DVERTEXELEMENT9& elem = d3d_elements[e];
         if (elem.Stream >= R5_MAX_VERTEX_STREAMS)
             continue;
-        const u32 end = u32(elem.Offset) + r5_vertex_type_size(elem.Type);
+        const u32 end = u32(elem.Offset) + r5_decl_type_size(elem.Type);
         if (end > strides[elem.Stream])
             strides[elem.Stream] = end;
     }
