@@ -408,6 +408,9 @@ public:
     void cache_Initialize();
     void cache_RebuildGroup(u32 mx, u32 mz);
     void cache_Update(int sx, int sz, const Fvector& view);
+#ifndef USE_DX11
+    void cache_UpdateAt(Fvector view);
+#endif
     void cache_DecompressNearest(const Fvector& view, bool rebuild_all);
     void cache_Task(int gx, int gz, Slot* D);
     Slot* cache_Query(int sx, int sz);
@@ -442,9 +445,14 @@ public:
     /// MT stuff
     u32 m_frame_calc;
     xr_atomic_u32 m_frame_rendered;
+#ifndef USE_DX11
+    u32 m_frame_unpacked; // last frame the slots were unpacked for, under m_mt_calc_guard
+#endif
     xrCriticalSection m_mt_calc_guard;
 #ifndef USE_DX11
     xrCriticalSection m_render_guard;
+    xr_task_group m_unpack_task; // own group: a task of the device's group can reach Unload and would wait for itself
+    void StartUnpack();
 #endif
     void __stdcall MT_CALC();
 
