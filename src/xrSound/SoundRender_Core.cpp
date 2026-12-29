@@ -94,6 +94,7 @@ extern xr_vector<u8> g_target_temp_data_16;
 void CSoundRender_Core::_clear()
 {
     bReady = FALSE;
+    read_ahead_tasks.wait();
     cache.destroy();
     env_unload();
 
