@@ -524,7 +524,7 @@ static void r5_reset_episode_emit(ER5ResetPhase phase, u32 ordinal, u64 entry_ti
 	    s.residency.pending_worker_textures);
 }
 
-// r5_loader.cpp: forgets the per-model pipeline warm memo.
+// r5_loader.cpp: ends the per-model pipeline builds and forgets their memo.
 void r5_model_warm_reset_seen();
 
 
@@ -714,6 +714,8 @@ private:
 		//	passes and targets are dropped and rebuilt, cleared, at the next EstablishFrame(): the target CRTs are
 		//	registered with the resource manager, whose reset_begin/reset_end below would otherwise recreate them with
 		//	undefined contents.
+		//	The per-model pipeline builds name the mask shaders it drops, so they end first.
+		r5_model_warm_reset_seen();
 		r5_bus_on_device_reset();
 
 		// Both caches go stale the moment reset_begin below deletes Target: RCache's raw RT/ZB/texture identity table,
@@ -746,7 +748,6 @@ private:
 			//	so destroy them now rather than strand them behind a timeline that restarts.
 			SamplerCacheVK.CollectGarbage(TRUE);
 			r5_screenshot_mirror_release();
-			r5_model_warm_reset_seen();
 		}
 		r5_reset_episode_emit(ER5ResetPhase::Retired, episode_ordinal, episode_entry_tick, episode_last_phase_tick,
 		    ER5ResetOutcome::Pending, did_wait_idle, wait_idle_result, requested_w, requested_h);
@@ -811,6 +812,7 @@ public:
 		// DestroyHW (nothing resumes it until the next device's Create); both stops are idempotent. No lock is held.
 		r5_texture_tasks_stop_and_wait();
 		r5_vk_residency_stop_and_wait();
+		r5_model_warm_reset_seen();
 
 		// Teardown path, so the one legal device-idle wait applies: the last frame's command buffer still references
 		// the dynamic streams and every resource the manager is about to destroy. D3D gets this from COM
@@ -844,7 +846,6 @@ public:
 		//	both driven from End(), plus any mirror a resize retired) are device-local VkImages, freed while
 		//	HWVK.device is still valid.
 		r5_screenshot_mirror_free();
-		r5_model_warm_reset_seen();
 
 		if (g_ResourcesR5)
 			g_ResourcesR5->OnDeviceDestroy(bKeepTextures);

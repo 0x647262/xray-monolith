@@ -350,8 +350,9 @@ void CRender::create()
 	Device.seqFrame.Add(this, REG_PRIORITY_HIGH + 0x12345678);
 }
 
-//	r5_loader.cpp: forgets the per-model pipeline warm memo.
+//	r5_loader.cpp: ends the per-model pipeline builds and forgets their memo; releases the finished ones.
 void r5_model_warm_reset_seen();
+void r5_model_warm_poll();
 
 void CRender::destroy()
 {
@@ -361,6 +362,8 @@ void CRender::destroy()
 	delete_queued_lights();
 	drop_ui_queues();
 	Device.ModelDefferClear = nullptr;
+	//	The per-model pipeline builds can name shaders the Target owns.
+	r5_model_warm_reset_seen();
 	xr_delete(Target);
 	xr_delete(Models);
 	if (Details)
@@ -468,6 +471,7 @@ void CRender::OnFrame()
 	//	The lights destroyed since the last frame start, at R4's place: the previous frame's tasks are joined and this frame's
 	//	have not started, so nothing is using a light pointer.
 	delete_queued_lights();
+	r5_model_warm_poll();
 	//	Persist the shader manifest once a burst of compiles is over. FlushManifest is a no-op when nothing changed.
 	if (s_manifest_pending.exchange(false, std::memory_order_relaxed))
 		VK_ShaderCache::FlushManifest();
