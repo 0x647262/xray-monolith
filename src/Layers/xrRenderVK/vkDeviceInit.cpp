@@ -1993,6 +1993,8 @@ BOOL VK_HW::CreateDevicePoolsAndDefaults()
 		m_upload_dead = false;
 	}
 
+	CreateStagingPool();
+
 	//	Occlusion query pool. Occlusion queries need no device feature (occlusionQueryPrecise only adds
 	//	VK_QUERY_CONTROL_PRECISE_BIT, which OccqBegin sets when the feature was enabled above) and every
 	//	graphics-capable queue family supports them, so there is no capability gate. The harvest reads a

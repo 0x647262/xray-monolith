@@ -323,6 +323,7 @@ HRESULT CreateIndexBuffer(ID3DIndexBuffer** ppBuffer, const void* pData, UINT Da
 // only when nothing reserved from it is unsubmitted (`pending == 0`) and the upload timeline has reached
 // the highest value of any submit that read it (`last_value <= completed`). A request larger than a
 // chunk gets a one-off `transient` chunk of exactly its size, destroyed under the same condition.
+// Chunks come from the staging pool, one memory block made at device creation, while they fit in it.
 // ---------------------------------------------------------------------------
 struct VK_HW::StagingChunk
 {
@@ -344,28 +345,73 @@ constexpr VkDeviceSize k_staging_chunk_bytes = VkDeviceSize(64) << 20;
 //	Non-transient chunks only: 4 x 64 MB of pinned host memory is the ring's cap beyond a one-off
 //	oversized request. With all four in flight an acquire waits for the oldest to drain.
 constexpr u32 k_staging_max_chunks = 4;
+//	The staging pool's one block: the ring chunks and 128 MB for one-off chunks. A host allocation of tens
+//	of MB takes the driver milliseconds and can hold up the render thread inside the driver, so the memory
+//	is taken once instead of per one-off.
+constexpr VkDeviceSize k_staging_pool_bytes =
+    k_staging_max_chunks * k_staging_chunk_bytes + (VkDeviceSize(128) << 20);
 //	Bound on StagingAcquire's wait for any further progress of the upload timeline.
 constexpr u64 k_staging_progress_wait_ns = 1000ull * 1000ull;
 LONG s_staging_stalls = 0;
-}
 
-VK_HW::StagingChunk* VK_HW::CreateStagingChunk(VkDeviceSize capacity, bool transient)
+VkBufferCreateInfo staging_buffer_info(VkDeviceSize capacity)
 {
 	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	bci.size = capacity;
 	bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	return bci;
+}
+
+VmaAllocationCreateInfo staging_alloc_info()
+{
 	VmaAllocationCreateInfo aci{};
 	//	PREFER_HOST + sequential-write + persistently mapped: a transfer source wants system memory (see
 	//	r5_create_static_buffer on AUTO landing staging in a resizable-BAR VRAM heap) and the CPU only
 	//	writes it.
 	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
 	aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	//	As in a shared block, not the default 0 that the driver pages out first.
+	aci.priority = 0.5f;
+	return aci;
+}
+}
+
+void VK_HW::CreateStagingPool()
+{
+	const VkBufferCreateInfo bci = staging_buffer_info(k_staging_chunk_bytes);
+	const VmaAllocationCreateInfo aci = staging_alloc_info();
+	VmaPoolCreateInfo pci{};
+	pci.blockSize = k_staging_pool_bytes;
+	//	The block is made here and kept for the life of the pool; the pool never takes a second one.
+	pci.minBlockCount = 1;
+	pci.maxBlockCount = 1;
+	//	The pool's priority replaces the allocation's.
+	pci.priority = aci.priority;
+	if (VK_SUCCESS != vmaFindMemoryTypeIndexForBufferInfo(vma_allocator, &bci, &aci, &pci.memoryTypeIndex) ||
+	    VK_SUCCESS != vmaCreatePool(vma_allocator, &pci, &m_staging_pool))
+		RendererLog(ELogCategory::Memory, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+		    "VK staging ring: no %llu MB upload pool, each chunk is allocated on its own",
+		    (unsigned long long)(k_staging_pool_bytes >> 20));
+}
+
+VK_HW::StagingChunk* VK_HW::CreateStagingChunk(VkDeviceSize capacity, bool transient)
+{
+	const VkBufferCreateInfo bci = staging_buffer_info(capacity);
+	VmaAllocationCreateInfo aci = staging_alloc_info();
+	//	The pool first; the allocator's default path when there is no pool or the chunk does not fit in it.
+	aci.pool = m_staging_pool;
 
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VmaAllocation alloc = VK_NULL_HANDLE;
 	VmaAllocationInfo ai{};
-	if (VK_SUCCESS != vmaCreateBuffer(vma_allocator, &bci, &aci, &buffer, &alloc, &ai) || !ai.pMappedData)
+	VkResult res = vmaCreateBuffer(vma_allocator, &bci, &aci, &buffer, &alloc, &ai);
+	if (VK_SUCCESS != res && VK_NULL_HANDLE != aci.pool)
+	{
+		aci.pool = VK_NULL_HANDLE;
+		res = vmaCreateBuffer(vma_allocator, &bci, &aci, &buffer, &alloc, &ai);
+	}
+	if (VK_SUCCESS != res || !ai.pMappedData)
 	{
 		if (VK_NULL_HANDLE != buffer)
 			vmaDestroyBuffer(vma_allocator, buffer, alloc);
@@ -612,4 +658,10 @@ void VK_HW::DestroyStagingRing()
 	}
 	m_staging_chunks.clear();
 	m_staging_current = nullptr;
+	//	After its chunks, and before DestroyDevice destroys the allocator.
+	if (VK_NULL_HANDLE != m_staging_pool)
+	{
+		vmaDestroyPool(vma_allocator, m_staging_pool);
+		m_staging_pool = VK_NULL_HANDLE;
+	}
 }
