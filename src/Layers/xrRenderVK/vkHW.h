@@ -1625,40 +1625,11 @@ public:
 	// slot is unsafe for an offscreen BeginFrame too. Checked first in
 	// BeginFrame, before the m_recreate_pending gate.
 	BOOL m_ready = FALSE;
-	// The four blocking/queue calls at the frame edges, in QPC ticks, for the
-	// LAST frame only (overwritten, never accumulated, so a reader that misses a
-	// frame cannot read a stale sum). A profiler reads them once per frame. A submit or present that
-	// costs milliseconds
-	// regardless of what was recorded is otherwise indistinguishable from an
-	// expensive post-process chain inside CRender::Render.
-	// edge_submit is the frame's submit time (one submit per frame). edge_wait is
-	// both slot waits: WaitNextSlot's (early_wait, handed to the BeginFrame after
-	// it) and BeginFrame's own.
-	u64 edge_wait = 0, edge_acquire = 0, edge_submit = 0, edge_present = 0;
-	u64 early_wait = 0;
 	// Async present (default; -vksyncpresent opts out): vkQueuePresentKHR runs on a dedicated thread instead of at the
 	// end of EndFrame (see PostAsyncPresent). The worker's state lives in vkFrameLoop.cpp.
 	// Design after DXVK (https://github.com/doitsujin/dxvk, zlib/libpng license): dxvk_queue.cpp presents from its own
 	// dxvk-submit thread so the application thread never blocks in vkQueuePresentKHR.
 	struct PresentWorker;
-	// Per-frame profiler values of the present path, drained by TakePresentPlot. wait_ticks is the time the main
-	// thread spent waiting for the previous frame's present job (0 on the synchronous path), cpu_ticks the CPU time of
-	// that present call, in QPC ticks.
-	struct PresentPlot
-	{
-		bool valid = false;
-		u32 async = 0;
-		u64 wait_ticks = 0;
-		u64 cpu_ticks = 0;
-	};
-	bool TakePresentPlot(PresentPlot& out)
-	{
-		if (!m_present_plot.valid)
-			return false;
-		out = m_present_plot;
-		m_present_plot.valid = false;
-		return true;
-	}
 	// Blocks until the worker is not running a present job (a finished job's
 	// result stays for the render thread). For any thread about to wait the device
 	// idle or touch the swapchain: vkQueuePresentKHR must not overlap
@@ -1848,7 +1819,7 @@ private:
 	// Render thread. Waits for the outstanding present job (if any) and applies its VkResult.
 	void CompleteAsyncPresent();
 	// Render thread. Hands the frame's present to the worker; queue_guard must be released.
-	void PostAsyncPresent(bool timed);
+	void PostAsyncPresent();
 	// Render thread. Classifies one present's VkResult and arms the recovery flags; shared by the synchronous
 	// present and the sync point of the asynchronous one. acquire_suboptimal: the frame's acquire reported
 	// SUBOPTIMAL.
@@ -1862,7 +1833,6 @@ private:
 	PresentWorker* m_present = nullptr;
 	// A job was posted and its result has not been applied yet. Render thread only.
 	bool m_present_outstanding = false;
-	PresentPlot m_present_plot;
 
 public:
 	Frame& current() { return frames[frame_index]; }
