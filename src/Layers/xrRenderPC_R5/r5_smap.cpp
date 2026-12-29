@@ -5,16 +5,6 @@
 #include "stdafx.h"
 #include "r5_smap_internal.h"
 
-#if XR_PROFILER_ENABLED
-void r5_smap_take_hoist_diag(u64& direct_draws, u64& set_element, u64& demand_draws, u64& demand_touches)
-{
-	direct_draws = r5_diag_direct_draws;
-	set_element = r5_diag_set_element;
-	demand_draws = r5_diag_demand_draws;
-	demand_touches = r5_diag_demand_touches;
-	r5_diag_direct_draws = r5_diag_set_element = r5_diag_demand_draws = r5_diag_demand_touches = 0;
-}
-#endif
 
 //	One cascade's world->shadow-clip transform, ported from R4's anchor chain (R_sun.cpp, render_sun_cascade's
 //	Prepass block, and R_sun_support.h, FixedConvexVolume::compute_caster_model_fixed). Anchoring the box at

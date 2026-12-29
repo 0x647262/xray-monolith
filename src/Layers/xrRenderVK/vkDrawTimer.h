@@ -90,8 +90,6 @@ struct R5_DrawCacheDiag
 	u32 l1_misses = 0;     // pipeline lookups the render thread's own table did not answer
 	u32 way_switches = 0;  // draws served by a cached descriptor list other than the last one
 	u32 way_misses = 0;    // draws no cached list matched
-	u32 way_evictions = 0; // misses that dropped a list which could still have matched a later draw
-	u32 partial_walks = 0; // draws that resolved some entries of their list again
 };
 R5_DrawCacheDiag r5_vk_take_draw_cache_diag(); // vkDraw.cpp
 

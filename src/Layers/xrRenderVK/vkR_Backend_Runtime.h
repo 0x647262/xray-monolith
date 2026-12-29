@@ -35,8 +35,6 @@ struct R5_ConstantSwitchCounters
 {
 	u32 switches = 0;        // table switches (an unchanged table returns before counting)
 	u32 handlers_run = 0;    // R_constant_setup::setup calls made on those switches
-	u32 entries_skipped = 0; // table entries a full walk would have visited that carry no handler
-	u32 plan_builds = 0;     // switches that had to (re)build the table's plan
 };
 inline R5_ConstantSwitchCounters g_r5_constant_switch_counters;
 inline R5_ConstantSwitchCounters r5_take_constant_switch_counters()
@@ -469,9 +467,6 @@ inline void r5_build_switch_plan(R_constant_table& C)
 	plan.blocks_size = C.m_VKBlocks.size();
 	plan.table_size = C.table.size();
 	plan.built = true;
-#if XR_PROFILER_ENABLED
-	++g_r5_constant_switch_counters.plan_builds;
-#endif
 }
 
 IC void CBackend::set_Constants(R_constant_table* C)
@@ -558,7 +553,6 @@ IC void CBackend::set_Constants(R_constant_table* C)
 			Cs->handler->setup(*this, Cs);
 #if XR_PROFILER_ENABLED
 	g_r5_constant_switch_counters.handlers_run += u32(plan->handlers.size());
-	g_r5_constant_switch_counters.entries_skipped += u32(C->table.size() - plan->handlers.size());
 #endif
 }
 

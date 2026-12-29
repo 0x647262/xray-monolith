@@ -119,38 +119,6 @@ static VK_BlendConstants r5_blend_constants_current()
 }
 
 #if XR_PROFILER_ENABLED
-//	Per-frame diagnostics for the narrowed DescPush_Buffers push, drained once a frame by the telemetry
-//	plot (r5_device_render.cpp). `pushed` counts every write handed to the driver, so it includes the unchanged
-//	writes that lie between two changed ones. `baseline` is what a push of the whole leading run would write for
-//	the same draws, so baseline - pushed is the parse work saved. Render thread only, like the draw cache.
-static u64 s_diag_buffer_writes_pushed = 0;
-static u64 s_diag_buffer_writes_baseline = 0;
-static u64 s_diag_buffer_push_calls = 0;
-
-void r5_vk_take_desc_push_diag(u64& pushed, u64& baseline, u64& calls)
-{
-	pushed = s_diag_buffer_writes_pushed;
-	baseline = s_diag_buffer_writes_baseline;
-	calls = s_diag_buffer_push_calls;
-	s_diag_buffer_writes_pushed = s_diag_buffer_writes_baseline = s_diag_buffer_push_calls = 0;
-}
-
-//	Per-frame counters for the two input-signature memos in PrepareDrawVK (R5_PipeInputs / R5_DynInputs below):
-//	a "hit" skipped the step, a "full" ran it. Drained once a frame by the telemetry plot. Render thread only.
-static u64 s_diag_pipe_hits = 0;
-static u64 s_diag_pipe_full = 0;
-static u64 s_diag_dyn_hits = 0;
-static u64 s_diag_dyn_full = 0;
-
-void r5_vk_take_prepare_memo_diag(u64& pipe_hits, u64& pipe_full, u64& dyn_hits, u64& dyn_full)
-{
-	pipe_hits = s_diag_pipe_hits;
-	pipe_full = s_diag_pipe_full;
-	dyn_hits = s_diag_dyn_hits;
-	dyn_full = s_diag_dyn_full;
-	s_diag_pipe_hits = s_diag_pipe_full = s_diag_dyn_hits = s_diag_dyn_full = 0;
-}
-
 //	Misses of the caches below (vkDrawTimer.h). Render thread only.
 static R5_DrawCacheDiag s_diag_cache;
 
@@ -1625,9 +1593,6 @@ ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 			r5_report_gap("canonical sampler set unavailable - draw skipped");
 			return FALSE;
 		}
-#if XR_PROFILER_ENABLED
-		++s_diag_pipe_hits;
-#endif
 	}
 	else
 	{
@@ -1638,9 +1603,6 @@ ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 		memcpy(&c.pipe_inputs, &pipe_in, sizeof(pipe_in));
 		c.pipe_tessellated = p.tessellated ? TRUE : FALSE;
 		c.pipe_inputs_valid = TRUE;
-#if XR_PROFILER_ENABLED
-		++s_diag_pipe_full;
-#endif
 	}
 	return TRUE;
 }
@@ -1653,18 +1615,12 @@ ICF void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	R5_DrawPrep::GatherDynInputs(p.be, dyn_in);
 	if (c.dyn_inputs_valid && 0 == memcmp(&c.dyn_inputs, &dyn_in, sizeof(dyn_in)))
 	{
-#if XR_PROFILER_ENABLED
-		++s_diag_dyn_hits;
-#endif
 	}
 	else
 	{
 		R5_DrawPrep::EmitDynamicState(p);
 		memcpy(&c.dyn_inputs, &dyn_in, sizeof(dyn_in));
 		c.dyn_inputs_valid = TRUE;
-#if XR_PROFILER_ENABLED
-		++s_diag_dyn_full;
-#endif
 	}
 }
 
@@ -1723,11 +1679,7 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 		if (restored)
 			++s_diag_cache.way_switches;
 		else
-		{
 			++s_diag_cache.way_misses;
-			if (way_usable(s_desc_hdr[victim]))
-				++s_diag_cache.way_evictions;
-		}
 #endif
 		way_index = victim;
 		s_desc_mru = way_index;
@@ -2293,9 +2245,6 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 
 		if (dd.stale_count)
 		{
-#if XR_PROFILER_ENABLED
-			++s_diag_cache.partial_walks;
-#endif
 			//	Same shader (ctable/layout/samplers/state/sampler generation), so the write list's shape is unchanged
 			//	and only what some entries name has moved: the partial walk re-resolves the failed entries (sampled
 			//	images, samplers, buffer resources) in place and writes the storage-image entries again. Anything that
@@ -2445,11 +2394,6 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 			                            R5_SET_GRAPHICS_DRAW, push_count, dc.writes + first);
 			R5_DRAW_MARK(PushCall);
 			vkGpuProfiler::NotePushDescriptor();
-#if XR_PROFILER_ENABLED
-			s_diag_buffer_writes_pushed += push_count;
-			++s_diag_buffer_push_calls;
-			s_diag_buffer_writes_baseline += buffer_writes;
-#endif
 			c.BuffersRecorded(dc.writes, changed);
 		}
 		else if (VK_DrawStateCache::DescPush_All == push)

@@ -505,9 +505,6 @@ void r5_model_warm_reset_seen();
 
 #if XR_PROFILER_ENABLED
 //	Per-frame diagnostic drains owned by the modules they describe, read by PlotFrameTelemetry.
-void r5_vk_take_desc_push_diag(u64& pushed, u64& baseline, u64& calls);                                    // vkDraw.cpp
-void r5_vk_take_prepare_memo_diag(u64& pipe_hits, u64& pipe_full, u64& dyn_hits, u64& dyn_full);            // vkDraw.cpp
-void r5_smap_take_hoist_diag(u64& direct_draws, u64& set_element, u64& demand_draws, u64& demand_touches); // r5_smap.cpp
 u64 r5_detail_take_ring_bytes();    // r5_detail_manager_vs.cpp
 u32 r5_vol_take_point_cone_faces(); // r5_rendertarget_volumetric.cpp
 #endif
@@ -1334,14 +1331,12 @@ public:
 	}
 
 #if XR_PROFILER_ENABLED
-	//	Per-frame Tracy plots (VK/*), emitted once at the end of End() after EndFrame, so the submit/present edge
-	//	ticks are this frame's. The per-frame counters are drained every frame so they never carry over into the
-	//	first connected frame; every other query (VMA budget, residency telemetry, which takes its owner lock) runs
-	//	only while a viewer is connected. edge_wait/acquire/submit are filled whenever
-	//	RenderDebug::Enabled() or xrProfiler::IsConnected() (VK_FrameLoop).
-	//	`offscreen`: a second viewport (scope) frame. It is plotted like any other, except for the acquire and present
-	//	times, since it does neither. CRenderDevice::End marks it with the plot "second viewport frame".
-	static void PlotFrameTelemetry(bool offscreen)
+	//	Per-frame Tracy plots (VK/*), emitted once at the end of End() after EndFrame. The per-frame counters are
+	//	drained every frame so they never carry over into the first connected frame; every other query (VMA budget,
+	//	residency telemetry, which takes its owner lock) runs only while a viewer is connected.
+	//	A second viewport (scope) frame is plotted like any other; CRenderDevice::End marks it with the plot
+	//	"second viewport frame".
+	static void PlotFrameTelemetry()
 	{
 		static bool s_plots_configured = false;
 		if (!s_plots_configured)
@@ -1363,7 +1358,6 @@ public:
 			PROF_PLOT_CONFIG("VK/Descriptor Push Skipped %", PlotFormat::Percentage, false, false, 0);
 			PROF_PLOT_CONFIG("VK/Ring Grass Reserved", PlotFormat::Memory, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Ring Constants", PlotFormat::Memory, false, true, 0);
-			PROF_PLOT_CONFIG("VK/ConstantRing Slice", PlotFormat::Memory, true, false, 0);
 			PROF_PLOT_CONFIG("VK/ConstantRing Spill", PlotFormat::Memory, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Staging Uploaded", PlotFormat::Memory, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Staging Capacity", PlotFormat::Memory, true, false, 0);
@@ -1380,46 +1374,16 @@ public:
 			PROF_PLOT_CONFIG("VK/Residency Promotions", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Residency Demotions", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Residency Emergency Evictions", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Wait (ms)", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Acquire (ms)", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Submit (ms)", PlotFormat::Number, false, true, 0);
-			//	Present path (async by default, -vksyncpresent opts out): Wait is the render thread's block on the
-			//	previous frame's present job, CPU the time inside vkQueuePresentKHR (when async, on the worker and for
-			//	the previous present).
-			PROF_PLOT_CONFIG("VK/Present Wait (us)", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Present CPU (us)", PlotFormat::Number, false, true, 0);
-			//	Counts drained from a per-frame counter, filled like the other per-frame counts.
-			PROF_PLOT_CONFIG("VK/Desc Buffer Writes Pushed", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Desc Buffer Writes Baseline", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Desc Buffer Push Calls", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Prepare Pipe Memo Hits", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Prepare Pipe Full", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Prepare Dyn Memo Hits", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Prepare Dyn Full", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("VK/PSO L1 Misses", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Desc Way Switches", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("VK/Desc Way Misses", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Desc Way Evictions", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("VK/Desc Partial Walks", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("R5/Draw Timer Mode", PlotFormat::Number, true, false, 0);
 			PROF_PLOT_CONFIG("R5/Constant Table Switches", PlotFormat::Number, false, true, 0);
 			PROF_PLOT_CONFIG("R5/Constant Handlers Run", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("R5/Constant Entries Skipped", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("R5/Constant Plan Builds", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("R5/Smap Direct Draws", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("R5/Smap SetElement Calls", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("R5/Smap Demand Draws", PlotFormat::Number, false, true, 0);
-			PROF_PLOT_CONFIG("R5/Smap Demand Touches", PlotFormat::Number, false, true, 0);
 		}
 
 		const vkGpuProfiler::FrameCounters c = vkGpuProfiler::TakeFrameCounters();
 		const u64 staging_uploaded = HWVK.StagingTakeAcquiredBytes();
-		u64 desc_pushed = 0, desc_baseline = 0, desc_calls = 0;
-		r5_vk_take_desc_push_diag(desc_pushed, desc_baseline, desc_calls);
-		u64 memo_pipe_hits = 0, memo_pipe_full = 0, memo_dyn_hits = 0, memo_dyn_full = 0;
-		r5_vk_take_prepare_memo_diag(memo_pipe_hits, memo_pipe_full, memo_dyn_hits, memo_dyn_full);
-		u64 smap_direct = 0, smap_set_element = 0, smap_demand_draws = 0, smap_demand_touches = 0;
-		r5_smap_take_hoist_diag(smap_direct, smap_set_element, smap_demand_draws, smap_demand_touches);
 		const R5_ConstantSwitchCounters cs = r5_take_constant_switch_counters();
 		const R5_DrawCacheDiag draw_cache = r5_vk_take_draw_cache_diag();
 		r5_draw_timer_frame(xrProfiler::IsConnected());
@@ -1451,31 +1415,12 @@ public:
 		PROF_PLOT("VK/Undefined Transitions", c.undefined_transitions);
 		const u64 total_desc = c.desc_push_none + c.desc_push_buffers + c.desc_push_all;
 		PROF_PLOT_F("VK/Descriptor Push Skipped %", total_desc ? 100.0 * double(c.desc_push_none) / double(total_desc) : 0.0);
-		//	Narrowed buffer pushes: Baseline is what a whole-leading-run push would have written on the same draws.
-		PROF_PLOT("VK/Desc Buffer Writes Pushed", desc_pushed);
-		PROF_PLOT("VK/Desc Buffer Writes Baseline", desc_baseline);
-		PROF_PLOT("VK/Desc Buffer Push Calls", desc_calls);
-		//	PrepareDrawVK memo: Full should track pass runs, Hits the draws inside them.
-		PROF_PLOT("VK/Prepare Pipe Memo Hits", memo_pipe_hits);
-		PROF_PLOT("VK/Prepare Pipe Full", memo_pipe_full);
-		PROF_PLOT("VK/Prepare Dyn Memo Hits", memo_dyn_hits);
-		PROF_PLOT("VK/Prepare Dyn Full", memo_dyn_full);
-		//	Caches behind the memo. Evictions alone argue for more ways: a first use is also a miss.
+		//	The caches behind the PrepareDrawVK memo.
 		PROF_PLOT("VK/PSO L1 Misses", draw_cache.l1_misses);
 		PROF_PLOT("VK/Desc Way Switches", draw_cache.way_switches);
 		PROF_PLOT("VK/Desc Way Misses", draw_cache.way_misses);
-		PROF_PLOT("VK/Desc Way Evictions", draw_cache.way_evictions);
-		PROF_PLOT("VK/Desc Partial Walks", draw_cache.partial_walks);
-		//	set_Constants: Skipped is the table walk saved by the plan.
 		PROF_PLOT("R5/Constant Table Switches", cs.switches);
 		PROF_PLOT("R5/Constant Handlers Run", cs.handlers_run);
-		PROF_PLOT("R5/Constant Entries Skipped", cs.entries_skipped);
-		PROF_PLOT("R5/Constant Plan Builds", cs.plan_builds);
-		//	Shadow caster loops: draws vs set_Element actually issued, stamps vs touches actually issued.
-		PROF_PLOT("R5/Smap Direct Draws", smap_direct);
-		PROF_PLOT("R5/Smap SetElement Calls", smap_set_element);
-		PROF_PLOT("R5/Smap Demand Draws", smap_demand_draws);
-		PROF_PLOT("R5/Smap Demand Touches", smap_demand_touches);
 
 		// Constant ring. End() runs before the next frame's OnFrameBegin resets the cursor, so cursor and spill_used
 		// still hold this frame's fill. The two plots add up to it. Constants is everything but instanced blades: uniform
@@ -1484,7 +1429,6 @@ public:
 		const u64 ring_used = ConstantRingVK.cursor + ConstantRingVK.spill_used;
 		PROF_PLOT_MEM("VK/Ring Grass Reserved", ring_grass);
 		PROF_PLOT_MEM("VK/Ring Constants", ring_used > ring_grass ? ring_used - ring_grass : 0);
-		PROF_PLOT_MEM("VK/ConstantRing Slice", ConstantRingVK.slice_size);
 		PROF_PLOT_MEM("VK/ConstantRing Spill", ConstantRingVK.spill_used);
 
 		// Light and shadow load, written once per scene frame by phase_accumulate. Point/Spot count lights
@@ -1530,22 +1474,6 @@ public:
 		s_promotions = rt.promotions;
 		s_demotions = rt.demotions;
 		PROF_PLOT("VK/Residency Emergency Evictions", c.emergency_evictions);
-
-		// Frame pacing (ms)
-		const double to_ms = 1000.0 / double(CPU::qpc_freq);
-		PROF_PLOT_F("VK/Wait (ms)", double(FrameLoopVK.edge_wait) * to_ms);
-		PROF_PLOT_F("VK/Submit (ms)", double(FrameLoopVK.edge_submit) * to_ms);
-		if (!offscreen)
-		{
-			PROF_PLOT_F("VK/Acquire (ms)", double(FrameLoopVK.edge_acquire) * to_ms);
-		}
-		VK_FrameLoop::PresentPlot present_plot;
-		if (FrameLoopVK.TakePresentPlot(present_plot))
-		{
-			const double to_us = 1000000.0 / double(CPU::qpc_freq);
-			PROF_PLOT_F("VK/Present Wait (us)", double(present_plot.wait_ticks) * to_us);
-			PROF_PLOT_F("VK/Present CPU (us)", double(present_plot.cpu_ticks) * to_us);
-		}
 	}
 #endif
 
@@ -1595,7 +1523,7 @@ public:
 			gpu_timeline::frame_presented();
 #if XR_PROFILER_ENABLED
 		if (submitted)
-			PlotFrameTelemetry(0 != was_offscreen);
+			PlotFrameTelemetry();
 #endif
 		const BOOL mirror_submitted = submitted && !was_offscreen;
 		r5_screenshot_mirror_commit(mirror_submitted);
