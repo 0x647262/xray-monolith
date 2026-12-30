@@ -1200,22 +1200,14 @@ void CRenderTarget::phase_volumetric_sun()
 		}))
 		return;
 
-	//	Without ssfx_core R4 draws every cascade into one shared map and reduces it after each, so
-	//	the far cascade's shafts (accum_direct_volumetric runs right after the far cascade) read a
-	//	reduction of the FAR map. This renderer keeps three maps and reduced the near one, so the
-	//	reduction the body samples would not describe the map it is paired with: redo it from the far
-	//	map (every other reader of the reduction has already run). With ssfx_core R4's reduction comes
-	//	from cascade 0 and is paired with the far map, as here, so nothing changes. All maps share one
-	//	size without ssfx_core, so the reduction target fits.
-	if (!RImplementation.o.ssfx_core && m_smap_minmax_generated && VK_NULL_HANDLE != g_vol_sun_minmax.ps &&
-	    g_r5_minmax.tex[R5_MINMAX_FAR])
+	//	The march samples the far map, so its min/max body needs a reduction of that map. The target
+	//	holds the near cascade's, whose readers have all run, and is rebuilt from the far one here.
+	//	Only a frame whose near reduction was built has the pipeline ready and a far map the target
+	//	can cover (phase_smap_minmax_build).
+	const bool minmax = m_smap_minmax_generated && VK_NULL_HANDLE != g_vol_sun_minmax.ps;
+	if (minmax)
 		r5_minmax_reduce(rt_smap_minmax, g_r5_minmax.tex[R5_MINMAX_FAR]);
-
-	//	Variant selection: the min/max body has something to read only on a frame whose reduction
-	//	was built.
-	R5VolSunPass& pass = (m_smap_minmax_generated && VK_NULL_HANDLE != g_vol_sun_minmax.ps)
-	                         ? g_vol_sun_minmax
-	                         : g_vol_sun;
+	R5VolSunPass& pass = minmax ? g_vol_sun_minmax : g_vol_sun;
 	const bool mounted_combine =
 	    m_ssfxvolcombine_ready && m_ssfxvol_active_frame == Device.dwFrame;
 	//	One selection, used by both the bind here and the evidence lane's target_rt field below, so

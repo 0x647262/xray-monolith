@@ -628,9 +628,8 @@ void r5_transfer_blit(VkCommandBuffer cmd, const r5_blit_side& src, const r5_bli
 }
 
 //	R4 caches the resolved mode once at options-derive time, so a console change to r3_minmax_sm
-//	needs a vid_restart. It is recomputed live here, but its only observable consumer is the
-//	target creation gate in Create(), which runs at the same vid_restart-only cadence, so the
-//	observable behaviour (mode changes need a restart) is the same.
+//	needs a vid_restart. It is recomputed live here. Turning it on still needs the restart, because
+//	Create() makes the target only when the mode is not off; turning it off takes effect at once.
 u32 r5_minmax_sm_mode()
 {
 	u32 mode = ps_r3_minmax_sm;
@@ -851,14 +850,14 @@ void CRenderTarget::create_shadow_maps()
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK targets: shadow cascade %u (%ux%u) failed", c, size, size);
 	}
 
-	//	Quarter-res R32F reduction of the near cascade's raw depth, R4's rt_smap_depth_minmax
-	//	(r4_rendertarget.cpp: created only if o.dx10_minmax_sm, size/4 x size/4, D3DFMT_R32F). Gated
-	//	the same way, r5_minmax_sm_mode() != MMSM_OFF, so a GPU/settings combination that resolves the
-	//	mode off never allocates it; as in R4, flipping the mode needs a target rebuild (vid_restart)
-	//	to take effect.
+	//	R32F reduction of a cascade's raw depth, R4's rt_smap_depth_minmax. A quarter of o.smapsize
+	//	whatever the cascades' own sizes are: the mounted reduction and min/max bodies turn pixels and
+	//	UVs into texels with SMAP_size / 4. Created only if r5_minmax_sm_mode() != MMSM_OFF, so a
+	//	GPU/settings combination that resolves the mode off never allocates it; switching the mode on
+	//	needs a target rebuild (vid_restart).
 	if (r5_rt_has_image(rt_smap[0]) && CRender::MMSM_OFF != r5_minmax_sm_mode())
 	{
-		const u32 mm_size = _max(SmapCascadeSize(0) / 4, 1u);
+		const u32 mm_size = RImplementation.o.smapsize / 4;
 		//	R4's own registry name (r2_RT_smap_depth_minmax), not a private
 		//	"$user$smap_minmax": anything that resolves the min/max map by
 		//	name - mounted shaders, scripted blenders - looks up R4's alias.

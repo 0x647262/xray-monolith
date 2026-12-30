@@ -583,11 +583,11 @@ void CRender::render_sun_shadows()
 	//	The near cascade (rt_smap[0]) render_scene_smap just produced is already this frame's real depth
 	//	here, satisfying the reduction's one producer-side requirement. Built ahead of phase_accumulate's
 	//	sun_accum (which selects the minmax shader variant per cascade) and ahead of
-	//	phase_composite/phase_volumetric_sun, so every same-frame consumer of m_smap_minmax_generated
-	//	observes THIS frame's reduction. phase_smap_minmax_build opens its own RT scope (rt_smap_minmax, via
-	//	r5_set_single_RT) and does not restore the previous attachments itself, so the explicit
-	//	rt_Color/rt_Depth set_RT/set_ZB block below is what replaces that scope with the real destination
-	//	for everything that follows.
+	//	phase_volumetric_sun (which rebuilds the target from the far map), so every same-frame consumer of
+	//	m_smap_minmax_generated sees THIS frame's decision. phase_smap_minmax_build opens its own RT scope
+	//	(rt_smap_minmax, via r5_set_single_RT) and does not restore the previous attachments itself, so the
+	//	explicit rt_Color/rt_Depth set_RT/set_ZB block below is what replaces that scope with the real
+	//	destination for everything that follows.
 	Target->phase_smap_minmax_build();
 
 	//	Hand the following passes rt_Color alone at slot 0, not the G-buffer set: the other three attachments

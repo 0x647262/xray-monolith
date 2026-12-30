@@ -248,11 +248,11 @@ public:
 	//	ps_ssfx_shadow_cascades (R_sun.cpp; 20/40/160 m by default).
 	ref_rt rt_smap[R5_SMAP_CASCADES];
 
-	//	Quarter-res R32F minmax reduction of rt_smap[0]'s raw depth (R4's rt_smap_depth_minmax), built
-	//	once per frame by phase_smap_minmax_build when r5_minmax_sm_mode()/
-	//	r5_use_minmax_sm_this_frame() resolve on, and sampled by the minmax variants of the near-cascade
-	//	sun accumulation and of the volumetric sun march. Created only when the mode is not OFF at
-	//	Create() time; a target without an image means the feature is off for the session.
+	//	R32F minmax reduction of a cascade's raw depth (R4's rt_smap_depth_minmax), a quarter of
+	//	o.smapsize on a side. phase_smap_minmax_build fills it from rt_smap[0] for the minmax variant of
+	//	the near-cascade sun accumulation, then phase_volumetric_sun from the far map for its own minmax
+	//	variant. Created only when the mode is not OFF at Create() time; a target without an image means
+	//	the feature is off for the session.
 	ref_rt rt_smap_minmax;
 
 
@@ -1180,8 +1180,8 @@ private:
 	BOOL m_minmax_failed = FALSE;
 	//	Set by phase_smap_minmax_build every frame it runs (early-outs included); the sun
 	//	accumulation and the volumetric sun read it to select their minmax variants. FALSE whenever
-	//	rt_smap_minmax has no image or this frame's r5_use_minmax_sm_this_frame() resolves off, so
-	//	they then take the fixed 4-tap path (the off-by-default parity requirement).
+	//	rt_smap_minmax has no image, this frame's r5_use_minmax_sm_this_frame() resolves off or a sun
+	//	map is too wide for the reduction, so they then take their plain variants.
 	BOOL m_smap_minmax_generated = FALSE;
 	BOOL rain_init();
 	BOOL m_rain_ready = FALSE;

@@ -134,7 +134,7 @@ const Fmatrix& r5_sun_clouds_xform(bool advance)
 
 //	The min/max shadow reduction pass: its own pipeline, reflection, resource list and lifecycle.
 //	List [R5_MINMAX_FAR] is the same reduction's input bound to the far cascade, for the volumetric
-//	sun when the cascades are not ssfx_core-sized (see phase_volumetric_sun).
+//	sun, which marches that map (see phase_volumetric_sun).
 R5Pass<STextureList*[2]> g_r5_minmax;
 //	The mounted two-coordinate vertex stub this element pairs with declares a real vertex
 //	stream (36-byte stride), so the pass needs R4's quad geometry beside it.
@@ -177,8 +177,8 @@ static bool r5_use_minmax_sm_this_frame(u32 mode)
 
 
 //////////////////////////////////////////////////////////////////////////
-//	Pairs the mounted min/max reduction body with the mounted two-coordinate vertex stub and binds
-//	the near cascade's raw depth as its only input, lazily on first use.
+//	Pairs the mounted min/max reduction body with the mounted two-coordinate vertex stub and builds
+//	one input list each for the near and the far cascade's raw depth, lazily on first use.
 //
 //	The body reduces that depth to one value per quarter-resolution texel: a fitted-plane depth
 //	when every gathered quad agrees on one plane, else a negative sentinel the cheap-reject
@@ -225,7 +225,7 @@ BOOL CRenderTarget::minmax_init()
 	r5_bind_tex(*g_r5_minmax.tex[R5_MINMAX_FAR], *C, rt_smap[R5_SMAP_CASCADES - 1]->pTexture);
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK minmax SM: ready (%ux%u)",
-	    SmapCascadeSize(0) / 4, SmapCascadeSize(0) / 4);
+	    rt_smap_minmax->dwWidth, rt_smap_minmax->dwHeight);
 	return TRUE;
 }
 
@@ -280,10 +280,16 @@ void CRenderTarget::phase_smap_minmax_build()
 		return;
 	if (!r5_use_minmax_sm_this_frame(r5_minmax_sm_mode()))
 		return;
+	//	One texel of the quarter-o.smapsize target reads six map texels across, so a map wider than
+	//	1.5 times o.smapsize is left with unread gaps. The volumetric march reduces the far map into
+	//	the same target and follows this decision.
+	const u32 widest = _max(SmapCascadeSize(0), SmapCascadeSize(R5_SMAP_CASCADES - 1));
+	if (widest * 2 > RImplementation.o.smapsize * 3)
+		return;
 	if (!r5_stage_ensure(m_minmax_ready, m_minmax_failed, [&] { return minmax_init(); },
 		[&]
 		{
-			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK minmax SM: setup failed, near cascade stays on the fixed 4-tap path");
+			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK minmax SM: setup failed, near cascade and shafts stay on their plain variants");
 		}))
 		return;
 
