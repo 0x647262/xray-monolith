@@ -5,7 +5,8 @@
 //
 // Write semantics are byte-identical to dx10ConstantBuffer_impl.h: the same row-major matrix expansion, the
 // same treatment of R_constant_load::index as a byte offset (not a register index), the same partial write for
-// float2/float3. A divergence lands constants in the wrong slot with no validation error to point at it.
+// float2/float3, the same stop at the declared size of an array. A divergence lands constants in the wrong slot
+// with no validation error to point at it.
 
 #pragma once
 
@@ -65,11 +66,11 @@ public:
         // reflected with size 0 writes nothing.
     void set_bytes(R_constant* C, R_constant_load& L, const void* data, u32 bytes);
 
-        // Writes row_count consecutive float4 elements from element `e`, byte-identical to row_count calls of
-        // seta(C, L, e + i, rows[i]): the same first row offset (L.index + 16*e), rows dropped one at a time once
-        // they would leave the block (the shared overflow log fires once), and a single Access() for the rows that fit.
+        // Writes row_count consecutive float4 elements from element `e` in one write: the same bytes as row_count calls
+        // of seta(C, L, e + i, rows[i]).
     void seta_rows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count);
 
+        // Null when DataSize is larger than the declared constant or would leave the block.
     void* AccessDirect(R_constant_load& L, u32 DataSize);
 
 private:
@@ -80,6 +81,13 @@ private:
         // Stores `bytes` at `offset`; raises the dirty flag only when they differ from the shadow's bytes inside the
         // bound block.
     void Write(u32 offset, const void* src, u32 bytes, LPCSTR who);
+
+        // Writes `count` elements of `stride` bytes from element `e` of the array `L`, cut at its declared size: an
+        // element past it is dropped, and the last element of a narrower array takes only the bytes it owns.
+    void WriteArray(const R_constant_load& L, u32 e, u32 stride, u32 count, const void* src, LPCSTR who);
+
+        // One log line per shadow for a refused write.
+    void LogRefused(u32 offset, u32 extent, LPCSTR who);
 
     xr_vector<u8>   m_data;
     u32             m_size = 0;

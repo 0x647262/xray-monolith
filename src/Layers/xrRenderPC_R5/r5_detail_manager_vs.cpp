@@ -1287,8 +1287,8 @@ void draw_detail_instanced(DetailDumpDraw& dump, CDetail& Object, const R_consta
 	});
 }
 
-//	The draw of a pass that reads `array`: the blades go out in batches of up to hw_BatchSize from the batched vertex
-//	buffer, from vOffset and iOffset, this object's part of it.
+//	The draw of a pass that reads `array`: the blades go out in batches of up to hw_BatchSize, or fewer when the shader
+//	declares shorter arrays, from the batched vertex buffer, from vOffset and iOffset, this object's part of it.
 void draw_detail_batched(CDetailManager& dm, DetailDumpDraw& dump, const ShaderElement& E, CDetail& Object,
                          const VisibleSlotList& vis, u32 vOffset, u32 iOffset, DetailBatchDemand& demand)
 {
@@ -1303,13 +1303,6 @@ void draw_detail_batched(CDetailManager& dm, DetailDumpDraw& dump, const ShaderE
 					//	ring memory that changes at every batch flush and are re-fetched through these.
 	R_constant* const C_exdata = RCache.get_c(dump.names.exdata);
 	R_constant* const C_array = RCache.get_c(dump.names.array);
-	Fvector4* c_ExData = 0;
-	{
-		void* pExtraData;
-		RCache.get_ConstantDirect(C_exdata, dm.hw_BatchSize * sizeof(Fvector4), &pExtraData, 0, 0);
-		c_ExData = (Fvector4*)pExtraData;
-	}
-	const bool have_exdata = (0 != c_ExData);
 
 	//	The vertex buffer's blade index was built for one `array` layout (hw_Load_Geom, from details\set). A pass
 	//	whose shader declares the other one would read its neighbours' rows as its own transform, so it is skipped
@@ -1328,7 +1321,26 @@ void draw_detail_batched(CDetailManager& dm, DetailDumpDraw& dump, const ShaderE
 		}
 		return;
 	}
-	const u32 array_bytes = dm.hw_BatchSize * dm.hw_array_rows * sizeof(Fvector4);
+
+	//	A shader pack can declare arrays shorter than a full batch, and a request past the declared size is refused.
+	const u32 blade_bytes = dm.hw_array_rows * sizeof(Fvector4);
+	u32 capacity = dm.hw_BatchSize;
+	if (C_array)
+		capacity = _min(capacity, C_array->vs.size / blade_bytes);
+	if (C_exdata && C_exdata->vs.size)
+		capacity = _min(capacity, C_exdata->vs.size / u32(sizeof(Fvector4)));
+	if (!capacity)
+		return;
+	const u32 array_bytes = capacity * blade_bytes;
+	const u32 exdata_bytes = capacity * sizeof(Fvector4);
+
+	Fvector4* c_ExData = 0;
+	{
+		void* pExtraData;
+		RCache.get_ConstantDirect(C_exdata, exdata_bytes, &pExtraData, 0, 0);
+		c_ExData = (Fvector4*)pExtraData;
+	}
+	const bool have_exdata = (0 != c_ExData);
 
 					//	The per-instance transform array. A null here means the whole batch would draw at
 					//	the origin with a zero matrix, so there is nothing to salvage: skip the pass
@@ -1426,7 +1438,7 @@ void draw_detail_batched(CDetailManager& dm, DetailDumpDraw& dump, const ShaderE
 				                      Instance.alpha);
 
 			dwBatch++;
-			if (dwBatch == dm.hw_BatchSize)
+			if (dwBatch == capacity)
 			{
 				flush(dwBatch);
 
@@ -1447,8 +1459,7 @@ void draw_detail_batched(CDetailManager& dm, DetailDumpDraw& dump, const ShaderE
 				if (have_exdata)
 				{
 					void* pExtraData;
-					RCache.get_ConstantDirect(C_exdata, dm.hw_BatchSize * sizeof(Fvector4), &pExtraData, 0,
-					                          0);
+					RCache.get_ConstantDirect(C_exdata, exdata_bytes, &pExtraData, 0, 0);
 					c_ExData = (Fvector4*)pExtraData;
 				}
 			}

@@ -96,7 +96,7 @@ public:
 	//	Bulk float4-array write (CBackend::set_ca_rows): `row_count` elements
 	//	from element `e`, one shadow access per active stage. Byte-identical to
 	//	seta(C, e + i, rows[i]) per row, including dropping rows past the
-	//	reflected block (VK_ConstantBufferShadow::seta_rows).
+	//	declared constant (VK_ConstantBufferShadow::seta_rows).
 	ICF void seta_rows(R_constant* C, u32 e, const Fvector4* rows, u32 row_count)
 	{
 		if (C->destination & RC_dest_pixel) { GetCBuffer(C, BT_PixelBuffer).seta_rows(C, C->ps, e, rows, row_count); }

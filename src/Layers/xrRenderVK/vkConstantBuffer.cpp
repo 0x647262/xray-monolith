@@ -19,19 +19,23 @@ void VK_ConstantBufferShadow::Reserve(u32 bytes)
     m_changed = true;
 }
 
+void VK_ConstantBufferShadow::LogRefused(u32 offset, u32 extent, LPCSTR who)
+{
+    // One line per shadow: a mismatch fires thousands of times a frame.
+    if (m_overflow_logged)
+        return;
+    m_overflow_logged = true;
+    if (RenderDebug::Enabled())
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+        	"VK constants: '%s' writes %u..%u, past its declared size or the %u B block - dropped",
+            who ? who : "<unnamed>", offset, offset + extent, m_size);
+}
+
 void* VK_ConstantBufferShadow::Access(u32 offset, u32 extent, LPCSTR who)
 {
     if (offset + extent > m_size)
     {
-        // One line per shadow: a mismatch fires thousands of times a frame.
-        if (!m_overflow_logged)
-        {
-            m_overflow_logged = true;
-            if (RenderDebug::Enabled())
-                RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                	"VK constants: '%s' writes %u..%u, block is %u B - constant dropped",
-                    who ? who : "<unnamed>", offset, offset + extent, m_size);
-        }
+        LogRefused(offset, extent, who);
         return nullptr;
     }
     m_changed = true;
@@ -48,6 +52,18 @@ void VK_ConstantBufferShadow::Write(u32 offset, const void* src, u32 bytes, LPCS
         return;
     if (void* it = Access(offset, bytes, who))
         memcpy(it, src, bytes);
+}
+
+void VK_ConstantBufferShadow::WriteArray(const R_constant_load& L, u32 e, u32 stride, u32 count, const void* src,
+    LPCSTR who)
+{
+    const u32 first = stride * e;
+    const u32 bytes = stride * count;
+    //	An element that starts past the declared array would land in the next constant.
+    if (first + bytes - stride >= L.size)
+        LogRefused(u32(L.index) + first, bytes, who);
+    if (first < L.size)
+        Write(u32(L.index) + first, src, _min(bytes, L.size - first), who);
 }
 
 void VK_ConstantBufferShadow::set(R_constant* C, R_constant_load& L, const Fmatrix& A)
@@ -136,13 +152,12 @@ void VK_ConstantBufferShadow::seta(R_constant* C, R_constant_load& L, u32 e, con
         return;
     }
 
-    const u32 base = u32(L.index) + rows * lineSize * e;
     Fvector4 t[4];
     t[0].set(A._11, A._21, A._31, A._41);
     if (rows > 1) t[1].set(A._12, A._22, A._32, A._42);
     if (rows > 2) t[2].set(A._13, A._23, A._33, A._43);
     if (rows > 3) t[3].set(A._14, A._24, A._34, A._44);
-    Write(base, t, rows * lineSize, C->name.c_str());
+    WriteArray(L, e, rows * lineSize, 1, t, C->name.c_str());
 }
 
 void VK_ConstantBufferShadow::seta(R_constant* C, R_constant_load& L, u32 e, const Fvector4& A)
@@ -151,8 +166,7 @@ void VK_ConstantBufferShadow::seta(R_constant* C, R_constant_load& L, u32 e, con
     VERIFY(RC_1x4 == L.cls || RC_1x3 == L.cls || RC_1x2 == L.cls);
 
     // Array elements are one full float4 apart whatever the element's width, as in dx10ConstantBuffer_impl.h.
-    const u32 base = u32(L.index) + lineSize * e;
-    Write(base, &A, lineSize, C->name.c_str());
+    WriteArray(L, e, lineSize, 1, &A, C->name.c_str());
 }
 
 void VK_ConstantBufferShadow::set_bytes(R_constant* C, R_constant_load& L, const void* data, u32 bytes)
@@ -191,25 +205,16 @@ void VK_ConstantBufferShadow::seta_rows(R_constant* C, R_constant_load& L, u32 e
     VERIFY(RC_float == C->type);
     VERIFY(RC_1x4 == L.cls || RC_1x3 == L.cls || RC_1x2 == L.cls);
 
-    // Same arithmetic as seta(Fvector4): element `e` starts at L.index + 16*e.
-    const u32 base = u32(L.index) + lineSize * e;
-    //	Per-row overflow parity: the per-row path calls Access(base + 16*i, 16) per row and drops a row when
-    //	base + 16*(i+1) > m_size, so exactly the first max_rows rows land; rows are dropped from the tail only.
-    const u32 max_rows = (m_size > base) ? (m_size - base) / lineSize : 0;
-    const u32 n = (row_count < max_rows) ? row_count : max_rows;
-    if (n < row_count)
-    {
-        //	Row `n` is the first the per-row path would drop. Running it through Access() fires the once-per-shadow
-        //	overflow log as the per-row path does; it returns null, so nothing is written or marked changed.
-        Access(base + lineSize * n, lineSize, C->name.c_str());
-    }
-    if (!n)
-        return;
-
-    Write(base, rows, lineSize * n, C->name.c_str());
+    WriteArray(L, e, lineSize, row_count, rows, C->name.c_str());
 }
 
 void* VK_ConstantBufferShadow::AccessDirect(R_constant_load& L, u32 DataSize)
 {
+    //	A request larger than the declared constant would overwrite its neighbours.
+    if (DataSize > L.size)
+    {
+        LogRefused(u32(L.index), DataSize, "AccessDirect");
+        return nullptr;
+    }
     return Access(u32(L.index), DataSize, "AccessDirect");
 }
