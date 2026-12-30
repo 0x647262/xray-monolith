@@ -331,6 +331,8 @@ BOOL SchedulerLog = FALSE;
 extern ENGINE_API IGame_Level* g_pGameLevel;
 void CSheduler::ProcessStep()
 {
+    PROF_EVENT(PROF_CAT(GameLogic));
+
     // Normal priority
     u32 dwTime = Device.dwTimeGlobal;
     static xr_vector<Item> ItemsBatch;
@@ -535,7 +537,7 @@ void CSheduler::UpdateDeferred()
 {
     PROF_EVENT(PROF_CAT(GameLogic));
 
-    PROF_TAG("Scheduler budget ms", Device.dwPrecacheFrame ? 0.f : psShedulerCurrent);
+    PROF_TEXT_F("Scheduler budget: %.2f ms", Device.dwPrecacheFrame ? 0.f : psShedulerCurrent);
     cycles_start = CPU::QPC();
     // Keep the adaptive target's fractional milliseconds when converting to ticks.
     cycles_limit = cycles_start + u64(double(CPU::qpc_freq) * psShedulerCurrent / 1000.0 + 0.5);
