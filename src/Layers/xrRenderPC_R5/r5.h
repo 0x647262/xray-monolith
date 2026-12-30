@@ -116,7 +116,6 @@ struct R5_ShaderOptions
 	u32 dx10_msaa_alphatest = 0;
 
 	BOOL dx10_sm4_1 = FALSE, sm_5 = FALSE;
-	u32 dx10_minmax_sm = 0;
 	BOOL vendor_amd = FALSE, vendor_nvidia = FALSE;
 
 	// file-probe feature flags, as R4 derives them. Engine-side pass gates,
@@ -206,6 +205,9 @@ struct R5SmapRect
 //	frame.
 u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
                          const Fvector& direction, float cone, u32 slot);
+
+//	r3_minmax_sm with autodetect resolved for this device and these settings (CRender::MMSM_*).
+u32 r5_minmax_sm_mode();
 
 class CRender : public IRender_interface, public IDSGraphManager, public pureFrame
 {

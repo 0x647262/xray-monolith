@@ -219,36 +219,6 @@ static void r5_probe_msaa_and_hdr10(R5_ShaderOptions& o)
 	r5_report_unsupported_msaa();
 }
 
-static void r5_probe_minmax_sm(R5_ShaderOptions& o)
-{
-	// min/max shadow map: derived from the cvar as R4 does. The render targets and the sun passes resolve the same cvar through
-	// r5_minmax_sm_mode() (r5_rendertarget.cpp), which this assignment must stay in lockstep with (same cvar, same vendor split).
-	// This field's effect here is the USE_MINMAX_SM shader define: with it derived, deployed corpus shaders compile the same
-	// minmax arms they compile on R4.
-	// A corpus shader taking a USE_MINMAX_SM arm outside the composite pass finds s_smap_minmax unbound there and reads the
-	// transparent-black stand-in, the same reflection-gated degrade every other optional slot takes.
-	o.dx10_minmax_sm = ps_r3_minmax_sm;
-	if (o.dx10_minmax_sm == CRender::MMSM_AUTODETECT)
-	{
-		o.dx10_minmax_sm = CRender::MMSM_OFF;
-		const u32 vendor = HWVK.physical_device_props.vendorID;
-		if (0x1002 == vendor) // AMD
-		{
-			if (ps_r_sun_quality >= 3)
-				o.dx10_minmax_sm = CRender::MMSM_AUTO;
-			else if (ps_r_sun_shafts >= 2)
-				o.dx10_minmax_sm = CRender::MMSM_AUTODETECT;
-		}
-		else if (0x10DE == vendor) // NVIDIA
-		{
-			if (ps_r_sun_shafts >= 2)
-				o.dx10_minmax_sm = CRender::MMSM_AUTODETECT;
-		}
-		//	R4 also sets o.dx10_minmax_sm_screenarea_threshold here; R5's frame gate (r5_use_minmax_sm_this_frame,
-		//	r5_rendertarget_sun.cpp) resolves the same per-vendor threshold locally.
-	}
-}
-
 static void r5_probe_ssfx(R5_ShaderOptions& o)
 {
 	// SSFX feature probes: file existence, as R4 probes. These gate engine-side passes; none is emitted as a preprocessor define.
@@ -282,11 +252,12 @@ static void r5_probe_ssfx(R5_ShaderOptions& o)
 //	One-time dump of what the probes resolved.
 static void r5_log_shader_options(const R5_ShaderOptions& o, u32 vendor)
 {
+	const u32 minmax_mode = r5_minmax_sm_mode();
 	RendererLog(ELogCategory::Device, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    "VK: shader options: smap %u, msaa 0, ssao %u (hbao %u hdao %u), minmax_sm %u, tess %u, vendor %04X, "
 	    "dx11_hdr10 = %u",
 	    o.smapsize, ps_r_ssao,
-	    o.ssao_hbao, o.ssao_hdao, o.dx10_minmax_sm, o.dx11_enable_tessellation, vendor, o.dx11_hdr10);
+	    o.ssao_hbao, o.ssao_hdao, minmax_mode, o.dx11_enable_tessellation, vendor, o.dx11_hdr10);
 	//	`branches` and `blood` are part of this census because `branches` is not cosmetic: it is the capability gate in the shared
 	//	Blender_tree (`oBlend.value && RImplementation.o.ssfx_branches`) that swaps a tree's shader to the `tree_branch` variant.
 	//	That variant's pixel shader writes the flora G-buffer sentinel as a hardcoded constant, where the plain variant writes
@@ -309,21 +280,21 @@ static void r5_log_shader_options(const R5_ShaderOptions& o, u32 vendor)
 	//	shadow-map format per vendor (D32F on AMD), R5 picks one device-verified depth-stencil format for the whole renderer (see
 	//	HWVK.depth_stencil_format).
 	{
-		//	Resolved value first, unconditionally: r3_minmax_sm set to anything other than AUTODETECT is copied straight into
-		//	o.dx10_minmax_sm above and the vendor block never runs, so deriving the name inside a vendor branch would report "off" for a
-		//	forced ON. Same ladder, wording and order as R4's.
-		LPCSTR minmax_name = (CRender::MMSM_AUTO == o.dx10_minmax_sm)         ? "auto"
-		                     : (CRender::MMSM_AUTODETECT == o.dx10_minmax_sm) ? "autodetect"
-		                     : (CRender::MMSM_ON == o.dx10_minmax_sm)         ? "on"
-		                                                                      : "off";
+		//	Resolved value first, unconditionally: r3_minmax_sm set to anything other than AUTODETECT is the mode itself and
+		//	no vendor arm runs, so deriving the name inside a vendor branch would report "off" for a forced ON. Same ladder,
+		//	wording and order as R4's.
+		LPCSTR minmax_name = (CRender::MMSM_AUTO == minmax_mode)         ? "auto"
+		                     : (CRender::MMSM_AUTODETECT == minmax_mode) ? "autodetect"
+		                     : (CRender::MMSM_ON == minmax_mode)         ? "on"
+		                                                                 : "off";
 		LPCSTR minmax_why;
 		if (CRender::MMSM_AUTODETECT != ps_r3_minmax_sm)
 			minmax_why = "forced by r3_minmax_sm, no vendor arm consulted";
 		else if (!o.vendor_amd && !o.vendor_nvidia)
 			minmax_why = "no vendor arm - neither AMD nor NVIDIA";
-		else if (CRender::MMSM_AUTO == o.dx10_minmax_sm)
+		else if (CRender::MMSM_AUTO == minmax_mode)
 			minmax_why = "amd, r2_sun_quality>=3";
-		else if (CRender::MMSM_AUTODETECT == o.dx10_minmax_sm)
+		else if (CRender::MMSM_AUTODETECT == minmax_mode)
 			minmax_why = "r2_sunshafts_quality>=2, screen-area gated per frame";
 		else
 			minmax_why = "vendor arm present but console settings below threshold";
@@ -359,7 +330,6 @@ void r5_setup_shader_options()
 	const u32 vendor = r5_probe_device_caps(o);
 	r5_probe_ssao(o);
 	r5_probe_msaa_and_hdr10(o);
-	r5_probe_minmax_sm(o);
 
 	//	R4's o.dx11_enable_tessellation pattern (feature level >= 11_0 && ps_r2_ls_flags_ext.test(R2FLAGEXT_ENABLE_TESSELLATION)).
 	//	VK has no feature-level ladder, so the capability check is HWVK.has_tessellation, probed via vkGetPhysicalDeviceFeatures at
@@ -419,7 +389,6 @@ void r5_build_shader_defines(xr_vector<std::pair<shared_str, shared_str>>& defin
 	s.vendor_nvidia = !!o.vendor_nvidia;
 	s.sm_4_1 = !!o.dx10_sm4_1;
 	s.sm_5 = !!o.sm_5;
-	s.minmax_sm = o.dx10_minmax_sm != 0;
 
 	s.ssfx_rain_quality = ps_ssfx_rain_1.w;
 	s.ssfx_int_grass = ps_ssfx_grass_interactive.y;

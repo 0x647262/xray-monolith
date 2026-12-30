@@ -31,7 +31,7 @@ struct R5_ShaderDefineSettings
 	bool reflections = false;
 	unsigned smaa_quality = 0;
 	bool vendor_amd = false, vendor_nvidia = false;
-	bool sm_4_1 = false, sm_5 = false, minmax_sm = false;
+	bool sm_4_1 = false, sm_5 = false;
 
 	float ssfx_rain_quality = 0, ssfx_int_grass = 0;
 	int ssfx_ssr_quality = 0;
@@ -148,7 +148,6 @@ void r5_emit_shader_defines(const R5_ShaderDefineSettings& s, Add&& add)
 	// --- shader model
 	flag(s.sm_4_1, "SM_4_1");
 	flag(s.sm_5, "SM_5");
-	flag(s.minmax_sm, "USE_MINMAX_SM");
 
 	// --- SSFX quality values, all console-driven, R4's block
 	auto ssfx_val = [&](const char* name, unsigned char v) { value(name, v); };

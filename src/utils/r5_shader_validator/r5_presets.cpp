@@ -65,12 +65,10 @@ namespace r5v
     }
 
     // What the console variables' built-in defaults add on top of EngineBase() or change in it, on NVIDIA.
-    // AMD differs by its vendor define alone. r3_minmax_sm autodetect with sun shafts at 2 turns the min/max
-    // shadow map arms on for both. Any other vendor gets no vendor define and keeps those arms off.
+    // AMD differs by its vendor define alone. Any other vendor gets no vendor define.
     static void EngineDefaults(R5_ShaderDefineSettings& s)
     {
         s.sun_quality = 1;
-        s.minmax_sm = true;
         s.ssfx_rain_quality = 2;
         s.ssfx_ssr_quality = 0;
         s.ssfx_water_quality = 1;
@@ -138,7 +136,6 @@ namespace r5v
         engine.defines = Emit(defaults);
 
         defaults.vendor_nvidia = false;
-        defaults.minmax_sm = false;
         Preset intel;
         intel.name = "engine-default-intel";
         intel.defines = Emit(defaults);

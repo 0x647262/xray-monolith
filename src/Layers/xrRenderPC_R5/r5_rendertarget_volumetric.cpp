@@ -1051,8 +1051,8 @@ void CRenderTarget::accum_light_volumetric(R5AccumFrame& af, R5AccumLight& al, C
 //	compiles its own vertex module so its vertex reflection lands in its own table.
 using R5VolSunPass = R5Pass<>;
 static R5VolSunPass g_vol_sun;
-//	Optional. When it fails to stand up the pass runs the plain variant every frame. The stock file only
-//	defines USE_MINMAX_SM and includes the plain one, which gets that define with r3_minmax_sm on anyway.
+//	Optional. When it fails to stand up the pass runs the plain variant every frame. The stock file
+//	defines USE_MINMAX_SM and includes the plain one.
 static R5VolSunPass g_vol_sun_minmax;
 //	The screen quad, over the shared dynamic vertex stream and quad index buffer. Declared POSITION
 //	rather than a transformed-position usage: that is the input the corpus vertex body takes, and the

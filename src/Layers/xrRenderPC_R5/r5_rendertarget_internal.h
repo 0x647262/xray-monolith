@@ -158,7 +158,6 @@ SVS* r5_fullscreen_vs();
 const ref_texture& r5_white_texture();
 const ref_texture& r5_black_texture();
 void r5_transfer_blit(VkCommandBuffer cmd, const r5_blit_side& src, const r5_blit_side& dst);
-u32 r5_minmax_sm_mode();
 SVS* r5_corpus_vs(LPCSTR vs_name, LPCSTR debug_name, R_constant_table& table,
 	SVS* reuse = nullptr);
 
