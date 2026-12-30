@@ -32,6 +32,7 @@
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"
+#include "../xrRenderVK/vkSH_Texture.h" // r5_texture_admit_reload_if_due
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderPC_R4/r2_types.h"
 #include "r5_fluid.h"
@@ -2551,6 +2552,18 @@ BOOL CRenderTarget::pp_begin()
 	return TRUE;
 }
 
+//	Whether a colour map has an image to sample. Makes the image of a map still held in RAM, as a bind does. The pass
+//	that would bind a map may not run without it, so a missing one is asked for here.
+static bool r5_cm_has_image(const ref_texture& map)
+{
+	if (!map)
+		return false;
+	if (map->surface_get_for_bind())
+		return true;
+	r5_texture_admit_reload_if_due(map._get());
+	return false;
+}
+
 void CRenderTarget::phase_pp()
 {
 	if (!m_pp_active)
@@ -2611,8 +2624,11 @@ void CRenderTarget::phase_pp()
 	//	Pick R4's E[4] element only when armed (its u_need_CM threshold) and refresh its two
 	//	grad entries from whatever cm_tex0/cm_tex1 currently resolve to: ping-ponging the pointer is what makes
 	//	CBackend::set_Textures see a real change (see g_ppcm.tex). A null g_ppcm.ps means the element never compiled, so
-	//	the plain arm runs and the colour map is absent.
-	const bool cm_armed = r5_pp.cm_influence > 0.001f && VK_NULL_HANDLE != g_ppcm.ps;
+	//	the plain arm runs and the colour map is absent, as it does while neither map has an image.
+	const bool cm_wanted = r5_pp.cm_influence > 0.001f && VK_NULL_HANDLE != g_ppcm.ps;
+	const bool cm0 = cm_wanted && r5_cm_has_image(r5_pp.get_cm_tex0());
+	const bool cm1 = cm_wanted && r5_cm_has_image(r5_pp.get_cm_tex1());
+	const bool cm_armed = cm0 || cm1;
 	STextureList* pp_tex = g_pp_plain.tex;
 	if (cm_armed)
 	{
@@ -2668,7 +2684,9 @@ void CRenderTarget::phase_pp()
 	RCache.set_c("screen_res", _w, _h, 1.f / _w, 1.f / _h);
 	//	R4 uploads both unconditionally; c_colormap does not exist in the plain element's table, where set_c is a no-op.
 	RCache.set_c("c_brightness", r5_pp.color_add.x, r5_pp.color_add.y, r5_pp.color_add.z, 0.f);
-	RCache.set_c("c_colormap", r5_pp.cm_influence, r5_pp.cm_interpolate, 0.f, 0.f);
+	//	A map without an image samples black, so the other one takes the whole weight.
+	const float cm_interpolate = (cm0 && cm1) ? r5_pp.cm_interpolate : (cm1 ? 1.f : 0.f);
+	RCache.set_c("c_colormap", r5_pp.cm_influence, cm_interpolate, 0.f, 0.f);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 }
 
