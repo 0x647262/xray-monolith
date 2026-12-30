@@ -448,6 +448,75 @@ void CDetailManager::hw_Render(light* L)
 	RCache.set_CullMode(CULL_CCW);
 }
 
+// Returns the vertex shader rows of a bender array and how many the shader declares
+static Fvector4* bender_rows(shared_str& array, int& rows)
+{
+	R_constant* C = RCache.get_c(array);
+	rows = C ? int(C->vs.size / sizeof(Fvector4)) : 0;
+	if (!rows)
+		return nullptr;
+
+	void* data;
+	RCache.get_ConstantDirect(C, rows * sizeof(Fvector4), &data, 0, 0);
+	return static_cast<Fvector4*>(data);
+}
+
+void set_benders(shared_str& pos, shared_str& prev_pos)
+{
+	const IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
+	const int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
+	int rows;
+
+	if (Fvector4* c_grass = bender_rows(pos, rows))
+	{
+		// Add Player?
+		if (ps_ssfx_grass_interactive.x > 0)
+			c_grass[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
+		else
+			c_grass[0].set(0.0f, 0.0f, 0.0f, 0.0f);
+
+		for (int Bend = 1; Bend < _min(BendersQty, rows); Bend++)
+			c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
+
+		if (rows > 16)
+			c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
+
+		for (int Bend = 1; Bend < _min(BendersQty, rows - 16); Bend++)
+			c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
+	}
+
+	if (Fvector4* c_prev_grass = bender_rows(prev_pos, rows))
+	{
+		for (int Bend = 0; Bend < _min(BendersQty, rows); Bend++)
+			c_prev_grass[Bend].set(GData.prev_pos[Bend]);
+
+		for (int Bend = 0; Bend < _min(BendersQty, rows - 16); Bend++)
+			c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
+	}
+}
+
+void clear_unused_benders(shared_str& array)
+{
+	static int most = 0;
+	const int used = ps_ssfx_grass_interactive.y > 0 ? _min(16, ps_ssfx_grass_interactive.y + 1) : 0;
+	most = _max(most, used);
+	if (used == most)
+		return;
+
+	R_constant* C = RCache.get_c(array);
+	if (!C)
+		return;
+
+	// Old shaders declare 16 rows and have no directions
+	const bool has_directions = C->vs.size > 16 * sizeof(Fvector4);
+	for (int Bend = used; Bend < most; Bend++)
+	{
+		RCache.set_ca(C, Bend, 0.f, 0.f, 0.f, 0.f);
+		if (has_directions)
+			RCache.set_ca(C, Bend + 16, 0.f, 0.f, 0.f, 0.f);
+	}
+}
+
 //	Dedupe stamp: a (table, dump call) pair per table whose invariant set
 //	(dump parameters, xform, grass_align, benders) draw_detail_dump has already
 //	written during that call. Eight slots, round-robin; an evicted table only
@@ -1181,60 +1250,6 @@ void bind_detail_pass(ShaderElement* E, u32 iPass, DetailDumpNames& names)
 	}
 }
 
-void write_detail_bender_constants(DetailDumpNames& names)
-{
-	// Grass benders data
-	IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
-	Fvector4 player_pos = {0, 0, 0, 0};
-	int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
-
-	// Add Player?
-	if (ps_ssfx_grass_interactive.x > 0)
-		player_pos.set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
-
-	RCache.set_c(names.benders_setup, ps_ssfx_int_grass_params_1);
-
-	Fvector4* c_grass;
-	{
-		void* GrassData;
-		// Rows [0, 16 + BendersQty) are written, so ask for the whole 32-row array
-		// or a shorter declared block would pass the bounds check and be overrun.
-		RCache.get_ConstantDirect(names.benders_pos, 32 * sizeof(Fvector4), &GrassData, 0, 0);
-		c_grass = (Fvector4*)GrassData;
-	}
-
-	if (c_grass)
-	{
-		c_grass[0].set(player_pos);
-		c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
-
-		for (int Bend = 1; Bend < BendersQty; Bend++)
-		{
-			c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z,
-			                  GData.radius_curr[Bend]);
-			c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z,
-			                       GData.str[Bend]);
-		}
-	}
-
-	Fvector4* c_prev_grass;
-	{
-		void* prev_GrassData;
-		// Same 32-row request as benders_pos above.
-		RCache.get_ConstantDirect(names.benders_prevpos, 32 * sizeof(Fvector4), &prev_GrassData, 0, 0);
-		c_prev_grass = (Fvector4*)prev_GrassData;
-	}
-
-	if (c_prev_grass)
-	{
-		for (int Bend = 0; Bend < BendersQty; Bend++)
-		{
-			c_prev_grass[Bend].set(GData.prev_pos[Bend]);
-			c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
-		}
-	}
-}
-
 //	Writes the dump's constants into the bound table unless this dump already has.
 void write_detail_pass_constants(const DetailDumpDraw& dump)
 {
@@ -1265,10 +1280,15 @@ void write_detail_pass_constants(const DetailDumpDraw& dump)
 
 		RCache.set_c(names.wave_prev, k.prev_wave);
 		RCache.set_c(names.dir2D_prev, k.prev_wind);
-	}
 
-	if (write_invariants && ps_ssfx_grass_interactive.y > 0)
-		write_detail_bender_constants(dump.names);
+		if (ps_ssfx_grass_interactive.y > 0)
+		{
+			RCache.set_c(names.benders_setup, ps_ssfx_int_grass_params_1);
+			set_benders(names.benders_pos, names.benders_prevpos);
+		}
+		clear_unused_benders(names.benders_pos);
+		clear_unused_benders(names.benders_prevpos);
+	}
 }
 
 //	The draw of a pass that declares `detail_buffer`: the object's own mesh, instanced over its run of the block.

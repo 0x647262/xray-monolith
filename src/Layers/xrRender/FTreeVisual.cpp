@@ -285,51 +285,18 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
     //	The grass benders have the same invariants as the rest of this
     //	set (grass cvars, grass_shader_data and the camera only change in the
     //	update phase), so they are written with the invariant set - once per
-    //	table and frame - through the cached handles.
-    if (invariants_due && ps_ssfx_grass_interactive.y > 0)
+    //	table and frame.
+    if (invariants_due)
     {
-        cmd_list.set_c(H.h_benders_setup, ps_ssfx_int_grass_params_1);
-
-        // Grass benders data ( Player + Characters )
-        IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
-        Fvector4 player_pos = {0, 0, 0, 0};
-        int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
-
-        // Add Player?
-        if (ps_ssfx_grass_interactive.x > 0)
+        if (ps_ssfx_grass_interactive.y > 0)
         {
-            player_pos.set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
-        }
+            RCache.set_c(H.h_benders_setup, ps_ssfx_int_grass_params_1);
 
-        //	The loops below write rows [0, 16 + BendersQty), so the request
-        //	spans the whole 32-row array: a smaller one would let a block
-        //	declared shorter than that pass the bounds check and be overrun.
-        void* grass_data = nullptr;
-        cmd_list.get_ConstantDirect(c_c_BendersPos, 32 * sizeof(Fvector4), &grass_data, 0, 0);
-        Fvector4* c_grass = static_cast<Fvector4*>(grass_data);
-        if (c_grass)
-        {
-            c_grass[0].set(player_pos);
-            c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
-
-            for (int Bend = 1; Bend < BendersQty; Bend++)
-            {
-                c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
-                c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
-            }
+            // Grass benders data ( Player + Characters )
+            set_benders(cmd_list, c_c_BendersPos, c_c_PrevBendersPos);
         }
-
-        void* prev_grass_data = nullptr;
-        cmd_list.get_ConstantDirect(c_c_PrevBendersPos, 32 * sizeof(Fvector4), &prev_grass_data, 0, 0);
-        Fvector4* c_prevgrass = static_cast<Fvector4*>(prev_grass_data);
-        if (c_prevgrass)
-        {
-            for (int Bend = 0; Bend < BendersQty; Bend++)
-            {
-                c_prevgrass[Bend].set(GData.prev_pos[Bend]);
-                c_prevgrass[Bend + 16].set(GData.prev_dir[Bend]);
-            }
-        }
+        clear_unused_benders(c_c_BendersPos);
+        clear_unused_benders(c_c_PrevBendersPos);
     }
 #elif RENDER == R_R4
     const auto& benders = RImplementation.benders;
