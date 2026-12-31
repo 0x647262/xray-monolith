@@ -632,8 +632,9 @@ struct DetailBladeCull
 //	light_position unset and must not read it. Otherwise the pass fades by fade_distance: -1
 //	means by distance to light_position, anything else past fade_distance. The dx10 file's
 //	per-blade sector tests are the same for every blade here and sit in prepare_detail_dump's
-//	skip_batches. FinalizeVisibleDetails steps the blade's alpha toward its target once per frame.
-//	Outside a shadow pass no fade applies.
+//	skip_batches. Only the scene pass steps the blade's alpha toward its target, by the frame time and never past it:
+//	shadow passes run several times a frame and must not speed the fade up. CDetailManager::FinalizeVisibleDetails does
+//	this for the DirectX 9 and 10 renderers. Outside a shadow pass no distance fade applies.
 ICF bool detail_blade_visible(const DetailBladeCull& cull, SlotItem& Instance, float& fade_scale)
 {
 	fade_scale = 1.f;
@@ -648,6 +649,15 @@ ICF bool detail_blade_visible(const DetailBladeCull& cull, SlotItem& Instance, f
 			fade_scale -= (Instance.distance - cull.fade_distance) * 0.005f;
 		if (fade_scale <= 0.f)
 			return false;
+	}
+	//	A blade already at its target would get the same value written back; leave its cache line clean.
+	else if (Instance.alpha != Instance.alpha_target)
+	{
+		const float step = Device.fTimeDelta;
+		if (_abs(Instance.alpha - Instance.alpha_target) <= step)
+			Instance.alpha = Instance.alpha_target;
+		else
+			Instance.alpha += Instance.alpha < Instance.alpha_target ? step : -step;
 	}
 	return Instance.alpha > 0;
 }
@@ -821,9 +831,9 @@ ICF void gather_detail_blades(const DetailGatherJob& job, GatherChunk& c, Next&&
 	for (u32 s = c.slot_begin; s < c.slot_end; ++s)
 	{
 		const SlotItemVec* items = job.sorted_slots[s].items;
-		//	out_cap is the sum of these same counts over the chunk's slots, so `written` cannot pass it. The vector can be
-		//	shorter: a list that grass shadows kept, and that was not cleared because they were switched off since, holds
-		//	entries from before the slot's refresh.
+		//	out_cap is the sum of these same counts over the chunk's slots, so `written` cannot pass it. The vector still has
+		//	the length it was listed with: PrepareVisibility empties every list before it refreshes a slot, and no slot
+		//	changes between that and the draw. The _min only keeps a wrong count from reading past the vector.
 		const size_t count = _min(job.sorted_slots[s].item_count, items->size());
 		float max_scale = 0.f;
 		for (size_t i = 0; i < count; ++i)
@@ -1059,9 +1069,10 @@ void gather_detail_instances(const CDetailManager::DetailVec& objects, CDetailMa
 //	A draw needs its first instance and count, so each object's run is reserved at its upper bound and fill_detail_chunk blanks what
 //	the walk drops: in the scene pass only blades that have not started to fade in, which a paused frame can still hold.
 //	Nothing else touches what the workers use meanwhile. The slots change once a frame, in the task StartUnpack begins and
-//	in MT_CALC; CDetailManager::Render's own PrepareVisibility returns after both, so nothing updates them again before the join. Unload
-//	and reset change them on the main thread between frames, and a shadow pass joins first (hw_Render). Only a block in the ring's primary buffer is written late, because
-//	that buffer is flushed at the end of the frame; a spill buffer can be flushed by any later allocation.
+//	in PrepareVisibility, which MT_CALC or CDetailManager::Render runs, whichever comes first. Render calls it before the
+//	workers start, and after it neither changes a slot again in that frame. Unload and reset change them on the main
+//	thread between frames, and a shadow pass joins first (hw_Render). Only a block in the ring's primary buffer is written
+//	late, because that buffer is flushed at the end of the frame; a spill buffer can be flushed by any later allocation.
 struct DetailAsyncFill
 {
 	struct Dump

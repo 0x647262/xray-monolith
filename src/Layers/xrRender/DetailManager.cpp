@@ -594,7 +594,7 @@ void CDetailManager::FinalizeVisibleDetails()
             visible.clear_not_free();
         }
     }
-#else
+#elif !defined(USE_VK) // R5 steps the fade in the workers that read the blades anyway, see detail_blade_visible
     const float step = RDEVICE.fTimeDelta;
     for (auto& list : m_visibles)
     {
