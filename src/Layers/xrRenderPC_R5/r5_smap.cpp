@@ -693,8 +693,7 @@ void CRender::render_scene_smap()
 	SunSmapStats stats;
 	m_smap_dyn_draws = 0;
 
-	const u32 saved = phase;
-	phase = PHASE_SMAP;
+	const R5SmapPhaseScope smap_phase(*this);
 
 	//	R4's per-cascade portal walk (R_sun.cpp's `dsgraph.traverse(pOutdoorSector, cascade.cull_frustum,
 	//	cascade.cull_COP, cascade.cull_xform)`) seeds vBase with `cull_COP` = `cull_COP.mad(Device.vCameraPosition,
@@ -770,19 +769,9 @@ void CRender::render_scene_smap()
 		RCache.invalidate_RT();
 	}
 
-	//	Restore the scene xforms before returning, as render_rain_smap's epilogue does. Not optional: several passes
-	//	after this one (the rt_Color sky dome, water, the forward set) set only their world matrix and inherit the
-	//	bound view/projection; left on a sun ortho they clip to nothing. The failure is silent: zero fragments is
-	//	API-legal, and matrices ride the constant ring so no draw-state census sees it.
-	RCache.set_xform_world(Fidentity);
-	RCache.set_xform_view(Device.mView);
-	RCache.set_xform_project(Device.mProject);
-
 	m_sun_cull_collected = false;
 
 	report_sun_smap(*this, smap_t, stats);
-
-	phase = saved;
 }
 
 //	The dynamic half of the sun walk: actor, NPCs, mutants, physics props. R4's shape where R5 has the same part:

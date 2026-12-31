@@ -21,6 +21,28 @@
 #include "../../xrEngine/xr_object.h"
 #include "r5_internal.h"
 
+//	Holds CRender::phase at PHASE_SMAP while one shadow map is recorded; the pass sets the light's matrices itself.
+//	Leaving puts the previous phase and the scene's matrices back. The matrices are not optional: several passes drawn
+//	after a shadow map (the light quads, the rt_Color sky dome, water, the forward set) set only their world matrix
+//	and inherit the bound view/projection; left on a light's projection they clip to nothing. The failure is silent:
+//	zero fragments is API-legal, and matrices ride the constant ring so no draw-state census sees it.
+struct R5SmapPhaseScope
+{
+	CRender& render;
+	const u32 saved;
+
+	explicit R5SmapPhaseScope(CRender& R) : render(R), saved(R.phase) { render.phase = CRender::PHASE_SMAP; }
+	~R5SmapPhaseScope()
+	{
+		RCache.set_xform_world(Fidentity);
+		RCache.set_xform_view(Device.mView);
+		RCache.set_xform_project(Device.mProject);
+		render.phase = saved;
+	}
+	R5SmapPhaseScope(const R5SmapPhaseScope&) = delete;
+	R5SmapPhaseScope& operator=(const R5SmapPhaseScope&) = delete;
+};
+
 //	Grouped (shadow static) replay. The sun-cascade static replay and the rain and local-light static caster
 //	replay group an MT_NORMAL/MT_PROGRESSIVE draw whose pass is depth-only and order-independent:
 //	R5MdiReplay::queue sets the group's element and geometry once (at group start only), resolves the draw's

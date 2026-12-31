@@ -579,9 +579,9 @@ void CRender::render_sun_shadows()
 	//	effects. CActor's shadow arm calls m_legs_controller.update(this, true), which UN-HIDES the head bones for shadow
 	//	correctness (Actor.cpp), and the first-person body render that follows re-hides them; with the smap walk ahead of
 	//	the scene the un-hide would land before the g_legs body draw and the player would see their own head. Only the
-	//	composite and the exposure meter sample these maps, and both run later. The xform restore epilogue in
-	//	render_scene_smap still matters for every later draw, and the explicit set_RT/set_ZB block below keeps the next
-	//	scope from inheriting a cascade's shadow map as its depth buffer.
+	//	composite and the exposure meter sample these maps, and both run later. The restore of the scene xforms when
+	//	render_scene_smap returns still matters for every later draw, and the explicit set_RT/set_ZB block below keeps
+	//	the next scope from inheriting a cascade's shadow map as its depth buffer.
 	render_scene_smap();
 
 	//	The near cascade (rt_smap[0]) render_scene_smap just produced is already this frame's real depth
