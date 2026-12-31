@@ -372,6 +372,10 @@ void CRender::destroy()
 	Device.ModelDefferClear = nullptr;
 	//	The per-model pipeline builds can name shaders the Target owns.
 	r5_model_warm_reset_seen();
+	//	Members of the global RImplementation: left to its destructor, they would be released at process exit, after the
+	//	resource manager is gone.
+	m_fade_geom.destroy();
+	m_fade_shader.destroy();
 	xr_delete(Target);
 	xr_delete(Models);
 	if (Details)
