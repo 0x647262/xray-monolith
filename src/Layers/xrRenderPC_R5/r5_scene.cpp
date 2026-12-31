@@ -1297,13 +1297,9 @@ extern void render_reshade_effects();
 
 void CRender::RenderMenu()
 {
-	// The world render below keeps its own top level scope
-	{
-		RENDER_SCOPE(ui_main_menu);
-		if (g_pGameLevel)
-			Calculate();
-		if (use_reshade)
-			render_reshade_effects();
-	}
+	if (g_pGameLevel)
+		Calculate();
+	if (use_reshade)
+		render_reshade_effects();
 	Render();
 }
