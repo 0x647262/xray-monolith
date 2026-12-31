@@ -500,8 +500,9 @@ static void r5_reset_episode_emit(ER5ResetPhase phase, u32 ordinal, u64 entry_ti
 	    s.residency.pending_worker_textures);
 }
 
-// r5_loader.cpp: ends the per-model pipeline builds and forgets their memo.
+// r5_loader.cpp: ends the per-model pipeline builds and forgets their memo; stops the model texture warm-up.
 void r5_model_warm_reset_seen();
+void r5_model_warm_textures_join();
 
 
 //	pureAppActivate/pureAppDeactivate: the display-mode fullscreen is a plain ChangeDisplaySettingsEx(CDS_FULLSCREEN)
@@ -630,6 +631,7 @@ private:
 		bool did_wait_idle = false;
 		VkResult wait_idle_result = VkResult(0x7FFFFFFF);
 
+		r5_model_warm_textures_join(); // its workers submit uploads, as the loaders do
 		r5_texture_tasks_stop_and_wait();
 		r5_vk_residency_stop_and_wait();
 		r5_reset_episode_emit(ER5ResetPhase::Drained, episode_ordinal, episode_entry_tick, episode_last_phase_tick,
@@ -785,13 +787,14 @@ public:
 
 	virtual void OnDeviceDestroy(BOOL bKeepTextures)
 	{
-		// Close admission and drain the texture-load and residency workers first, as the reset bracket does: they
-		// submit to the device queue, so an idle wait taken while they run proves nothing, and one that outlives the
-		// wait would retain or publish textures through the teardown below. Admission stays closed through
-		// DestroyHW (nothing resumes it until the next device's Create); both stops are idempotent. No lock is held.
+		// Close admission and drain the warm-up, texture-load and residency workers first, as the reset bracket
+		// does: they submit to the device queue, so an idle wait taken while they run proves nothing, and one that
+		// outlives the wait would retain or publish textures through the teardown below. Admission stays closed
+		// through DestroyHW (nothing resumes it until the next device's Create); both stops are idempotent. No lock
+		// is held.
+		r5_model_warm_reset_seen(); // first: its texture workers admit loads
 		r5_texture_tasks_stop_and_wait();
 		r5_vk_residency_stop_and_wait();
-		r5_model_warm_reset_seen();
 
 		// Teardown path, so the one legal device-idle wait applies: the last frame's command buffer still references
 		// the dynamic streams and every resource the manager is about to destroy. D3D gets this from COM

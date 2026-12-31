@@ -55,9 +55,11 @@ public:
 #if defined(USE_VK)
     // Borrowed bind accessor. Unlike surface_get_raw(), this may materialize
     // a staged normal texture; unlike surface_get(), it takes no reference.
-    // refresh_desc = false is for callers off the render thread: the image is
-    // published without touching desc/desc_cache, which the render thread
-    // refreshes itself on its next get_Width()/get_Height().
+    // refresh_desc = true is for a bind: on the render thread it also waits
+    // for an image that another thread is making. refresh_desc = false never
+    // waits and leaves desc/desc_cache alone, which the render thread
+    // refreshes itself on its next get_Width()/get_Height(): for workers,
+    // Load(), and callers that must not block.
     ID3DBaseTexture* surface_get_for_bind(bool refresh_desc = true);
 #endif
 
@@ -459,7 +461,8 @@ public:
     //	bind. Set by CResourceManager::_CreateTexture while the creating thread
     //	has hud_loading set; CTexture::Load then skips the RAM-first park.
     std::atomic<bool> m_vk_eager{false};
-    //	A draw asked for this texture while it was loading (vk_ui_size): the loader then makes its image too.
+    //	Something wants the image of this texture before it is loaded (a draw, the model warm-up): the loader
+    //	then makes its image too. Unload() clears it.
     std::atomic<bool> m_vk_draw_waits{false};
     //	vk_ui_size's: when a draw first asked for the size during the running load (0 = not asked).
     u32 m_vk_ui_asked_ms = 0;

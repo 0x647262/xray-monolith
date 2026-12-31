@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <mutex>
 #include "../xrRenderVK/vkDebugGate.h"
+#include "vkEngineThread.h" // vk_on_engine_thread
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "vkTexture.h"
@@ -392,7 +393,14 @@ void CTexture::surface_set(ID3DBaseTexture* surf)
 
 ID3DBaseTexture* CTexture::surface_get_for_bind(bool refresh_desc)
 {
-	return surface_get_for_bind_impl(nullptr, refresh_desc);
+	ID3DBaseTexture* const surface = surface_get_for_bind_impl(nullptr, refresh_desc);
+	//	A worker may be making this image now. The render thread waits for it, at most as long as making it here
+	//	would take, instead of drawing the fallback. A caller that passes refresh_desc false never waits: Load()
+	//	comes through here, and Unload() waits for a load while it holds m_ram_materializing.
+	if (surface || !refresh_desc || !vk_on_engine_thread())
+		return surface;
+	ram_materializing_wait_clear(m_ram_materializing);
+	return pSurface;
 }
 
 // `payload` is non-null only when surface_get's synchronous reload already claimed it (m_ram_materializing
@@ -465,6 +473,8 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 		//	fallback view, like any texture still loading. `bind` is left alone: this can run off the render
 		//	thread, and apply_normal sends a texture whose bLoaded is clear through apply_load itself.
 		flags.bLoaded = FALSE;
+		if (refresh_desc)
+			m_vk_draw_waits.store(true, std::memory_order_release); // a bind: the loader makes the image too
 		if (!r5_texture_task_admit_load(this, /*evicted_reload=*/true))
 		{
 			//	Admission dropped the request (a finishing worker's pending entry not yet erased, or
@@ -565,17 +575,33 @@ ID3DBaseTexture* CTexture::surface_get()
 	//	try_acquire refuses a texture whose last owner is already deleting it.
 	ref_texture pin(try_acquire() ? this : nullptr, false);
 
-	r5_texture_wait_loading(this);
+	ID3DBaseTexture* surface = nullptr;
+	//	The second pass is for a reload that another thread queued while this one looked: a worker's bind of an
+	//	evicted texture consumes the marker and leaves the load to a loader.
+	for (int pass = 0; pass < 2 && !surface; ++pass)
+	{
+		r5_texture_wait_loading(this);
 
-	//	This caller needs the image now, so an evicted payload is re-read here rather than through the
-	//	asynchronous reload a draw-time bind queues. The decoded payload is handed straight to the
-	//	materialisation below (never parked in s_ram_order), so a loader worker's eviction pass cannot take
-	//	it between decode and materialisation.
-	VK_TexturePayload* claimed = nullptr;
-	if (!pSurface)
-		claimed = r5_ram_reload_evicted_sync(this);
+		//	This caller needs the image now, so an evicted payload is re-read here rather than through the
+		//	asynchronous reload a draw-time bind queues. The decoded payload is handed straight to the
+		//	materialisation below (never parked in s_ram_order), so a loader worker's eviction pass cannot take
+		//	it between decode and materialisation.
+		VK_TexturePayload* claimed = nullptr;
+		if (!pSurface)
+			claimed = r5_ram_reload_evicted_sync(this);
 
-	ID3DBaseTexture* surface = surface_get_for_bind_impl(claimed, /*refresh_desc=*/true);
+		surface = surface_get_for_bind_impl(claimed, /*refresh_desc=*/true);
+		if (claimed)
+			break;
+		if (!surface)
+		{
+			//	Another thread may hold the claim: it makes the image or queues the reload.
+			ram_materializing_wait_clear(m_ram_materializing);
+			surface = pSurface;
+			if (!flags.bLoading && !r5_texture_task_pending(this))
+				break;
+		}
+	}
 	// D3D AddRefs here and the caller Releases; kept so a caller written against that contract balances on
 	// R5 too.
 	TexturesVK.AddRef(surface);
@@ -639,7 +665,11 @@ void CTexture::apply_load(CBackend& cmd_list, u32 dwStage)
 		// view for the one frame and rebinds normally from next frame, once Device.dwFrame has moved past
 		// the eviction's own stamp.
 		if (r5_texture_retry_due(this) && !r5_vk_residency_emergency_evicted_this_frame(this))
+		{
+			//	A draw is waiting, so the loader makes the image too.
+			m_vk_draw_waits.store(true, std::memory_order_release);
 			(void)r5_texture_task_admit_load(this); // a drop is retried by the next bind
+		}
 		//	Not apply_normal: that sends a !bLoaded texture back here.
 		dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 		(void)surface_get_for_bind();
@@ -1778,6 +1808,8 @@ void CTexture::Unload()
 	bind = xr_make_delegate(this, &CTexture::apply_load);
 	//	A reload gets its own UI patience instead of one measured from a draw of the unloaded copy.
 	m_vk_ui_asked_ms = 0;
+	//	The waiting draw was for this load; the next one parks until something draws it.
+	m_vk_draw_waits.store(false, std::memory_order_relaxed);
 
 	//	Retry state: a texture reloaded after this Unload (a fresh Load() off apply_load/_CreateTexture)
 	//	starts its own backoff clean rather than inheriting an unrelated earlier failure's attempt count.

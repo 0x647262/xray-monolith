@@ -968,18 +968,145 @@ static void r5_model_warm_drain(R5ModelWarmBatch& b)
 	b.running.fetch_sub(1, std::memory_order_release);
 }
 
-//	Drops the builds not started yet and waits for the running ones.
+//	Textures of late-created models that have no image yet. A model that comes into view can bind many textures that
+//	the level load only parked or registered, and making all of their images in that frame stalls it, so workers do it
+//	ahead: at most two over all models, since a level entry creates far more models than the task pool has threads.
+//	Each entry holds a reference.
+static xrCriticalSection s_model_warm_texture_guard; // the queue, its set and the worker count
+static xr_deque<ref_texture> s_model_warm_textures;
+static xr_unordered_set<CTexture*> s_model_warm_textures_queued; // what the queue holds: models share textures
+static u32 s_model_warm_texture_workers = 0;
+static xr_task_group s_model_warm_texture_tasks;
+static std::atomic<bool> s_model_warm_texture_stop{false};
+
+static void r5_model_warm_texture(CTexture& t)
+{
+	if (t.surface_get_raw())
+		return;
+	//	A model that is never seen costs video memory too: above three quarters of the streaming target its textures
+	//	are left to their first bind.
+	u64 target = 0, usage = 0;
+	if (!HWVK.DeviceLocalStreamingBudget(target, usage) || usage > target / 4 * 3)
+		return;
+	//	Whoever loads it makes the image too. Stored in full order before the state is read: a loader that parks the
+	//	payload either sees the flag or has the payload found below.
+	t.m_vk_draw_waits.store(true, std::memory_order_seq_cst);
+	const bool others_load = t.flags.bLoading || r5_texture_task_pending(&t);
+	//	Makes the image of a parked payload, or queues the reload of an evicted one.
+	if (t.surface_get_for_bind(/*refresh_desc=*/false) || others_load ||
+		s_model_warm_texture_stop.load(std::memory_order_relaxed))
+		return;
+	r5_texture_admit_reload_if_due(&t);
+	//	Runs the load on this thread unless a loader has started it, so the warm-up does not fill the task pool.
+	r5_texture_wait_loading(&t);
+	//	An Unload() meanwhile clears the flag, and the load then only parks.
+	if (!s_model_warm_texture_stop.load(std::memory_order_relaxed))
+		(void)t.surface_get_for_bind(/*refresh_desc=*/false);
+}
+
+static void r5_model_warm_textures_drain()
+{
+	PROF_EVENT("R5::ModelWarmTextures", PROF_CAT(Streaming));
+	for (;;)
+	{
+		//	Outside the guard's scope: dropping the last reference unloads the texture.
+		ref_texture texture;
+		{
+			xrCriticalSectionGuard guard(s_model_warm_texture_guard);
+			if (s_model_warm_texture_stop.load(std::memory_order_relaxed) || s_model_warm_textures.empty())
+			{
+				--s_model_warm_texture_workers;
+				return;
+			}
+			texture = s_model_warm_textures.front();
+			s_model_warm_textures.pop_front();
+			s_model_warm_textures_queued.erase(texture._get());
+		}
+		r5_model_warm_texture(*texture);
+	}
+}
+
+//	Not while the level defers loads: its bulk upload loads every registered texture, and a later call starts the workers.
+static void r5_model_warm_textures_start()
+{
+	if (DEV->bDeferredLoad)
+		return;
+	u32 add = 0;
+	{
+		xrCriticalSectionGuard guard(s_model_warm_texture_guard);
+		const u32 wanted = std::min<u32>(2u, s_model_warm_texture_workers + u32(s_model_warm_textures.size()));
+		if (wanted > s_model_warm_texture_workers)
+			add = wanted - s_model_warm_texture_workers;
+		s_model_warm_texture_workers += add;
+	}
+	for (; add; --add)
+		s_model_warm_texture_tasks.run([]() { r5_model_warm_textures_drain(); });
+}
+
+//	Queues the textures the leaves' passes bind. Main thread only.
+static void r5_model_warm_textures(const xr_vector<dxRender_Visual*>& leaves)
+{
+	xr_vector<CTexture*> textures;
+	for (const dxRender_Visual* V : leaves)
+	{
+		if (!V->shader)
+			continue;
+		for (const ref_selement& E : V->shader->E)
+		{
+			if (!E)
+				continue;
+			for (const ref_pass& P : E->passes)
+			{
+				if (!P || !P->T)
+					continue;
+				for (const auto& slot : *P->T)
+				{
+					CTexture* const t = slot.second._get();
+					//	'$' names are made by the engine.
+					if (t && !t->surface_get_raw() && !strchr(t->cName.c_str(), '$') &&
+						std::find(textures.begin(), textures.end(), t) == textures.end())
+						textures.push_back(t);
+				}
+			}
+		}
+	}
+	if (textures.empty())
+		return;
+	{
+		xrCriticalSectionGuard guard(s_model_warm_texture_guard);
+		for (CTexture* t : textures)
+			if (s_model_warm_textures_queued.insert(t).second)
+				s_model_warm_textures.emplace_back(t);
+	}
+	r5_model_warm_textures_start();
+}
+
+//	Drops the textures not reached yet and waits for the workers. They submit uploads, so a device idle wait needs this.
+void r5_model_warm_textures_join()
+{
+	s_model_warm_texture_stop.store(true, std::memory_order_relaxed);
+	s_model_warm_texture_tasks.wait();
+	s_model_warm_texture_stop.store(false, std::memory_order_relaxed);
+	//	No worker runs now and only this thread queues.
+	s_model_warm_textures_queued.clear();
+	s_model_warm_textures.clear();
+}
+
+//	Drops the builds and textures not started yet and waits for the running ones.
 static void r5_model_warm_join()
 {
+	r5_model_warm_textures_join();
 	s_model_warm_stop.store(true, std::memory_order_relaxed);
 	s_model_warm_tasks.wait();
 	s_model_warm_stop.store(false, std::memory_order_relaxed);
 	s_model_warm_batches.clear();
 }
 
-//	Releases the batches whose builds are done. Called once per frame (CRender::OnFrame).
+//	Releases the batches whose builds are done and starts the texture workers that deferred loading held back. Called
+//	once per frame (CRender::OnFrame).
 void r5_model_warm_poll()
 {
+	r5_model_warm_textures_start();
 	for (size_t i = 0; i < s_model_warm_batches.size();)
 	{
 		const R5ModelWarmBatch& b = *s_model_warm_batches[i];
@@ -1024,15 +1151,15 @@ void r5_model_warm_reset_seen()
 	s_model_warm_seen.reset();
 }
 
-//	Queues, for worker threads, the pipelines a model created after the level load will draw with (a weapon's
-//	HUD model is first created at its first equip; its deffer_model_hud_* x deffer_base_hud_* pipelines would
-//	otherwise compile inside the frame that first draws it). Same routing and input checks as pass 4a: a
-//	declaration that contradicts the VS is skipped and counted, never built. Main thread only (it reads engine
-//	state like the walk), and it does not wait: a draw that comes before its pipeline is ready waits for that
-//	build in GetGraphics, or builds it itself when no worker has started it. The workers of all models together
-//	take at most half the logical CPUs (at least one per model), since frames that need the task pool run
-//	meanwhile. r__vk_prewarm_ms at 0 turns it off; its value bounds only the level pre-warm. Called by
-//	CRender::model_Create (r5.cpp) with the visual it just returned.
+//	Queues, for worker threads, the textures (r5_model_warm_textures) and pipelines a model created after the
+//	level load will draw with (a weapon's HUD model is first created at its first equip; its deffer_model_hud_* x
+//	deffer_base_hud_* pipelines would otherwise compile inside the frame that first draws it). The pipelines get the
+//	same routing and input checks as pass 4a: a declaration that contradicts the VS is skipped and counted, never
+//	built. Main thread only (it reads engine state like the walk), and it does not wait: a draw that comes before its
+//	pipeline is ready waits for that build in GetGraphics, or builds it itself when no worker has started it. The
+//	pipeline workers of all models together take at most half the logical CPUs (at least one per model), since frames
+//	that need the task pool run meanwhile. r__vk_prewarm_ms at 0 turns both off; its value bounds only the level
+//	pre-warm. Called by CRender::model_Create (r5.cpp) with the visual it just returned.
 void r5_prewarm_model(IRenderVisual* iv)
 {
 	extern int r__vk_prewarm_ms;
@@ -1040,12 +1167,14 @@ void r5_prewarm_model(IRenderVisual* iv)
 		return;
 	if (!vk_on_engine_thread())
 		return;
-	R5WarmScopes scopes;
-	if (!r5_build_warm_scopes(RImplementation, scopes))
-		return;
 	xr_vector<dxRender_Visual*> leaves;
 	r5_collect_model_leaves((dxRender_Visual*)iv, leaves, 0);
 	if (leaves.empty())
+		return;
+	//	Before the pipeline returns below: known pipelines say nothing about textures.
+	r5_model_warm_textures(leaves);
+	R5WarmScopes scopes;
+	if (!r5_build_warm_scopes(RImplementation, scopes))
 		return;
 	const u64 purge_epoch = PipelineManagerVK.PurgeEpoch();
 	if (!s_model_warm_seen || purge_epoch != s_model_warm_purge_epoch)
@@ -1909,6 +2038,11 @@ void CRender::level_Unload()
 	if (!b_loaded)
 		return;
 
+	//	The per-model warm names this level's shaders and declarations, and the object mask shaders the shader bus
+	//	releases below. Its texture workers admit loads, submit uploads and report to the residency module, so
+	//	they end before both stops.
+	r5_model_warm_arm(false);
+
 	// Close texture-task admission and drain textures_load_tasks before any teardown below: the Visuals[]
 	// release can drop a material's last ref_texture and destroy a CTexture, and
 	// DEV->UnloadAllTexturesOnLevelUnload() unloads surfaces directly; either racing a worker's in-flight
@@ -1916,10 +2050,6 @@ void CRender::level_Unload()
 	// vkSH_Texture.h).
 	r5_texture_tasks_stop_and_wait();
 	r5_vk_residency_stop_and_wait(); // same bracket, own task pool
-
-	//	The per-model warm names this level's shaders and declarations, and the object mask shaders the shader bus
-	//	releases below.
-	r5_model_warm_arm(false);
 
 	//	Cull workers (sun cascades, local-light prefetch) read Visuals[],
 	//	the walk tables and the sector list. Join both groups before any of
