@@ -316,7 +316,7 @@ public:
     float m_detail_prev_time;
     Fvector4 m_detail_prev_dir1;
     Fvector4 m_detail_prev_dir2;
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
     int m_detail_benders_count;
     Fvector4 m_detail_grass_pos[16];
     Fvector4 m_detail_grass_dir[16];

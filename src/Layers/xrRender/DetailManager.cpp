@@ -93,7 +93,7 @@ CDetailManager::CDetailManager()
     m_detail_camera_position.set(0.f, 0.f, 0.f);
     m_detail_full_transform.identity();
     m_detail_wind_strength = .3f;
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
     m_detail_benders_count = 1;
 #endif
     m_detail_animation_frame = u32(-1);
@@ -813,6 +813,7 @@ void CDetailManager::PrepareVisibility(bool early)
             m_detail_wind_strength = wind_target;
         else
             m_detail_wind_strength += clampr(wind_target - m_detail_wind_strength, -wind_step, wind_step);
+#if !defined(USE_VK)
         m_detail_benders_count = _min(16, ps_ssfx_grass_interactive.y + 1);
 
         m_detail_grass_pos[0].set(0.f, 0.f, 0.f, 0.f);
@@ -835,6 +836,7 @@ void CDetailManager::PrepareVisibility(bool early)
             m_detail_grass_prev_pos[bend].set(grass.prev_pos[bend]);
             m_detail_grass_prev_dir[bend].set(grass.prev_dir[bend]);
         }
+#endif
 #endif
 
 #ifndef USE_DX11

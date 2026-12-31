@@ -443,44 +443,59 @@ static Fvector4* bender_rows(CBackend& cmd_list, shared_str& array, int& rows)
 	return static_cast<Fvector4*>(data);
 }
 
+void CRender::GrassBenders::capture()
+{
+	const auto& grass = g_pGamePersistent->grass_shader_data;
+	count = ps_ssfx_grass_interactive.y > 0 ? _min(16, int(ps_ssfx_grass_interactive.y) + 1) : 0;
+	setup = ps_ssfx_int_grass_params_1;
+	if (!count)
+		return;
+
+	pos[0].set(0.f, 0.f, 0.f, 0.f);
+	if (ps_ssfx_grass_interactive.x > 0)
+		pos[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1.f);
+	dir[0].set(0.f, -99.f, 0.f, 1.f);
+	for (int i = 1; i < count; ++i)
+	{
+		pos[i].set(grass.pos[i].x, grass.pos[i].y, grass.pos[i].z, grass.radius_curr[i]);
+		dir[i].set(grass.dir[i].x, grass.dir[i].y, grass.dir[i].z, grass.str[i]);
+	}
+	for (int i = 0; i < count; ++i)
+	{
+		prev_pos[i] = grass.prev_pos[i];
+		prev_dir[i] = grass.prev_dir[i];
+	}
+}
+
 void set_benders(CBackend& cmd_list, shared_str& pos, shared_str& prev_pos)
 {
-	const IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
-	const int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
+	const auto& benders = RImplementation.benders;
+	const int count = benders.count;
 	int rows;
 
 	if (Fvector4* c_grass = bender_rows(cmd_list, pos, rows))
 	{
-		// Add Player?
-		if (ps_ssfx_grass_interactive.x > 0)
-			c_grass[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1);
-		else
-			c_grass[0].set(0.0f, 0.0f, 0.0f, 0.0f);
+		for (int Bend = 0; Bend < _min(count, rows); Bend++)
+			c_grass[Bend].set(benders.pos[Bend]);
 
-		for (int Bend = 1; Bend < _min(BendersQty, rows); Bend++)
-			c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
-
-		if (rows > 16)
-			c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
-
-		for (int Bend = 1; Bend < _min(BendersQty, rows - 16); Bend++)
-			c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
+		for (int Bend = 0; Bend < _min(count, rows - 16); Bend++)
+			c_grass[Bend + 16].set(benders.dir[Bend]);
 	}
 
 	if (Fvector4* c_prev_grass = bender_rows(cmd_list, prev_pos, rows))
 	{
-		for (int Bend = 0; Bend < _min(BendersQty, rows); Bend++)
-			c_prev_grass[Bend].set(GData.prev_pos[Bend]);
+		for (int Bend = 0; Bend < _min(count, rows); Bend++)
+			c_prev_grass[Bend].set(benders.prev_pos[Bend]);
 
-		for (int Bend = 0; Bend < _min(BendersQty, rows - 16); Bend++)
-			c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
+		for (int Bend = 0; Bend < _min(count, rows - 16); Bend++)
+			c_prev_grass[Bend + 16].set(benders.prev_dir[Bend]);
 	}
 }
 
 void clear_unused_benders(CBackend& cmd_list, shared_str& array)
 {
 	static int most = 0;
-	const int used = ps_ssfx_grass_interactive.y > 0 ? _min(16, ps_ssfx_grass_interactive.y + 1) : 0;
+	const int used = RImplementation.benders.count;
 	most = _max(most, used);
 	if (used == most)
 		return;
@@ -1259,9 +1274,10 @@ void write_detail_pass_constants(const DetailDumpDraw& dump)
 		RCache.set_c(names.wave_prev, k.prev_wave);
 		RCache.set_c(names.dir2D_prev, k.prev_wind);
 
-		if (ps_ssfx_grass_interactive.y > 0)
+		const auto& benders = RImplementation.benders;
+		if (benders.count)
 		{
-			RCache.set_c(names.benders_setup, ps_ssfx_int_grass_params_1);
+			RCache.set_c(names.benders_setup, benders.setup);
 			set_benders(RCache, names.benders_pos, names.benders_prevpos);
 		}
 		clear_unused_benders(RCache, names.benders_pos);

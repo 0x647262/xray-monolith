@@ -283,14 +283,14 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
 #endif
 #if defined(USE_VK)
     //	The grass benders have the same invariants as the rest of this
-    //	set (grass cvars, grass_shader_data and the camera only change in the
-    //	update phase), so they are written with the invariant set - once per
-    //	table and frame.
+    //	set (the snapshot is taken once before rendering starts), so they
+    //	are written with the invariant set - once per table and frame.
     if (invariants_due)
     {
-        if (ps_ssfx_grass_interactive.y > 0)
+        const auto& benders = RImplementation.benders;
+        if (benders.count)
         {
-            cmd_list.set_c(H.h_benders_setup, ps_ssfx_int_grass_params_1);
+            cmd_list.set_c(H.h_benders_setup, benders.setup);
 
             // Grass benders data ( Player + Characters )
             set_benders(cmd_list, c_c_BendersPos, c_c_PrevBendersPos);

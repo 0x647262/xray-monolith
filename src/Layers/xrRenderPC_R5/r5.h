@@ -1554,6 +1554,14 @@ public:
 	u32 phase = PHASE_NORMAL;
 	u32 get_phase() const override { return phase; }
 	CBackend& get_imm_command_list() override { return RCache; }
+	struct GrassBenders
+	{
+		int count = 0;
+		Fvector4 setup;
+		Fvector4 pos[16], dir[16], prev_pos[16], prev_dir[16];
+		void capture();
+	} benders;
+	void CaptureGrassBenders() override { benders.capture(); }
 	//	Captures the backbuffer into a named $user$ target. rtPDA is honoured unconditionally (the 3D PDA screen: CLevel::OnRender
 	//	draws it onto the backbuffer before the scene and samples it back as "$user$ui"). rtSVP is honoured because
 	//	CCameraManager::ApplyDevice overwrites Device.mProject/mFullTransform on an SVP frame before CRender::Render() builds its
