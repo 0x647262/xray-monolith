@@ -43,8 +43,12 @@
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "r5_internal.h"
+
+//	The 'VK lmat elide:' line and its counters (vkLightMaterial.cpp).
+void r5_report_lmat_elide(u32 frames);
 
 //	Shader debug parameters, defined in the shared xrRender_console.cpp.
 extern Fvector4 ps_dev_param_1;
@@ -575,9 +579,9 @@ void CRender::render_sun_shadows()
 	//	effects. CActor's shadow arm calls m_legs_controller.update(this, true), which UN-HIDES the head bones for shadow
 	//	correctness (Actor.cpp), and the first-person body render that follows re-hides them; with the smap walk ahead of
 	//	the scene the un-hide would land before the g_legs body draw and the player would see their own head. Only the
-	//	composite and the exposure meter sample these maps, and both run later. The xform restore epilogue in
-	//	render_scene_smap still matters for every later draw, and the explicit set_RT/set_ZB block below keeps the next
-	//	scope from inheriting a cascade's shadow map as its depth buffer.
+	//	composite and the exposure meter sample these maps, and both run later. The restore of the scene xforms when
+	//	render_scene_smap returns still matters for every later draw, and the explicit set_RT/set_ZB block below keeps
+	//	the next scope from inheriting a cascade's shadow map as its depth buffer.
 	render_scene_smap();
 
 	//	The near cascade (rt_smap[0]) render_scene_smap just produced is already this frame's real depth
@@ -1233,17 +1237,7 @@ void CRender::render_phase_census()
 				    gline, gother, gtotal, float(double(gpu.frame_ns) * gk),
 				    float(double(gpu.unattributed_ns) * gk), gpu.frames, gpu.dropped);
 			}
-			{
-				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-				    "VK lmat elide: lmat applied %u elided %u (%u frames, %u runs/frame, %.1f%% elided)",
-				    m_lmat_applied, m_lmat_elided, s_census_frames,
-				    u32((m_lmat_applied + m_lmat_elided) / s_census_frames),
-				    (m_lmat_applied + m_lmat_elided)
-				        ? 100.f * float(m_lmat_elided) / float(m_lmat_applied + m_lmat_elided)
-				        : 0.f);
-				m_lmat_applied = 0;
-				m_lmat_elided = 0;
-			}
+			r5_report_lmat_elide(s_census_frames);
 			//	Must read 0 once every bucket size a scene uses has been touched once (warm-up); see ensure_point_smap_size
 			//	(r5_rendertarget_accum.cpp) for what counts as a resize (a GPU allocation, never a bucket-to-bucket repoint).
 			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK smap: %u resizes this frame (%.3f avg/frame over %u frames) | buckets 768/1024/1280/1536",
@@ -1299,13 +1293,9 @@ extern void render_reshade_effects();
 
 void CRender::RenderMenu()
 {
-	// The world render below keeps its own top level scope
-	{
-		RENDER_SCOPE(ui_main_menu);
-		if (g_pGameLevel)
-			Calculate();
-		if (use_reshade)
-			render_reshade_effects();
-	}
+	if (g_pGameLevel)
+		Calculate();
+	if (use_reshade)
+		render_reshade_effects();
 	Render();
 }

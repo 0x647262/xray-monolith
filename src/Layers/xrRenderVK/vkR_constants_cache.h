@@ -1,18 +1,19 @@
 // vkR_constants_cache.h : USE_VK counterpart of dx10r_constants_cache.h.
 //
 // Same public surface as the D3D11 R_constants (set / seta / flush /
-// access_direct), so every RCache.set_c() call site in shared xrRender is
-// unchanged. The target is a CPU shadow (VK_ConstantBufferShadow) instead of a
-// mapped ID3D11Buffer; CBackend::Render uploads the dirty shadows once per draw
-// into a VK_ConstantRing slice and pushes one descriptor set.
+// access_direct), so every set_c() call site in shared xrRender is unchanged.
+// The target is a CPU shadow (VK_ConstantBufferShadow) instead of a mapped
+// ID3D11Buffer; CBackend::Render uploads the dirty shadows once per draw into a
+// VK_ConstantRing slice and pushes one descriptor set.
 //
-// The shadow is owned by the R_constant_table that reflected it
-// (R_constant_table::vk_block_record, r_constants.h), as D3D11's
-// m_CBTable/ref_cbuffer does. CBackend holds only an active pointer per
-// (stage, index), reseated by set_Constants (vkR_Backend_Runtime.h) onto the
-// bound table's own block, so two tables that both use pixel block 2 keep
-// separate bytes. GetCBuffer dereferences that pointer; a wrong reseat would
-// surface there as a write landing in another table.
+// The shadows are owned by the R_constant_table that reflected the block
+// (R_constant_table::vk_block_record, r_constants.h), one per recorder, as
+// D3D11's m_CBTable/ref_cbuffer does. Each CBackend holds only an active
+// pointer per (stage, index), reseated by set_Constants
+// (vkR_Backend_Runtime.h) onto its own shadow of the bound table's block, so
+// two tables that both use pixel block 2 keep separate bytes. GetCBuffer
+// dereferences that pointer; a wrong reseat would surface there as a write
+// landing in another table.
 //
 // All six stages are handled unconditionally: D3D11 gates hull/domain/compute
 // behind USE_DX11, but Vulkan 1.3 always has them and R_constant carries loads
@@ -24,6 +25,8 @@
 
 #include "vkConstantBuffer.h"
 #include "vkDrawTimer.h"
+
+class CBackend;
 
 class ECORE_API R_constants
 {
@@ -38,6 +41,8 @@ public:
 		BT_Compute,
 		BT_COUNT
 	};
+
+	explicit R_constants(CBackend& cmd_list_in) : cmd_list(cmd_list_in) {}
 
 	template <typename T>
 	ICF void set(R_constant* C, const T& A)
@@ -175,11 +180,13 @@ private:
 		*ppData = GetCBuffer(C, BType).AccessDirect(L, DataSize);
 	}
 
-	// Picks the shadow by (stage, block index) through CBackend's active pointer,
-	// which set_Constants last reseated onto the bound table's own
+	// Picks the shadow by (stage, block index) through the active pointer of its
+	// CBackend, which set_Constants last reseated onto the bound table's own
 	// vk_block_record, so a shader with $Globals plus dynamic_transforms writes each
 	// to its own shadow and never to another table's.
 	VK_ConstantBufferShadow& GetCBuffer(R_constant* C, BufferType BType);
+
+	CBackend& cmd_list;
 };
 
 #endif	//	vkR_constants_cacheH

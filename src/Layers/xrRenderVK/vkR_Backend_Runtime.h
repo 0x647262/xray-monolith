@@ -267,30 +267,6 @@ IC void CBackend::ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology)
 	m_PrimitiveTopology = Topology;
 }
 
-ICF void CBackend::set_RT_present()
-{
-	if (!FrameLoopVK.m_frame_valid)
-		return;
-
-	//	Drop the target binding first so a later set_RT still sees a change, then let ApplyRTandZB close the
-	//	scope: that transitions the targets just written to shader-read, which the composite pass is about
-	//	to sample.
-	for (u32 i = 0; i < 4; ++i)
-		set_RT(nullptr, i);
-	set_ZB(nullptr);
-	ApplyRTandZB();
-
-	VK_FrameLoop::Frame& f = FrameLoopVK.current();
-	//	No clear of its own: whatever already drew this frame stays. The frame's one clear is DEFERRED by
-	//	BeginFrame (lazy open) until the first scope open on the frame target; SetFrameTarget resolves that
-	//	pending clear against any armed DiscardNextOpen latch, and otherwise reopens LOAD.
-	//	ActiveColorView() rather than a direct swapchain read: on a presentation-suppressed (SVP) frame it
-	//	is the offscreen final-frame target, and the return to the frame's base target must land on the
-	//	image the frame is recording into.
-	const VkImageView frame_view = FrameLoopVK.ActiveColorView();
-	RenderScopeVK.SetFrameTarget(f.cmd, frame_view, RenderTargetsVK.ExtentOf(frame_view), 0.f, 0.f, 0.f, FALSE);
-}
-
 //	The public door onto the draw-driven switch below, for a phase that must not depend on issuing a draw.
 //	ApplyRTandZB no-ops when nothing changed and no clear is armed, so this costs nothing after a phase
 //	that rebound what was already there; with a clear armed it reopens the scope so the clear lands on the
@@ -318,50 +294,7 @@ ICF void CBackend::ApplyRTandZB()
 		return;
 	m_bChangedRTorZB = false;
 
-	if (!FrameLoopVK.m_frame_valid)
-		return;
-	R5_DRAW_MARK(Front);
-
-	// With dynamic rendering the attachment set *is* the rendering scope, so a target change is a scope
-	// restart, and the only legal place to move the outgoing targets to shader-read and the incoming ones
-	// to attachment layout. VK_RenderScope::Set does both, and no-ops when the set is unchanged and no
-	// clear is armed (passes usually rebind what is already there).
-	VkImageView views[4] =
-	{
-		(VkImageView)pRT[0], (VkImageView)pRT[1], (VkImageView)pRT[2], (VkImageView)pRT[3]
-	};
-
-	//	Extent follows the first bound target, never a hardcoded swapchain size: a shadow map would
-	//	otherwise render into the top-left corner of a swapchain-sized area, and a target smaller than the
-	//	swapchain would put renderArea outside the image. Colour first, falling back to depth for a pass
-	//	that binds none.
-	VkImageView extent_src = VK_NULL_HANDLE;
-	for (int i = 0; i < 4 && VK_NULL_HANDLE == extent_src; ++i)
-		extent_src = views[i];
-	if (VK_NULL_HANDLE == extent_src)
-		extent_src = (VkImageView)pZB; // depth-only pass binds no colour
-
-	VkExtent2D e = RenderTargetsVK.ExtentOf(extent_src);
-	//	renderArea must fit every attachment, not just the first colour (VUID-VkRenderingInfo-pNext-06079
-	//	family), so it is clamped to the depth target too. The live mismatch is the no-bloom fallback under
-	//	borderless render-scale: swapchain colour at monitor size, rt_Depth at the vid_mode.
-	if (pZB && extent_src != (VkImageView)pZB)
-	{
-		const VkExtent2D ze = RenderTargetsVK.ExtentOf((VkImageView)pZB);
-		if (ze.width && ze.height)
-		{
-			e.width = _min(e.width, ze.width);
-			e.height = _min(e.height, ze.height);
-		}
-	}
-	const u32 w = e.width;
-	const u32 h = e.height;
-
-	//	The staged layer count travels with the target set, so the scope's same-set early-out sees a
-	//	layer-only change and restarts.
-	RenderScopeVK.Set(FrameLoopVK.current().cmd, views, (VkImageView)pZB, w, h, m_rt_layers,
-	                  m_zb_read ? VK_DepthUse::Read : VK_DepthUse::Write);
-	R5_DRAW_MARK(State);
+	ApplyRTandZB_VK();
 }
 
 IC void CBackend::set_Geometry(SGeometry* _geom)
@@ -451,7 +384,7 @@ inline void r5_build_switch_plan(R_constant_table& C)
 		case CB_BufferComputeShader: bt = R_constants::BT_Compute; break;
 		default: continue;
 		}
-		plan.seats.push_back({&b.shadow, u32(bt), index});
+		plan.seats.push_back({b.shadow, u32(bt), index});
 		plan.declared_mask[bt] |= u16(1u << index);
 	}
 
@@ -510,8 +443,10 @@ IC void CBackend::set_Constants(R_constant_table* C)
 		}
 #endif
 
+		const u32 recorder = vk_recorder_index(*this);
 		for (const R_constant_table::vk_switch_plan::seat& s : plan->seats)
 		{
+			VK_ConstantBufferShadow* const shadow = s.shadow + recorder;
 			//	-dxdebug isolation invariant: two DIFFERENT tables sharing a physical (stage, index) slot
 			//	must never hand this draw the OTHER table's bytes. Table-owned shadows make that
 			//	structurally true (the pointer below always lands on C's own shadow); this only confirms
@@ -519,16 +454,16 @@ IC void CBackend::set_Constants(R_constant_table* C)
 			if (RenderDebug::Enabled())
 			{
 				VK_ConstantBufferShadow* outgoing = m_aStageConstants[s.stage][s.index];
-				if (outgoing && outgoing != s.shadow && outgoing->Size() != s.shadow->Size())
+				if (outgoing && outgoing != shadow && outgoing->Size() != shadow->Size())
 				{
 					if (r5_report_once("VK constants: table switch crossed non-similar same-slot blocks", 16))
 						RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 							"VK constants: stage %u block %u swapped table %p -> %p (%u -> %u B) - isolated, no bytes carried over",
-						    s.stage, s.index, (void*)prev, (void*)C, outgoing->Size(), s.shadow->Size());
+						    s.stage, s.index, (void*)prev, (void*)C, outgoing->Size(), shadow->Size());
 				}
 			}
 
-			m_aStageConstants[s.stage][s.index] = s.shadow;
+			m_aStageConstants[s.stage][s.index] = shadow;
 		}
 	}
 	for (u32 bt = 0; bt < R_constants::BT_COUNT; ++bt)
@@ -614,7 +549,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, 
 	// no per-slot GPU buffer: PrepareDrawVK (vkDraw.cpp), inside vk_submit_draw, copies the dirty shadows
 	// into a VK_ConstantRing slice and pushes the descriptor naming that slice. Splitting the upload from
 	// the push would let a draw bind a slice written by the next draw's constants.
-	vk_submit_draw(iIndexCount, startI, baseV, TRUE);
+	vk_submit_draw(*this, iIndexCount, startI, baseV, TRUE);
 }
 
 IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation)
@@ -627,7 +562,7 @@ IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 star
 	ApplyPrimitieTopology(TranslateTopology(T));
 	ApplyRTandZB();
 
-	vk_submit_draw_instanced(GetIndexCount(T, PC), startI, baseV, instanceCount, startInstanceLocation);
+	vk_submit_draw_instanced(*this, GetIndexCount(T, PC), startI, baseV, instanceCount, startInstanceLocation);
 }
 
 IC void CBackend::RenderGroupVK(const VkDrawArgs* a, u32 n)
@@ -644,7 +579,7 @@ IC void CBackend::RenderGroupVK(const VkDrawArgs* a, u32 n)
 
 	ApplyPrimitieTopology(TranslateTopology(D3DPT_TRIANGLELIST));
 	ApplyRTandZB();
-	vk_submit_draw_group(a, n);
+	vk_submit_draw_group(*this, a, n);
 }
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
@@ -662,7 +597,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
 
 	ApplyPrimitieTopology(Topology);
 	ApplyRTandZB();
-	vk_submit_draw(iVertexCount, startV, 0, FALSE);
+	vk_submit_draw(*this, iVertexCount, startV, 0, FALSE);
 }
 
 IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ)
@@ -674,7 +609,7 @@ IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT T
 	//	vkPipeline.cpp, and naming the one already declared here keeps spirv-reflect out of every
 	//	translation unit that includes the backend runtime.
 
-	vk_submit_dispatch((VkShaderModule)cs, ctable, textures_cs,
+	vk_submit_dispatch(*this, (VkShaderModule)cs, ctable, textures_cs,
 	                   textures_uav[R5_SS_COMPUTE], (const vkState*)state,
 	                   m_aStageConstants[R_constants::BT_Compute],
 	                   ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
@@ -684,7 +619,7 @@ IC void CBackend::ComputeIndirect(VkBuffer args, VkDeviceSize offset)
 {
 	stat.calls++;
 	//	Same hand-over as Compute() above.
-	vk_submit_dispatch_indirect((VkShaderModule)cs, ctable, textures_cs,
+	vk_submit_dispatch_indirect(*this, (VkShaderModule)cs, ctable, textures_cs,
 	                            textures_uav[R5_SS_COMPUTE], (const vkState*)state,
 	                            m_aStageConstants[R_constants::BT_Compute],
 	                            args, offset);

@@ -9,6 +9,7 @@
 #include "r5_console.h"
 #include "../xrRender/FVF.h" // FVF::TL / FVF::F_TL
 #include "../xrRenderVK/vkShaderCompiler.h"
+#include "../xrRenderVK/vkFrameLoop.h" // R5_GPU_SUBZONE
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"

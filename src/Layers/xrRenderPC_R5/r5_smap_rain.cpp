@@ -109,8 +109,7 @@ void CRender::render_rain_smap()
 	if (!r5_rain_fit(*Target, eye, m_rain_xform))
 		return;
 
-	const u32 saved = phase;
-	phase = PHASE_SMAP;
+	const R5SmapPhaseScope smap_phase(*this);
 	Target->phase_rain_smap_begin();
 	RCache.set_xform_world(Fidentity);
 	RCache.set_xform_view(Fidentity);
@@ -156,10 +155,4 @@ void CRender::render_rain_smap()
 			    r5_rain_walk_state.gathered ? "sector" : "flat-fallback",
 			    r5_rain_walk_state.gathered ? u32(J.casters.size()) : u32(Visuals.size()), J.considered, J.ssa_rejected, draws);
 	}
-	phase = saved;
-
-	//	The scene xforms come back before the caller's next pass.
-	RCache.set_xform_world(Fidentity);
-	RCache.set_xform_view(Device.mView);
-	RCache.set_xform_project(Device.mProject);
 }

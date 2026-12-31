@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "vkHW.h"
+#include "vkFrameLoop.h"
 #include "vkHW_internal.h"
 #include "vkRenderTarget.h" // RenderTargetsVK.CollectGarbage on the swapchain OOM retry
 #include "vkTexture.h" // TexturesVK.CollectGarbage, same retry

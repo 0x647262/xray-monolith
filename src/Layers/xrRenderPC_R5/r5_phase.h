@@ -106,15 +106,8 @@ struct R5ProfPhase
 	// First member: opened before and closed after the GPU bracket.
 	xrProfiler::ScopedSrcZone cpu_zone;
 	VkCommandBuffer cmd;
-	ICF explicit R5ProfPhase(u32 i) : cpu_zone(r5_phase_srcloc(i)), cmd(VK_NULL_HANDLE)
-	{
-		//	hom rasterises on the CPU and records nothing, so it has no GPU zone.
-		if (R5P_hom != i && FrameLoopVK.m_frame_valid)
-		{
-			cmd = FrameLoopVK.current().cmd;
-			vkGpuProfiler::EnterPhase(cmd, i, r5_phase_name(i), r5_phase_color(i));
-		}
-	}
+	// Defined in r5.cpp: this header is precompiled and must not need vkFrameLoop.h.
+	explicit R5ProfPhase(u32 i);
 	ICF ~R5ProfPhase()
 	{
 		if (VK_NULL_HANDLE != cmd)

@@ -341,8 +341,8 @@ void CRender::drain_smap_tsh(u32& draws)
 			continue;
 		RCache.set_xform_world(t.xform);
 		RCache.set_Element(t.e);
-		apply_object(t.robj);
-		apply_lmaterial();
+		apply_object(RCache, t.robj);
+		RCache.apply_lmaterial();
 		const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
 		const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
 		set_LOD(LOD);
@@ -399,8 +399,7 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 	CFrustum F;
 	build_spot_xform(L, out_xform, F);
 
-	const u32 saved = phase;
-	phase = PHASE_SMAP;
+	const R5SmapPhaseScope smap_phase(*this);
 	//	The caller (phase_spot_atlas_begin) opened the atlas scope with its whole-atlas depth clear; this walk
 	//	only restricts the viewport, and the scissor with it, to the light's tile. The apply is a no-op while that
 	//	scope is open and reopens it (LOAD, no clear) after a leak.
@@ -477,13 +476,7 @@ void CRender::render_spot_smap(CLight_R5* L, const R5SmapRect& tile, Fmatrix& ou
 		                          "constant-ring allocation failure mid-capture - no recovery path.",
 		                          (const void*)L));
 
-	//	The restore render_scene_smap and render_rain_smap carry: the caller (phase_accumulate) resumes drawing
-	//	full-screen light quads right after this returns, under whatever xforms are bound.
 	RCache.reset_ViewportRectOverride();
-	RCache.set_xform_world(Fidentity);
-	RCache.set_xform_view(Device.mView);
-	RCache.set_xform_project(Device.mProject);
-	phase = saved;
 }
 
 //	The dynamic half of a shadowed spot's caster walk: actors, NPCs, mutants, physics props.
@@ -842,8 +835,7 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 	                                                 r5_point_face_dir[face], PI_DIV_2, face);
 	Target->ensure_point_smap_size(face, point_smap_size);
 
-	const u32 saved = phase;
-	phase = PHASE_SMAP;
+	const R5SmapPhaseScope smap_phase(*this);
 	//	Depth scope open (clear-armed) + eager apply + the three xform uploads.
 	Target->phase_point_smap_begin(face);
 	//	Same reasoning as render_spot_smap's eager set_RT_apply(): the walk below is routinely empty and an unconsumed
@@ -903,9 +895,4 @@ void CRender::render_point_smap(CLight_R5* L, u32 face, Fmatrix& out_xform, u32&
 		                          "genuine constant-ring allocation failure mid-capture - no "
 		                          "recovery path.",
 		                          (const void*)L, face));
-
-	RCache.set_xform_world(Fidentity);
-	RCache.set_xform_view(Device.mView);
-	RCache.set_xform_project(Device.mProject);
-	phase = saved;
 }

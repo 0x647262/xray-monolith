@@ -344,7 +344,7 @@ void R_constant_table::merge(R_constant_table* T)
 #endif
 #elif defined(USE_VK)
     //	Same append, deduped by key: each record carries its own persistent
-    //	shadow (Reserve()'d in vkConstantTable.cpp), so merging one in also
+    //	shadows (Reserve()'d in vkConstantTable.cpp), so merging one in also
     //	transfers the storage CBackend::set_Constants will later point at -
     //	nothing downstream re-sizes or re-shares it.
     for (const vk_block_record& b : T->m_VKBlocks)

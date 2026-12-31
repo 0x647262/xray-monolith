@@ -3,6 +3,7 @@
 #include "stdafx.h"
 #include <algorithm>
 #include "vkPipeline.h"
+#include "vkFrameLoop.h"
 #include "vkFormatTraits.h"
 #include "vkHash.h"
 #include "vkState.h"
@@ -1471,6 +1472,8 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	if (!le || VK_NULL_HANDLE == le->sig->pipeline_layout)
 	{
 		xrCriticalSectionGuard guard(m_guard);
+		if (!BuildStillValid(&cs_id, 1, purge_epoch0, reset_epoch0))
+			return Entry();
 		failures.fetch_add(1, std::memory_order_relaxed);
 		m_compute_cache[cs_id] = entry;
 		return entry;
@@ -1632,6 +1635,9 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 	{
 		xrCriticalSectionGuard guard(m_guard);
 		FlightEnd flight_end{*this, key};
+		const u64 ids[5] = {key.vs_id, key.ps_id, key.gs_id, key.hs_id, key.ds_id};
+		if (!BuildStillValid(ids, 5, purge_epoch0, reset_epoch0))
+			return Entry();
 		failures.fetch_add(1, std::memory_order_relaxed);
 		CacheInsert(key, entry);
 		return entry;

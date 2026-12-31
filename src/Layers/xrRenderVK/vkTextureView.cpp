@@ -194,6 +194,15 @@ static bool r5_is_2d_slot_fault(VkImageViewType t)
 	       VK_IMAGE_VIEW_TYPE_3D == t;
 }
 
+static LPCSTR r5_rt_shape(VkImage image, string128& out)
+{
+	u32 w = 0, h = 0, mips = 0;
+	if (!RenderTargetsVK.DescOf(image, w, h, mips))
+		return nullptr;
+	xr_sprintf(out, "%ux%u target", w, h);
+	return out;
+}
+
 VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_ViewSlot* who,
                                         VkImageViewType* out_type)
 {
@@ -255,13 +264,10 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 		if (array_slot || r5_is_2d_slot_fault(have))
 		{
 			//	Same render-target identity as the Cube/3D branch below.
-			const VkExtent2D ext = RenderTargetsVK.ExtentOf(RenderTargetsVK.SampledViewOf(image));
 			string128 shape;
-			xr_sprintf(shape, "%ux%u target", ext.width, ext.height);
-
 			R5ViewDimFault fault;
 			fault.asset = "<render target>";
-			fault.shape = shape;
+			fault.shape = r5_rt_shape(image, shape);
 			fault.image = image;
 			fault.wanted_dim = vk_dim;
 			fault.actual = have;
@@ -323,14 +329,11 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 
 		//	No logical name to give: this registry did not create the image and the target pool is not
 		//	keyed by name, so the pool plus the extent it was created at is the identity the operator has.
-		//	Mip and layer counts are left out rather than guessed at 1: the pool answers neither by image.
-		const VkExtent2D ext = RenderTargetsVK.ExtentOf(RenderTargetsVK.SampledViewOf(image));
+		//	Mip and layer counts are left out of the message.
 		string128 shape;
-		xr_sprintf(shape, "%ux%u target", ext.width, ext.height);
-
 		R5ViewDimFault fault;
 		fault.asset = "<render target>";
-		fault.shape = shape;
+		fault.shape = r5_rt_shape(image, shape);
 		fault.image = image;
 		fault.wanted_dim = vk_dim;
 		fault.actual = have;

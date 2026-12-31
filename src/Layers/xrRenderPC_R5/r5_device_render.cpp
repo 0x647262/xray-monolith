@@ -34,6 +34,7 @@
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkDrawTimer.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 // DEV: the CResourceManager accessor the shared layer reaches through, so the standard-binder attach consults
 // the same per-renderer setup list CBlender_Compile::SetMapping walks.
 #include "../xrRender/dxRenderDeviceRender.h"

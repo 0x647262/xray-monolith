@@ -71,7 +71,6 @@ public:
 	// --- rasterizer ---------------------------------------------------------
 	u32 fill_mode;   // D3DFILLMODE
 	u32 cull_mode;   // D3DCULL
-	u32 scissor;     // D3DRS_SCISSORTESTENABLE
 
 	// --- depth / stencil ----------------------------------------------------
 	u32 z_enable;
@@ -84,31 +83,22 @@ public:
 	u32 stencil_zfail;
 	u32 stencil_pass;
 	u32 stencil_func;        // D3DCMPFUNC, front face
-	u32 stencil_ccw_fail;    // back face
-	u32 stencil_ccw_zfail;
-	u32 stencil_ccw_pass;
-	u32 stencil_ccw_func;
 	// u32(-1) when the blender set no D3DRS_STENCILREF, same sentinel
 	// dx10State::m_uiStencilRef uses.
 	u32 stencil_ref;
 	u32 alpha_ref;
 
 	// --- blend --------------------------------------------------------------
-		// One token set for every attachment, per-attachment write masks: the shape
-		// SimulatorStates::UpdateDesc produces (it writes SrcBlend and friends to all eight D3D11
-		// render targets in a loop and only the write masks per index, tss_def.cpp). Only
-		// write_mask[0] reaches a pipeline (VK_PipelineKey::SetBlend): R4's blend descs keep
-		// IndependentBlendEnable FALSE (dx10StateUtils.cpp ResetDescription), so D3D11 applies
-		// RenderTarget[0] to every attachment and ignores [1..3]; using them here would move R5
-		// away from R4's image. The only writer of [1..3] is r_ColorWriteEnable, which stamps all
-		// four with one value.
+	// One token set and one write mask for every attachment: R4's blend descs keep
+	// IndependentBlendEnable FALSE (dx10StateUtils.cpp ResetDescription), so D3D11 applies
+	// RenderTarget[0] to every attachment and ignores COLORWRITEENABLE[1..3].
 	u32 a2c;                 // alpha to coverage; consumed by vkPipeline.cpp's
 	                          // ms.alphaToCoverageEnable (gated there on
 	                          // rasterizationSamples>1, see that site's comment)
 	u32 blend_enable;
 	u32 blend_src, blend_dst, blend_op;             // D3DBLEND / D3DBLENDOP
 	u32 blend_src_a, blend_dst_a, blend_op_a;
-	u32 write_mask[4];       // D3DCOLORWRITEENABLE bits, one per COLORWRITEENABLE[0..3] token
+	u32 write_mask;          // D3DCOLORWRITEENABLE bits (from D3DRS_COLORWRITEENABLE)
 
 	// --- samplers -----------------------------------------------------------
 	// Resolved to handles here rather than kept as descriptions: samplers are

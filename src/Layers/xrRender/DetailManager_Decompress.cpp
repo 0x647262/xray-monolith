@@ -44,8 +44,10 @@ IC bool InterpolateAndDither(float* alpha255, u32 x, u32 y, u32 sx, u32 sy, u32 
 
 #ifndef _EDITOR
 #ifdef DEBUG
+#ifndef USE_VK
 //#include "../../Include/xrRender/DebugRender.h"
 #include "dxDebugRender.h"
+#endif
 static void draw_obb(const Fmatrix& matrix, const u32& color)
 {
     Fvector aabb[8];
@@ -61,7 +63,11 @@ static void draw_obb(const Fmatrix& matrix, const u32& color)
     u16 aabb_id[12 * 2] = {
         0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 1, 5, 2, 6, 3, 7, 0, 4};
 
+#ifdef USE_VK
+    DebugRenderImplR5.add_lines(aabb, sizeof(aabb) / sizeof(Fvector), &aabb_id[0], sizeof(aabb_id) / (2 * sizeof(u16)), color);
+#else
     rdebug_render->add_lines(aabb, sizeof(aabb) / sizeof(Fvector), &aabb_id[0], sizeof(aabb_id) / (2 * sizeof(u16)), color);
+#endif
 }
 
 bool det_render_debug = false;

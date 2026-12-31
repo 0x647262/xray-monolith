@@ -24,7 +24,8 @@
 #include "../xrRender/blenders/Blender.h"
 #include "../xrRender/blenders/Blender_Recorder.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkRenderTarget.h"     // RenderTargetsVK, FrameLoopVK
+#include "../xrRenderVK/vkRenderTarget.h"     // RenderTargetsVK
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkSH_Texture.h"       // MarkUsedThisFrame, r5_texture_task_pending, r5_texture_admit_reload_if_due
 #include "../xrRenderVK/vkLog.h"
 

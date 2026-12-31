@@ -20,6 +20,7 @@
 #include "vkHW.h"
 #include "vkLog.h" // r5_report_once / r5_report_gap / r5_slot_once / r5_report_reset
 
+class CBackend;
 class R_constant_table;
 class CTexture;
 class vkState;
@@ -29,19 +30,19 @@ class CResourceManager;
 // indexed = TRUE  -> count is an index count, first is the first index,
 //                    baseVertex is added to each fetched index
 // indexed = FALSE -> count is a vertex count, first is the first vertex
-void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed);
+void vk_submit_draw(CBackend& be, u32 count, u32 first, u32 baseVertex, BOOL indexed);
 
 // An indexed draw of instanceCount instances. The shader's SV_InstanceID counts
 // from firstInstance: DXC maps it to InstanceIndex, which includes the base.
-void vk_submit_draw_instanced(u32 indexCount, u32 firstIndex, u32 baseVertex, u32 instanceCount, u32 firstInstance);
+void vk_submit_draw_instanced(CBackend& be, u32 indexCount, u32 firstIndex, u32 baseVertex, u32 instanceCount, u32 firstInstance);
 
 // A StructuredBuffer<T> SRV for graphics draws. Every draw whose shader declares
 // a structured buffer at the engine resource index (R_constant::samp.index) reads
 // `range` bytes at `offset` of `buffer`, until the unbind. The bytes live in the
 // constant ring (ConstantRingVK.Alloc), so the bind does not outlast the frame.
-// One bind at a time; a structured buffer nothing is bound for reads zero.
-void vk_bind_structured_srv(u32 resource_index, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);
-void vk_unbind_structured_srv();
+// One bind at a time per backend; a structured buffer nothing is bound for reads zero.
+void vk_bind_structured_srv(CBackend& be, u32 resource_index, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);
+void vk_unbind_structured_srv(CBackend& be);
 
 // The resource manager PrepareDrawVK resolves unbound texture slots through (name lookup, registry
 // generation). Owned by the renderer layer above: set once it exists, nullptr before it is destroyed.
@@ -52,10 +53,10 @@ void VK_SetResourceManager(CResourceManager* rm);
 // one RenderScopeVK. One PrepareDrawVK, then one vkCmdDrawIndexedIndirect per
 // chunk out of IndirectRingVK (n >= 2, the multi-draw-indirect feature and a
 // vertex shader that does not read VertexIndex) or a vkCmdDrawIndexed loop.
-// Logical DrawStatsVK.draws advances by n draws' worth exactly as
+// vk_draws_submitted() advances by n draws' worth exactly as
 // n x vk_submit_draw would.
 struct VkDrawArgs;
-void vk_submit_draw_group(const VkDrawArgs* a, u32 n);
+void vk_submit_draw_group(CBackend& be, const VkDrawArgs* a, u32 n);
 
 // CBackend::Compute's only VK-side call. It takes what PrepareDrawVK reads off `this` as explicit
 // arguments: this is a free function in a file CBackend does not befriend, and Compute()
@@ -73,7 +74,7 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n);
 //                       pointers into the bound compute table's own owned shadows (r_constants.h),
 //                       reseated by set_Constants; a null entry means that block index is not declared
 //                       by the bound table.
-void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
+void vk_submit_dispatch(CBackend& be, VkShaderModule cs, const R_constant_table* ctable,
                         CTexture* const* textures_cs, CTexture* const* uav_cs,
                         const vkState* state,
                         VK_ConstantBufferShadow* const* compute_constants,
@@ -87,11 +88,18 @@ void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
 // visible to INDIRECT_COMMAND_READ here, so a compute write or a CPU upload to
 // the buffer needs no extra synchronisation from the caller. A null `args_buf`
 // skips the dispatch.
-void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctable,
+void vk_submit_dispatch_indirect(CBackend& be, VkShaderModule cs, const R_constant_table* ctable,
                                  CTexture* const* textures_cs, CTexture* const* uav_cs,
                                  const vkState* state,
                                  VK_ConstantBufferShadow* const* compute_constants,
                                  VkBuffer args_buf, VkDeviceSize args_offset);
+
+// Compute chain (defined in vkDispatch.cpp): between begin and end, consecutive dispatches of a
+// multi-run pass keep their storage images in GENERAL and are ordered by a compute-to-compute
+// barrier; end restores each image to shader-read once. Nothing but those dispatches may be
+// recorded between the two calls.
+void vk_compute_chain_begin();
+void vk_compute_chain_end();
 
 // ---------------------------------------------------------------------------
 // Live texel buffers behind Buffer<T> / RWBuffer<T> bindings.
@@ -130,15 +138,15 @@ typedef bool (*VK_TexelBufferResolver)(LPCSTR alias_name, LPCSTR hlsl_name, VkDe
 void vk_set_texel_buffer_resolver(VK_TexelBufferResolver fn);
 
 // Blend constants (VK_DYNAMIC_STATE_BLEND_CONSTANTS is declared by every pipeline) for draws whose
-// state uses D3DBLEND_BLENDFACTOR, the shader bus object masks (r5_bus_mask). VK-global, render
-// thread only. PrepareDrawVK records them on the first draw of each command buffer and again
+// state uses D3DBLEND_BLENDFACTOR, the shader bus object masks (r5_bus_mask). Kept per backend.
+// PrepareDrawVK records them on the first draw of each command buffer and again
 // whenever they differ from what the buffer last received, so a frame that never calls this
 // still records exactly one vkCmdSetBlendConstants({0,0,0,0}) per command buffer.
 // The value is valid for the engine frame (Device.dwFrame) it was set in only: a later frame reads
 // zeros again without an explicit reset, so an unbalanced caller cannot leak a factor across frames.
-void r5_set_blend_constants(const float rgba[4]);
-// Back to {0,0,0,0}. Call at the end of a replay and from RCache.Invalidate-style resets.
-void r5_blend_constants_reset();
+void r5_set_blend_constants(CBackend& be, const float rgba[4]);
+// Back to {0,0,0,0}. Call at the end of a replay; CBackend::Invalidate calls it too.
+void r5_blend_constants_reset(CBackend& be);
 
 // Re-resolves every live vkState's samplers if the console aniso/bias changed since the last
 // sweep, and frees retired samplers the GPU has passed. CRenderDeviceRenderR5::Begin runs it once
@@ -152,15 +160,17 @@ u32 r5_sampler_sweep_generation();
 // Makes the next draw rebind pipeline, dynamic state, vertex/index buffers and descriptors on its
 // command buffer. For a caller that lets foreign code (a vendor SDK) record into the buffer, which
 // leaves those bindings in a state the draw cache cannot know. Render thread only.
-void vk_draw_state_invalidate();
+void vk_draw_state_invalidate(CBackend& be);
 
-// Count of draws submitted this session (vk_submit_draw, vk_submit_draw_instanced
+// The depth range of the viewport of every following draw (CRender::rmNear, rmFar, rmNormal).
+void vk_set_viewport_depth(CBackend& be, float depth_min, float depth_max);
+void vk_get_viewport_depth(const CBackend& be, float& depth_min, float& depth_max);
+
+// Count of draws the backend submitted this session (vk_submit_draw, vk_submit_draw_instanced
 // and vk_submit_draw_group; a group advances it by its draw count). Occlusion-query
 // producers compare it before and after a draw to tell whether PrepareDrawVK
 // actually submitted it.
-struct VK_DrawStats
-{
-	u32 draws = 0;
-};
+u32 vk_draws_submitted(const CBackend& be);
 
-extern VK_DrawStats DrawStatsVK;
+// This backend's slot in R_constant_table::vk_block_record::shadow.
+u32 vk_recorder_index(const CBackend& be);

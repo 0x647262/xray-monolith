@@ -57,6 +57,8 @@ void VK_ConstantBufferShadow::Write(u32 offset, const void* src, u32 bytes, LPCS
 void VK_ConstantBufferShadow::WriteArray(const R_constant_load& L, u32 e, u32 stride, u32 count, const void* src,
     LPCSTR who)
 {
+    if (!count)
+        return;
     const u32 first = stride * e;
     const u32 bytes = stride * count;
     //	An element that starts past the declared array would land in the next constant.

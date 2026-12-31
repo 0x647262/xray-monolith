@@ -145,6 +145,7 @@
     <ClInclude Include="..\xrRender\du_sphere_part.h" />
     <ClInclude Include="..\xrRender\du_cylinder.h" />
     <ClInclude Include="..\xrRenderVK\vkHW.h" />
+    <ClInclude Include="..\xrRenderVK\vkFrameLoop.h" />
     <ClInclude Include="..\xrRenderVK\vkHW_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkLog.h" />
     <ClInclude Include="..\xrRenderVK\vkDebugGate.h" />
@@ -234,6 +235,7 @@
     <ClCompile Include="..\xrRenderVK\vkSwapchain.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderModules.cpp" />
     <ClCompile Include="..\xrRenderVK\vkFrameLoop.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkR_Backend_Targets.cpp" />
     <ClCompile Include="..\xrRenderVK\vkLog.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDebugGate.cpp" />
     <ClCompile Include="..\xrRenderVK\vkRenderDebug.cpp" />
@@ -258,6 +260,7 @@
     <ClCompile Include="..\xrRenderVK\vkR_constants_cache.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDispatch.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkLightMaterial.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp" />
     <ClCompile Include="..\xrRenderVK\vkState.cpp" />
     <ClCompile Include="..\xrRenderVK\vkPipeline.cpp" />

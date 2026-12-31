@@ -16,7 +16,8 @@
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK, RenderScopeVK, FrameLoopVK
+#include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK, RenderScopeVK
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../../xrEngine/shader_bus.h"
 

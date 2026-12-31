@@ -518,194 +518,14 @@ public:
 	virtual void ros_destroy(IRender_ObjectSpecific*& p) { xr_delete(p); }
 	virtual IRender_Glow* glow_create() { return xr_new<CGlow_R5>(); }
 
-	//	Per-object lighting for model shaders. Static geometry samples its hemi term from the level lightmap; a model has none,
-	//	so with these unset its hemi reads zero and the object goes black wherever the sun does not reach. Filled by apply_object
-	//	from the object's CROS_impl, as R4's apply_object fills its three.
-	//	Initial values only (frame zero, and draws whose object carries no ROS): R4's open-sky ceiling at the default
-	//	r2_dhemi_sky_scale (0.08): the per-face sums of LightTrack's 26-entry `hdir` table with every ray reaching the sky, times
-	//	that scale, floored at CROS_impl::update's 1/255 (no hdir entry points below the horizon, hence the floor on the down
-	//	face). Face order is CROS_impl's: +X +Y +Z then -X -Y -Z. A real traced object lands at or below these.
-	float o_hemi = 0.75f * 0.08f;
-	float o_sun = 0.75f;
-	float o_hemi_cube[6] = {0.540f, 0.809f, 0.538f, 0.540f, 1.f / 255.f, 0.538f};
-
-	//	Shader Bus: apply_object sets this when the object's own obj_hotness lane value (ShaderBus::object_hotness) replaced the
-	//	engine hotness, so the draw right after it skips the per-material hot-texture test below. Consumed (cleared) by the next
-	//	apply_lmaterial/apply_lmaterial_tracked, as R4's o_hotness_own.
-	bool o_hotness_own = false;
-
+	//	Per-object lighting for model shaders, as R4's apply_object: the object's CROS_impl fills cmd_list's o_hemi, o_sun
+	//	and o_hemi_cube, which apply_lmaterial writes. Static geometry samples its hemi term from the level lightmap; a model
+	//	has none and is lit by these alone wherever the sun does not reach.
 	//	Out of line: IRenderable is only forward-declared here.
-	void apply_object(IRenderable* O);
+	void apply_object(CBackend& cmd_list, IRenderable* O);
 
 	//	Out of line: r5.cpp's cl_LOD binder owns the constant handle this writes through (see the set_LOD/calcLOD block there).
 	void set_LOD(float LOD);
-
-	//	The sampler name apply_lmaterial resolves, interned once so a call does a table lookup only. Filled lazily on first
-	//	use, released by CRender::destroy().
-	shared_str m_lmat_k_base;
-	void lmat_key_release() { m_lmat_k_base = shared_str(); }
-
-	//	The CURRENT table's s_base sampler, or null: a table without one gets no material step, as in R4.
-	R_constant* lmat_base_sampler()
-	{
-		if (!m_lmat_k_base)
-			m_lmat_k_base._set("s_base");
-		return RCache.get_c(m_lmat_k_base);
-	}
-
-	//	L_material.w carries the surface's material id, remapped as R4 does so the shader's lookup lands on the same row.
-	static float lmat_mtl_w(float mtl) { return (mtl < 5.f) ? (mtl + .5f) / 4.f : mtl; }
-
-	//	Counters for the 'VK lmat elide:' debug line (r5_scene.cpp): runs that applied vs runs apply_lmaterial_tracked skipped.
-	//	Incremented only under RenderDebug::Enabled().
-	u32 m_lmat_applied = 0;
-	u32 m_lmat_elided = 0;
-
-	//	What apply_lmaterial_tracked last wrote for the run loop that owns it.
-	struct LmatTrack
-	{
-		const void* ctable = nullptr;
-		float mtl_w = 0.f;
-		bool hot = false;
-		bool glow = false;
-		bool valid = false;
-	};
-
-	//	apply_lmaterial's output is a function of exactly four inputs: the bound constant table (which constants exist and where
-	//	the shadow is), L_material.w (s_base's texture m_material), and that texture's hot / glowing flags. o_hemi/o_sun/
-	//	o_hemi_cube are constant across a draw loop (only apply_object moves them) and the writes land in the table's own
-	//	persistent constant shadow, which only a table switch (set_Constants: handlers re-seat, hemi.unmap()) or a later write
-	//	touches. So a run that keeps the same table with the same (mtl_w, hot, glow) would rewrite the bytes already there.
-	void lmat_write(float mtl_w, bool hot, bool glow)
-	{
-		//	R4's per-material heat/glow mask (r4.h apply_lmaterial): only the mounted texture xrGame flagged hot/glowing carries
-		//	L_hotness/L_glowing; every other material clears both, so apply_object's per-object value cannot bleed onto a draw
-		//	whose surface was never marked hot or glowing.
-		if (!hot)
-			RCache.hemi.set_hotness(0.f, 0.f, 0.f, 0.f);
-		if (!glow)
-			RCache.hemi.set_glowing(0.f, 0.f, 0.f, 0.f);
-
-		//	The standard handlers have seated RCache.hemi on the bound table's constants; they upload no values themselves, so
-		//	a table bound after this call keeps what was last written to it.
-		//	Face order is CROS_impl's: +X +Y +Z then -X -Y -Z.
-		RCache.hemi.set_material(o_hemi, o_sun, 0.f, mtl_w);
-		RCache.hemi.set_pos_faces(o_hemi_cube[0], o_hemi_cube[1], o_hemi_cube[2]);
-		RCache.hemi.set_neg_faces(o_hemi_cube[3], o_hemi_cube[4], o_hemi_cube[5]);
-	}
-
-	void apply_lmaterial()
-	{
-		//	Shader Bus obj_ lanes: a material step right after apply_object keeps that object's values, any other one restores the
-		//	lanes' defaults (R_bus_object::apply_static; one branch when the table has no obj_ lane). First, like R4, ahead of
-		//	every early-out.
-		RCache.bus_object.apply_static();
-		const bool hotness_own = o_hotness_own;
-		o_hotness_own = false;
-		R_constant* C = lmat_base_sampler();
-		if (!C)
-			return;
-		CTexture* T = RCache.get_ActiveTexture(u32(C->samp.index));
-		const float mtl = T ? T->m_material : 0.f;
-		lmat_write(lmat_mtl_w(mtl), hotness_own || (T && T->m_is_hot), T && T->m_is_glowing);
-		if (RenderDebug::Enabled())
-			lmat_note(T, mtl);
-	}
-
-	//	apply_lmaterial for a sorted run loop: skips the writes when the run keeps the previous run's table and resolves to the
-	//	same (mtl_w, hot, glow). `ct` MUST be the table the run's set_Element just bound, and `last` MUST be fresh
-	//	(valid == false) at loop start and be the only apply path used between its runs. The resolve itself (one s_base lookup
-	//	plus the texture's three fields) still runs per run: it is the input. A table without s_base is not written and
-	//	invalidates `last`. Returns TRUE if it wrote.
-	bool apply_lmaterial_tracked(const void* ct, LmatTrack& last)
-	{
-		//	Shader Bus: not covered by the elision below. The bus write is per material step and depends on R_bus_object's own
-		//	state (whether an object draw just ran, the lane set of the bound table), none of which is among the four inputs the
-		//	elision keys on, so it runs on every call, before the test. One branch when the table declares no obj_ lane; with
-		//	lanes it rewrites their defaults, which a run following an object draw or a table switch needs.
-		RCache.bus_object.apply_static();
-		const bool hotness_own = o_hotness_own;
-		o_hotness_own = false;
-		R_constant* C = lmat_base_sampler();
-		if (!C)
-		{
-			last.valid = false;
-			return false;
-		}
-		CTexture* T = RCache.get_ActiveTexture(u32(C->samp.index));
-		const float mtl = T ? T->m_material : 0.f;
-		const float mtl_w = lmat_mtl_w(mtl);
-		const bool hot = hotness_own || (T && T->m_is_hot);
-		const bool glow = T && T->m_is_glowing;
-		//	Float compare on purpose: a NaN material never matches and so always writes.
-		if (last.valid && last.ctable == ct && last.mtl_w == mtl_w && last.hot == hot && last.glow == glow)
-		{
-			if (RenderDebug::Enabled())
-				++m_lmat_elided;
-			return false;
-		}
-		lmat_write(mtl_w, hot, glow);
-		if (RenderDebug::Enabled())
-		{
-			++m_lmat_applied;
-			lmat_note(T, mtl);
-		}
-		last.ctable = ct;
-		last.mtl_w = mtl_w;
-		last.hot = hot;
-		last.glow = glow;
-		last.valid = true;
-		return true;
-	}
-
-	void lmat_note(CTexture* T, float mtl)
-	{
-		//	Debug material telemetry, wall-clock throttled: per frame, the apply count and the distinct (base texture -> mtl) pairs.
-		//	Splits an angular material flicker into "the value for a texture moved" (input instability) versus "values are stable
-		//	but some draw path inherited another surface's material" (a set_Element-only path).
-		//	Gated on RenderDebug::Enabled(), never on a fresh command-line scan: this runs once per state run in the sorted draw
-		//	loop and once per dynamic object, so the gate must cost a load and a branch.
-		if (RenderDebug::Enabled())
-		{
-			static u32 s_frame = 0, s_applies = 0, s_seen_n = 0, s_over = 0, s_next = 0;
-			//	s_tex holds raw pointers only for same-frame dedup and MUST NEVER be dereferenced: the print below fires on a later
-			//	frame, and across a level reload these textures are already freed. The name is captured at insertion into s_name
-			//	instead: shared_str is pool-refcounted, so the copy outlives the texture.
-			static CTexture* s_tex[12];
-			static shared_str s_name[12];
-			static float s_mtl[12];
-			if (Device.dwFrame != s_frame)
-			{
-				if (Device.dwTimeGlobal >= s_next && s_applies)
-				{
-					s_next = Device.dwTimeGlobal + 2000;
-					RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK lmat: %u applies, %u distinct%s", s_applies, s_seen_n,
-					    s_over ? " (+overflow)" : "");
-					for (u32 k = 0; k < s_seen_n; ++k)
-						RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK lmat:   '%s' mtl %.3f",
-						    s_name[k].c_str() ? s_name[k].c_str() : "<none>", s_mtl[k]);
-				}
-				s_frame = Device.dwFrame;
-				s_applies = 0; s_seen_n = 0; s_over = 0;
-			}
-			++s_applies;
-			CTexture* T2 = T;
-			bool found = false;
-			for (u32 k = 0; k < s_seen_n; ++k)
-				if (s_tex[k] == T2) { found = true; break; }
-			if (!found)
-			{
-				if (s_seen_n < 12)
-				{
-					s_tex[s_seen_n] = T2;
-					s_name[s_seen_n] = T2 ? T2->cName : shared_str("<none>");
-					s_mtl[s_seen_n] = mtl;
-					++s_seen_n;
-				}
-				else ++s_over;
-			}
-		}
-	}
 	IRenderVisual* model_CreatePE(LPCSTR name);
 	virtual IRenderVisual* model_CreateParticles(LPCSTR name);
 	//	R4's CRender::ExportParticles/ImportParticles (r4.cpp). The base IRender no-op (xrEngine/Render.h) would leave the
@@ -1543,9 +1363,9 @@ public:
 	virtual void ScreenshotAsyncBegin();
 	virtual void ScreenshotAsyncEnd(CMemoryWriter& memory_writer);
 
-	//	Viewport depth-range modes, R4's fixed-viewport job done through the dynamic viewport (r5_vp_depth_* is read at every
-	//	draw). Near compresses the HUD into the front slice so the weapon cannot clip into world geometry; far pushes the skybox
-	//	behind everything.
+	//	Viewport depth-range modes, R4's fixed-viewport job done through the dynamic viewport (vk_set_viewport_depth, recorded
+	//	per draw). Near compresses the HUD into the front slice so the weapon cannot clip into world geometry; far pushes the
+	//	skybox behind everything.
 	void rmNear();
 	void rmFar();
 	void rmNormal();

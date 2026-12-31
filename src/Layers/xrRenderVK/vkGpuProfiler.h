@@ -122,8 +122,8 @@ inline FrameCounters TakeFrameCounters() { return {}; }
 // default grass and most volumetric cones, has no zone of its own there: its time is in "dx11/execute_cmdlist".
 // It calls BeginScope/EndScope directly: RENDER_SCOPE would also add a capture label and an
 // r__gpu_timeline row, and the zone must change nothing but the Tracy timeline.
-// It is a template over the frame loop so this header needs no vkHW.h; R5_GPU_SUBZONE passes
-// FrameLoopVK, which every expansion site already sees. Declare it in the block it measures (RAII, so
+// It is a template over the frame loop so this header needs no vkFrameLoop.h; R5_GPU_SUBZONE passes
+// FrameLoopVK, so a file that uses it includes vkFrameLoop.h. Declare it in the block it measures (RAII, so
 // every exit closes it).
 template <class Loop> struct SubZone
 {

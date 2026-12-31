@@ -33,6 +33,7 @@
 #include "../xrRender/GpuTimeline.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkTexture.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRender/FVF.h"
 #include "r5_debug_render.h"
 
@@ -75,6 +76,15 @@ void CBackend::InitDebugDraw()
 void CBackend::DestroyDebugDraw()
 {
 }
+
+void CBackend::dbg_DP(D3DPRIMITIVETYPE, ref_geom, u32, u32) {}
+void CBackend::dbg_DIP(D3DPRIMITIVETYPE, ref_geom, u32, u32, u32, u32, u32) {}
+void CBackend::dbg_Draw(D3DPRIMITIVETYPE, FVF::L*, int, u16*, int) {}
+void CBackend::dbg_Draw(D3DPRIMITIVETYPE, FVF::L*, int) {}
+void CBackend::dbg_DrawOBB(Fmatrix&, Fvector&, u32) {}
+void CBackend::dbg_DrawTRI(Fmatrix&, Fvector&, Fvector&, Fvector&, u32) {}
+void CBackend::dbg_DrawLINE(Fmatrix&, Fvector&, Fvector&, u32) {}
+void CBackend::dbg_DrawEllipse(Fmatrix&, u32) {}
 
 //////////////////////////////////////////////////////////////////////////
 // The full render console, shared with R4 through xrRender_console.cpp. It must register the one pointer the engine

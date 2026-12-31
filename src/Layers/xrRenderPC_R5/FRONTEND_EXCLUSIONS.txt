@@ -174,8 +174,6 @@ Sharing candidates still open
 - Sun accumulation hull: corners and facetable in r4_rendertarget_accum_direct.cpp
   against g_sun_hull_corners and g_sun_hull_faces in r5_rendertarget_sun.cpp
   (the same 8 corners and 16 triangles). Needs that file's owner to extract.
-- Rain shadow fit: r4_R_rain.cpp against render_rain_smap in r5_smap_rain.cpp
-  (the same wform/cuboid pattern as the sun).
 - Visibility traversal (CSector::traverse against TraverseSectors): shares the
   portal gates (HOM, SSA, fade) but not storage; needs a policy-based
   extraction and a DX11 A/B before it is worth the risk.

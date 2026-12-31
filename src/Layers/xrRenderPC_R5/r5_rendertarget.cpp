@@ -59,7 +59,8 @@
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkConstantTable.h"
 #include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h" // DrawStatsVK.draws, phase_occq's skipped-draw check
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"
 #include "../xrRenderVK/vkLog.h"

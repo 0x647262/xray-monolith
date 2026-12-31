@@ -42,7 +42,8 @@
 #include "../xrRender/blenders/Blender.h"
 #include "../xrRender/blenders/Blender_Recorder.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK, FrameLoopVK
+#include "../xrRenderVK/vkRenderTarget.h"      // RenderTargetsVK
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkLog.h"
 
 #include "../xrRenderVK/vkGpuProfiler.h" // R5_GPU_SUBZONE

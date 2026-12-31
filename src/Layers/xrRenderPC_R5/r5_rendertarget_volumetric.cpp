@@ -9,6 +9,7 @@
 #include "r5_console.h"
 #include "r5_rt_ops.h" // r5_open_overwrite
 #include "../xrRenderVK/vkShaderCompiler.h"
+#include "../xrRenderVK/vkFrameLoop.h" // R5_GPU_SUBZONE
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderPC_R4/r2_types.h"

@@ -5,6 +5,9 @@
 #include "vkState.h"
 #include "vkConstantTable.h"
 #include "../xrRender/tss_def.h"
+//	XRDX10SAMP_* / XRDX10RS_*: states the blender records that D3D9 has no token
+//	for. tss.h defines them for USE_VK too.
+#include "../xrRender/tss.h"
 
 #include <algorithm>
 #include <atomic>
@@ -111,7 +114,6 @@ vkState::vkState()
 	// disagree on every shader that leaves something unset.
 	fill_mode = D3DFILL_SOLID;
 	cull_mode = D3DCULL_CCW;   // == D3D11 CULL_BACK
-	scissor = FALSE;
 
 	z_enable = TRUE;
 	z_write = TRUE;
@@ -123,10 +125,6 @@ vkState::vkState()
 	stencil_zfail = D3DSTENCILOP_KEEP;
 	stencil_pass = D3DSTENCILOP_KEEP;
 	stencil_func = D3DCMP_ALWAYS;
-	stencil_ccw_fail = D3DSTENCILOP_KEEP;
-	stencil_ccw_zfail = D3DSTENCILOP_KEEP;
-	stencil_ccw_pass = D3DSTENCILOP_KEEP;
-	stencil_ccw_func = D3DCMP_ALWAYS;
 	stencil_ref = u32(-1);
 	alpha_ref = 0;
 
@@ -138,9 +136,8 @@ vkState::vkState()
 	blend_src_a = D3DBLEND_ONE;
 	blend_dst_a = D3DBLEND_ZERO;
 	blend_op_a = D3DBLENDOP_ADD;
-	for (u32 i = 0; i < 4; ++i)
-		write_mask[i] = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
-			D3DCOLORWRITEENABLE_BLUE | D3DCOLORWRITEENABLE_ALPHA;
+	write_mask = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE | D3DCOLORWRITEENABLE_ALPHA;
 
 	ZeroMemory(samplers, sizeof(samplers));
 }
@@ -226,4 +223,216 @@ void vkState::InitSamplers(vkState& state, SimulatorStates& state_code,
 		if (t_sampler_recording)
 			t_sampler_recording->push_back({u8(stage), u8(i), descs[i]});
 	}
+}
+
+void SimulatorStates::UpdateVK(vkState& state) const
+{
+    for (u32 it = 0; it < States.size(); it++)
+    {
+        const State& S = States[it];
+        //	Texture stage states (type 1) died with the fixed-function pipeline;
+        //	samplers (type 2) are handled by the UpdateDesc overload below.
+        if (S.type != 0)
+            continue;
+
+        switch (S.v1)
+        {
+        //	rasterizer
+        case D3DRS_FILLMODE:
+            state.fill_mode = S.v2;
+            break;
+        case D3DRS_CULLMODE:
+            state.cull_mode = S.v2;
+            break;
+
+        //	depth
+        case D3DRS_ZENABLE:
+            state.z_enable = S.v2 ? TRUE : FALSE;
+            break;
+        case D3DRS_ZWRITEENABLE:
+            state.z_write = S.v2 ? TRUE : FALSE;
+            break;
+        case D3DRS_ZFUNC:
+            state.z_func = S.v2;
+            break;
+
+        //	stencil
+        case D3DRS_STENCILENABLE:
+            state.stencil_enable = S.v2 ? TRUE : FALSE;
+            break;
+        case D3DRS_STENCILMASK:
+            state.stencil_mask = S.v2 & 0xFF;
+            break;
+        case D3DRS_STENCILWRITEMASK:
+            state.stencil_writemask = S.v2 & 0xFF;
+            break;
+        case D3DRS_STENCILFAIL:
+            state.stencil_fail = S.v2;
+            break;
+        case D3DRS_STENCILZFAIL:
+            state.stencil_zfail = S.v2;
+            break;
+        case D3DRS_STENCILPASS:
+            state.stencil_pass = S.v2;
+            break;
+        case D3DRS_STENCILFUNC:
+            state.stencil_func = S.v2;
+            break;
+
+        //	refs, which D3D11 keeps on the state object rather than in a desc
+        case D3DRS_STENCILREF:
+            state.stencil_ref = S.v2;
+            break;
+        case D3DRS_ALPHAREF:
+            state.alpha_ref = S.v2;
+            break;
+
+        //	blend
+        case XRDX10RS_ALPHATOCOVERAGE:
+            state.a2c = S.v2 ? TRUE : FALSE;
+            break;
+        case D3DRS_ALPHABLENDENABLE:
+            state.blend_enable = S.v2 ? TRUE : FALSE;
+            break;
+        case D3DRS_SRCBLEND:
+            state.blend_src = S.v2;
+            break;
+        case D3DRS_DESTBLEND:
+            state.blend_dst = S.v2;
+            break;
+        case D3DRS_BLENDOP:
+            state.blend_op = S.v2;
+            break;
+        case D3DRS_SRCBLENDALPHA:
+            state.blend_src_a = S.v2;
+            break;
+        case D3DRS_DESTBLENDALPHA:
+            state.blend_dst_a = S.v2;
+            break;
+        case D3DRS_BLENDOPALPHA:
+            state.blend_op_a = S.v2;
+            break;
+        case D3DRS_COLORWRITEENABLE:
+            state.write_mask = S.v2;
+            break;
+        }
+    }
+}
+
+void SimulatorStates::UpdateDesc(VK_SamplerDesc descArray[16], bool SamplerUsed[16],
+                                 int iBaseSamplerIndex) const
+{
+    //	Bit layout of D3D11_FILTER, which is what VK_SamplerDesc::filter carries
+    //	and vkSamplerCache.cpp:9-30 decodes. Same constants as R4's UpdateDesc
+    //	(tss_def.cpp), for the same reason: the blender sets min/mag/mip filters as three
+    //	independent tokens, and D3D11 packs them into one enum value.
+    const int MipfilterLinear = 0x01;
+    const int MagfilterLinear = 0x04;
+    const int MinfilterLinear = 0x10;
+    const int AllfilterLinear = 0x15;
+    const int FilterAnisotropic = 0x40;
+    const int FilterComparison = 0x80;
+
+    for (u32 it = 0; it < States.size(); it++)
+    {
+        const State& S = States[it];
+        if (S.type != 2)
+            continue;
+
+        int iSamplerIndex = int(S.v1) - iBaseSamplerIndex;
+        if (iSamplerIndex < 0 || iSamplerIndex >= 16)
+            continue;
+
+        SamplerUsed[iSamplerIndex] = true;
+        VK_SamplerDesc& desc = descArray[iSamplerIndex];
+
+        switch (S.v2)
+        {
+        case D3DSAMP_MAGFILTER:
+            if (S.v3 == D3DTEXF_LINEAR)
+                desc.filter |= MagfilterLinear;
+            else
+                desc.filter &= ~MagfilterLinear;
+            break;
+
+        case D3DSAMP_MINFILTER:
+            if (S.v3 == D3DTEXF_LINEAR)
+                desc.filter |= MinfilterLinear;
+            else
+                desc.filter &= ~MinfilterLinear;
+            break;
+
+        case D3DSAMP_MIPFILTER:
+            if (S.v3 == D3DTEXF_LINEAR)
+                desc.filter |= MipfilterLinear;
+            else
+                desc.filter &= ~MipfilterLinear;
+            break;
+
+        case XRDX10SAMP_ANISOTROPICFILTER:
+            if (S.v3)
+                desc.filter |= FilterAnisotropic;
+            else
+                desc.filter &= ~FilterAnisotropic;
+            break;
+
+        case XRDX10SAMP_COMPARISONFILTER:
+            if (S.v3)
+                desc.filter |= FilterComparison;
+            else
+                desc.filter &= ~FilterComparison;
+            break;
+
+        //	D3DTEXTUREADDRESS and D3D11_TEXTURE_ADDRESS_MODE number identically
+        //	(WRAP 1 .. MIRROR_ONCE 5), so the token passes straight through to
+        //	the value vkSamplerCache::r5_map_address expects. Same for
+        //	D3DCMPFUNC and D3D11_COMPARISON_FUNC below.
+        case D3DSAMP_ADDRESSU:
+            desc.addressU = S.v3;
+            break;
+        case D3DSAMP_ADDRESSV:
+            desc.addressV = S.v3;
+            break;
+        case D3DSAMP_ADDRESSW:
+            desc.addressW = S.v3;
+            break;
+
+        case D3DSAMP_MIPMAPLODBIAS:
+            desc.mipLodBias = *((float*)(&(S.v3)));
+            break;
+        case D3DSAMP_MAXANISOTROPY:
+            desc.maxAnisotropy = S.v3;
+            break;
+        case XRDX10SAMP_COMPARISONFUNC:
+            desc.comparisonFunc = S.v3;
+            break;
+        case XRDX10SAMP_MINLOD:
+            desc.minLod = float(S.v3);
+            break;
+        case D3DSAMP_MAXMIPLEVEL:
+            desc.maxLod = float(S.v3);
+            break;
+
+        //	D3DSAMP_BORDERCOLOR: packed 0xAARRGGBB, same encoding R4's UpdateDesc
+        //	(tss_def.cpp) decodes at case D3DSAMP_BORDERCOLOR (BorderColor[0..3]).
+        //	vkSamplerCache::r5_map_border_color maps it to the nearest
+        //	VkBorderColor built-in at sampler-create time; this arm just
+        //	carries the raw value through so it becomes part of the cache key.
+        case D3DSAMP_BORDERCOLOR:
+            desc.borderColor = S.v3;
+            break;
+        }
+    }
+
+    //	Same two fixups as R4's UpdateDesc (tss_def.cpp): anisotropy implies linear on all
+    //	three filters, and an inverted LOD range is clamped rather than passed
+    //	on. Vulkan rejects minLod > maxLod outright.
+    for (u32 i = 0; i < 16; ++i)
+    {
+        VK_SamplerDesc& desc = descArray[i];
+        if (desc.filter & FilterAnisotropic)
+            desc.filter |= AllfilterLinear;
+        if (desc.minLod > desc.maxLod)
+            desc.maxLod = desc.minLod;
+    }
 }

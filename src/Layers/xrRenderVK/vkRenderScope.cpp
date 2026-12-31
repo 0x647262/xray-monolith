@@ -17,6 +17,7 @@
 
 #include "stdafx.h"
 #include "vkRenderTarget.h"
+#include "vkFrameLoop.h"
 #include "vkBarrier.h"
 #include "vkFormatTraits.h"
 #include "vkLog.h"
@@ -230,7 +231,7 @@ void VK_RenderScope::SetFrameTarget(VkCommandBuffer cmd, VkImageView view, VkExt
 		m_clear_armed_by = nullptr;
 	}
 
-	//	BeginFrame does not open the frame target (see "Lazy frame-target open" in vkHW.h): the frame's one
+	//	BeginFrame does not open the frame target (see "Lazy frame-target open" in vkFrameLoop.h): the frame's one
 	//	clear is deferred to the first open of that view, which is this one if nothing drew into it earlier. It
 	//	wins over the caller's own arguments: they describe a mid-frame return, the pending clear the frame
 	//	start. A caller that armed DiscardNextOpen has proven its next draw overwrites every pixel, so the

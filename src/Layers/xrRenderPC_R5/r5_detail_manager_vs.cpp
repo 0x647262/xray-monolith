@@ -1240,7 +1240,7 @@ void bind_detail_pass(ShaderElement* E, u32 iPass, DetailDumpNames& names)
 	RCache.set_Element(E, iPass);
 					//	Same call the dx10 detail manager makes after its bind: without it the grass
 					//	packs whatever material the previous walker applied.
-	RImplementation.apply_lmaterial();
+	RCache.apply_lmaterial();
 					//	Probed here rather than at shader load because this is the element the constants
 					//	actually go to; details\set reflecting a name says nothing about what a detail
 					//	shader reflected. Same diagnostic-first ordering as the reported-count guard
@@ -1311,7 +1311,7 @@ void draw_detail_instanced(DetailDumpDraw& dump, CDetail& Object, const R_consta
 {
 	if (!run.count)
 		return;
-	vk_bind_structured_srv(C_buffer.samp.index, dump.block.buffer, dump.block.offset,
+	vk_bind_structured_srv(RCache, C_buffer.samp.index, dump.block.buffer, dump.block.offset,
 	                       VkDeviceSize(dump.block.count) * sizeof(DetailInstance));
 	RCache.set_Geometry(Object.hw_Geom);
 	dump.batched_geom_bound = false;
@@ -1736,7 +1736,7 @@ void draw_detail_dump(CDetailManager& dm, const DetailDump& dump)
 	}
 
 	if (dump.block.count)
-		vk_unbind_structured_srv();
+		vk_unbind_structured_srv(RCache);
 }
 
 //	Empties the dump's visible lists after its last draw. The gather keeps its own list of the slots.

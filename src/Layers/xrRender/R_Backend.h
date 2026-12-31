@@ -14,6 +14,8 @@
 #include "r_constants_cache.h"
 #if defined(USE_VK)
 #include "../xrRenderVK/vkConstantBuffer.h"
+struct VK_DrawRecorder;
+extern VK_DrawRecorder DrawRecorderVK; // the render thread's
 #endif
 #include "r_backend_xform.h"
 #include "r_backend_hemi.h"
@@ -220,6 +222,9 @@ public:
 #elif defined(USE_VK)
     //	R5's triLOD constant of the bound table (cl_LOD::setup), null when it has none.
     R_constant* lod_constant = nullptr;
+    //	What the command buffer this backend records into already holds, and the caches in front of it
+    //	(xrRenderVK/vkDraw.cpp). One backend, one recorder.
+    VK_DrawRecorder* vk_recorder = &DrawRecorderVK;
 #endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -288,10 +293,17 @@ private:
 #endif
 #endif //	USE_DX10
 #endif
-#if defined(USE_VK) && !defined(DEBUG)
+#if defined(USE_VK)
     //	The shader names feed diagnostics in release builds too.
-    LPCSTR ps_name;
-    LPCSTR vs_name;
+#ifndef DEBUG
+    LPCSTR ps_name = nullptr;
+    LPCSTR vs_name = nullptr;
+#else
+    LPCSTR gs_name = nullptr;
+    LPCSTR hs_name = nullptr;
+    LPCSTR ds_name = nullptr;
+    LPCSTR cs_name = nullptr;
+#endif
 #endif
     u32 stencil_enable;
     u32 stencil_func;
@@ -526,6 +538,21 @@ public:
     float o_sun;
 
     void apply_lmaterial();
+#if defined(USE_VK)
+    //	What apply_lmaterial_tracked last wrote for the run loop that owns it.
+    struct LmatTrack
+    {
+        const R_constant_table* ctable = nullptr;
+        float mtl_w = 0.f;
+        bool hot = false;
+        bool glow = false;
+        bool valid = false;
+    };
+    //	apply_lmaterial for a sorted run loop: skips the writes that would repeat the previous run's (vkLightMaterial.cpp).
+    bool apply_lmaterial_tracked(LmatTrack& last);
+    //	o_hemi, o_sun and o_hemi_cube of a draw without an object: open sky. Statics and grass send them.
+    void reset_lmaterial();
+#endif
     void gpu_mark_begin(LPCWSTR name);
     void gpu_mark_end();
 
@@ -1118,6 +1145,9 @@ public:
 #if defined(USE_DX10) || defined(USE_DX11)
           ,
           StateManager(*this), constants(*this)
+#elif defined(USE_VK)
+          ,
+          constants(*this)
 #endif
     {
         Invalidate();
@@ -1244,6 +1274,8 @@ public:
 private:
     //	Both backends defer the attachment and topology switch to the next draw.
     void ApplyRTandZB();
+    //	Out-of-line slow path of ApplyRTandZB (xrRenderVK/vkR_Backend_Targets.cpp).
+    void ApplyRTandZB_VK();
     void ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology);
     bool m_bChangedRTorZB;
 
@@ -1253,7 +1285,7 @@ private:
     bool ps_compile_failed = false;
 
     //	1 while colorwrite_mask is an explicit set_ColorWriteEnable, 0 while it
-    //	is seeded from vkState::write_mask[0] at set_States. The pipeline
+    //	is seeded from vkState::write_mask at set_States. The pipeline
     //	builder cannot tell the two apart from the value - an override equal
     //	to the seeded mask is still an override - so the distinction travels
     //	as state, not as a value comparison.

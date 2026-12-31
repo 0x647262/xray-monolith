@@ -925,7 +925,7 @@ public:
 	//	rather than the node's own WaterEntry::e, which differs from s_ssfx_water, the shader of the
 	//	final on-screen draw (render_scene_water): two overrides, two shaders, one m_water list.
 	//	World/object/material match R4's static-water push (pObject=nullptr, pMatrix=&Fidentity;
-	//	render_scene_water's apply_object(nullptr)/Fidentity world is the same case); camera constants
+	//	render_scene_water's apply_object(RCache, nullptr)/Fidentity world is the same case); camera constants
 	//	(cam_pos/m_current/m_previous) reuse the frame-history recipe of phase_ssfx_ao/_il's build
 	//	passes (RImplementation.m_prev_cam_pos/Device.mProject/m_prev_full.mul(Device.mInvView)).
 	//	s_ssfx_water_ssr is probe-gated like every SSFX corpus stage (ssfxwaterssr_init()). The

@@ -284,7 +284,7 @@ void CBackend::clear_cs_resources()
 #endif
 
 #if defined(USE_VK)
-void r5_blend_constants_reset(); // vkDraw.h
+void r5_blend_constants_reset(CBackend& be); // vkDraw.h
 #endif
 
 void CBackend::Invalidate()
@@ -303,12 +303,15 @@ void CBackend::Invalidate()
     state = NULL;
     ps = NULL;
 #if defined(USE_VK)
+    //	set_PS and set_VS skip an equal shader and leave the name alone, so it goes with the shader
+    ps_name = nullptr;
+    vs_name = nullptr;
     ps_compile_failed = false;
     //	A target change left pending across the invalidate would make the next draw
     //	apply a null target set and close the frame scope.
     m_bChangedRTorZB = false;
     //	A blend factor a mask redraw set must not outlive the state it was set under (vkDraw.h)
-    r5_blend_constants_reset();
+    r5_blend_constants_reset(*this);
 #endif
     vs = NULL;
 #if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
@@ -372,6 +375,7 @@ void CBackend::Invalidate()
     //	unmap() first so apply(nullptr) only clears the drawn pointer.
     bus_object.unmap();
     bus_object.apply(nullptr);
+    reset_lmaterial();
 #endif
 
 #if defined(USE_DX10) || defined(USE_DX11)

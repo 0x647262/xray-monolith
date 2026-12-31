@@ -29,6 +29,7 @@
 #include "../xrRenderVK/vkConstantTable.h"
 #include "../xrRenderVK/vkBarrier.h"
 #include "../xrRenderVK/vkRenderTarget.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"
@@ -624,7 +625,7 @@ BOOL r5_table_declares_sampler(const R_constant_table& table)
 //	  smp_linear:   WRAP, LINEAR/LINEAR/LINEAR (gasmask_drops needs this one, blender_gasmask_drops.cpp)
 //	  smp_base:     WRAP, LINEAR/LINEAR/LINEAR. R4 registers it anisotropic, but its phase_scene_end lowers the
 //	                maximum anisotropy to 1 before these passes run. No D3DTEXF_ANISOTROPIC here: the state decoder
-//	                (tss_def.cpp) takes any min/mag token but LINEAR as point
+//	                (vkState.cpp) takes any min/mag token but LINEAR as point
 //	'required' is the caller's expected sampler (a diagnostic, not a contract; see the note below); every name is
 //	bound only if present. Sets every SAMP state directly rather than through r5_set_sampler: that helper hardcodes
 //	MIPFILTER=NONE, which smp_linear/smp_base's R4 semantics both contradict (MIPFILTER=LINEAR).

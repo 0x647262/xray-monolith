@@ -5,6 +5,8 @@
 
 #include "stdafx.h"
 #include "vkHW.h"
+#include "vkFrameLoop.h"
+#include "vkPipeline.h"
 #include "vkHW_internal.h"
 #include "vkBarrier.h"
 #include "vkGpuPhaseTimer.h"
@@ -707,7 +709,7 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 	//	refused upscaler or HDR10 setup or by a restart without pixels. Gated on presentation mode alone, so a
 	//	suppressed frame still records and submits (one can render on the old targets) while the flag waits for the next
 	//	presenting frame's recreate-and-retry (CRenderDeviceRenderR5::EstablishFrame); see the flag's comment
-	//	in vkHW.h. Never cleared here in either mode; a successful Create() or RebuildSwapchainSync() does that.
+	//	in vkFrameLoop.h. Never cleared here in either mode; a successful Create() or RebuildSwapchainSync() does that.
 	const BOOL offscreen = (VK_NULL_HANDLE != offscreen_target);
 	if (!m_ready)
 		return FALSE;
@@ -733,8 +735,8 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 		wait_timer.Start();
 
 	//	The stats Wait timer covers this slot wait, the early one in WaitNextSlot, the acquire below, the present call
-	//	when EndFrame makes it itself, and the device idle. The join with the present thread (CompleteAsyncPresent)
-	//	is not in it. Begin/End pairs never nest.
+	//	when EndFrame makes it itself, the wait for the present thread (CompleteAsyncPresent), and the device idle.
+	//	Begin/End pairs never nest.
 	Device.Statistic->RenderDUMP_Wait.Begin();
 	if (f.timeline_value)
 	{
@@ -854,7 +856,7 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 		TexturesVK.FlushVideoUploads(f.cmd);
 	}
 
-	// The frame target's rendering scope opens lazily (see vkHW.h "Lazy frame-target open"): anything
+	// The frame target's rendering scope opens lazily (see vkFrameLoop.h "Lazy frame-target open"): anything
 	// that needs it goes through VK_RenderScope so a later u_setrt can end it and open its own; two
 	// owners calling vkCmdBeginRendering would nest, which is invalid.
 	if (!offscreen)
@@ -966,7 +968,7 @@ BOOL VK_FrameLoop::EndFrame()
 		//	Presentation mode only: the COLOR_ATTACHMENT->PRESENT_SRC barrier for `image` is recorded only
 		//	here, and the buffer holding it failed to close. Nothing can legally present `image`, and
 		//	f.acquire is left signaled with nothing to wait on it (the wait lives in the vkQueueSubmit2
-		//	below, which this skips). Set the flag the next presenting BeginFrame checks first (vkHW.h) so
+		//	below, which this skips). Set the flag the next presenting BeginFrame checks first (vkFrameLoop.h) so
 		//	recovery runs through the same destroy/recreate path OUT_OF_DATE uses. An offscreen frame
 		//	acquired nothing and recorded no such barrier, so arming it would only force an unrelated
 		//	presenting frame through a needless swapchain rebuild.
@@ -1113,22 +1115,22 @@ BOOL VK_FrameLoop::EndFrame()
 	s_acquire_suboptimal = false;
 
 	frame_index = (frame_index + 1) % R5_FRAMES_IN_FLIGHT;
-	//	Outside BeginFrame/EndFrame's validity window from here on (see m_active_view in vkHW.h). The next
+	//	Outside BeginFrame/EndFrame's validity window from here on (see m_active_view in vkFrameLoop.h). The next
 	//	BeginFrame overwrites both before either is read; cleared here so a read between frames finds a
 	//	sentinel rather than stale content.
 	m_active_view = VK_NULL_HANDLE;
 	m_offscreen_active = FALSE;
 	return TRUE;
 }
-//	Out of line because the offscreen case resolves through RenderTargetsVK (vkRenderTarget.h), which
-//	vkHW.h cannot include (vkRenderTarget.h includes vkHW.h). Presentation mode answers from the
+//	Out of line so vkFrameLoop.h needs no render-target header: the offscreen case resolves through
+//	RenderTargetsVK (vkRenderTarget.h). Presentation mode answers from the
 //	swapchain_images array BeginFrame's acquire wrote image_index against; VK_RenderTargets::ImageOf()
 //	has no swapchain-view fallback (unlike FormatOf()/ExtentOf()), so the two modes read different
 //	backing stores.
 VkImage VK_FrameLoop::ActiveColorImage()
 {
 	//	Guarded on m_frame_valid, not just m_active_view != VK_NULL_HANDLE: see ActiveColorView in
-	//	vkHW.h for why the latter alone is insufficient after a failed EndFrame.
+	//	vkFrameLoop.h for why the latter alone is insufficient after a failed EndFrame.
 	if (!m_frame_valid || VK_NULL_HANDLE == m_active_view)
 		return VK_NULL_HANDLE;
 	if (m_offscreen_active)

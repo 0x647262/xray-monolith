@@ -326,12 +326,12 @@ struct VK_PipelineKey
 
 	//	Templates so this header needs neither type complete; the caller has it.
 	//	Sets the state's blend equation, alpha-to-coverage bit and colour write mask. `cw_mask` is CBackend's colour-write value:
-	//	it replaces the state's own write_mask[0] while `cw_override` is set (set_ColorWriteEnable since the last set_States), and
+	//	it replaces the state's own write_mask while `cw_override` is set (set_ColorWriteEnable since the last set_States), and
 	//	stands in for it when there is no state. With no state every other field is the pass-through blend (ONE, ZERO, ADD, off).
 	template <class S>
 	void SetBlend(const S* s, bool cw_override, u32 cw_mask)
 	{
-		const VkColorComponentFlags wm = r5_color_components((cw_override || !s) ? cw_mask : s->write_mask[0]);
+		const VkColorComponentFlags wm = r5_color_components((cw_override || !s) ? cw_mask : s->write_mask);
 		if (!s)
 		{
 			blend_sig = r5_blend_sig_pack(false, false, wm, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
@@ -391,6 +391,25 @@ struct VK_PipelineBuildInfo
 	//	True on a build issued by the prewarm (level load or per-model), which the post-prewarm census excludes: those builds
 	//	are the ones the prewarm exists to take off the render thread.
 	bool warm = false;
+};
+
+// Allocated-set fallback for the per-draw set. The "Set0" names mean the
+// per-draw set, which is set 1 of a graphics pipeline layout (set 0 holds the
+// canonical samplers) and set 0 of a compute one (vkConstantTable.h, R5_SET_*).
+// A shader whose per-draw descriptor count exceeds maxPushDescriptors cannot use a
+// push descriptor layout, so its set is a normal layout and each draw/dispatch
+// takes a set from the current frame slot's resettable pools
+// (VK_FrameLoop::AllocSet0). This is the per-layout description those pools are
+// sized from: the layout and how many descriptors of each type ONE set needs
+// (non-zero types only). Owned by the pipeline manager's layout cache; the
+// pointer in VK_PipelineManager::Entry is weak with the layout's lifetime. Never
+// built for a push layout.
+constexpr u32 R5_SET0_MAX_DESC_TYPES = 11; // VK_DESCRIPTOR_TYPE_SAMPLER..INPUT_ATTACHMENT
+struct VK_Set0Layout
+{
+	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+	VkDescriptorPoolSize per_set[R5_SET0_MAX_DESC_TYPES] = {};
+	u32 per_set_count = 0;
 };
 
 //	C4324: the counters below are cache-line aligned on purpose, which pads the class.

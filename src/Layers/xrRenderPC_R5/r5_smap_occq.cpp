@@ -2,6 +2,8 @@
 
 #include "stdafx.h"
 #include "r5_smap_internal.h"
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkDraw.h" // vk_get_viewport_depth
 
 //	Pending table and harvest. Contract: r5.h (CRender::m_occq_pending); primitives: vkHW.h (VK_HW::Occq*). Render
 //	thread only.
@@ -25,8 +27,7 @@ void CRender::occq_record(u32 idx, CLight_R5* L, u32 face)
 	{
 		OccqIssueProbe& probe = m_occq_probe[slot];
 		probe.frame = Device.dwFrame;
-		probe.vp_zmin = r5_vp_depth_min;
-		probe.vp_zmax = r5_vp_depth_max;
+		vk_get_viewport_depth(RCache, probe.vp_zmin, probe.vp_zmax);
 		probe.depth_format = u32(RenderScopeVK.DepthFormat());
 		probe.precise = HWVK.has_occlusion_query_precise ? 1 : 0;
 	}

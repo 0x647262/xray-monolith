@@ -330,14 +330,15 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
         if (0 == xr_strcmp(blk.name.c_str(), "$Globals"))
             stage.cbuffer_size = blk.size;
 
-        // Record it on the table too, and size the persistent CPU shadow the table owns for it:
-                // CBackend::set_Constants only reseats a pointer into it, so this is the one place a VK block's shadow
-                // is Reserve()'d.
+        // Record it on the table too, and size the persistent CPU shadows the table owns for it, one per recorder:
+                // CBackend::set_Constants only reseats a pointer into them, so this is the one place a VK block's shadows
+                // are Reserve()'d.
         {
             R_constant_table::vk_block_record rec;
             rec.key = r5_stage_to_cb_type(stageFlag) | blk.index;
             rec.size = blk.size;
-            rec.shadow.Reserve(blk.size);
+            for (VK_ConstantBufferShadow& shadow : rec.shadow)
+                shadow.Reserve(blk.size);
             table.m_VKBlocks.push_back(rec);
         }
 

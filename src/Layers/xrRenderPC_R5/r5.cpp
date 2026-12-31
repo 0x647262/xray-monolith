@@ -39,6 +39,8 @@
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkDraw.h"
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread - ScopeBegin/ScopeEnd
 #include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRender/dxRenderDeviceRender.h"
@@ -234,7 +236,7 @@ static class cl_sun_shafts_intensity : public R_constant_setup
 static class cl_alpha_ref : public R_constant_setup
 {
 	//	R4 uploads the active pass's alpha-reference token, normalized by 255 (dx10StateManager.cpp SetAlphaRef/BindAlphaRef).
-	//	R5's state decoder records the same token (tss_def.cpp's D3DRS_ALPHAREF case fills vkState::alpha_ref and set_States
+	//	R5's state decoder records the same token (vkState.cpp's D3DRS_ALPHAREF case fills vkState::alpha_ref and set_States
 	//	seeds CBackend::alpha_ref from it on every applied state), so RCache.get_AlphaRef() is the live per-pass value. A constant
 	//	0.0f would make clip(res - 0) never discard, passing every low-alpha texel R4 discards.
 	virtual void setup(CBackend& cmd_list, R_constant* C)
@@ -303,8 +305,14 @@ static void r5_create_target(CRenderTarget& target)
 //////////////////////////////////////////////////////////////////////////
 //	Creation and teardown.
 
+//	vkLightMaterial.cpp: the interned sampler name every material step looks up.
+void r5_light_material_create();
+void r5_light_material_destroy();
+
 void CRender::create()
 {
+	r5_light_material_create();
+
 	//	Re-run the option probes here, where r4.cpp create() does them. The device Create() call happens before the game's
 	//	archives are mounted, so every FS.exist() probe there answers FALSE and the whole SSFX family (water, fog, terrain,
 	//	glass) reports unavailable. The function resets the struct first, so running it twice is harmless.
@@ -371,8 +379,7 @@ void CRender::destroy()
 	xr_delete(Details);
 	xr_delete(Wallmarks);
 	PSLibrary.OnDestroy();
-	//	Release the interned apply_lmaterial key (see r5.h).
-	lmat_key_release();
+	r5_light_material_destroy();
 }
 
 //	The skeleton-wallmark entry points live here so the downcast to CKinematics sees the complete type and adjusts past the
@@ -1148,6 +1155,16 @@ const xrProfiler::SrcLoc* r5_phase_srcloc(u32 id)
 	static const Table table;
 	return &table.locs[id];
 }
+
+R5ProfPhase::R5ProfPhase(u32 i) : cpu_zone(r5_phase_srcloc(i)), cmd(VK_NULL_HANDLE)
+{
+	//	hom rasterises on the CPU and records nothing, so it has no GPU zone.
+	if (R5P_hom != i && FrameLoopVK.m_frame_valid)
+	{
+		cmd = FrameLoopVK.current().cmd;
+		vkGpuProfiler::EnterPhase(cmd, i, r5_phase_name(i), r5_phase_color(i));
+	}
+}
 #endif
 
 //	RENDER_SCOPE: a debug label region plus, while the gpu_timeline window records, a GPU timestamp scope. Begin returns the
@@ -1155,7 +1172,8 @@ const xrProfiler::SrcLoc* r5_phase_srcloc(u32 id)
 //	honour (markers off, no frame recording, timer idle) returns scope_none and End does nothing for it.
 //	The label is owned by VK_RenderScope (PushExternalLabel), which ends and re-begins it around every rendering scope
 //	boundary so it never straddles one. It also remembers which command buffer the label opened on: the frame can end between
-//	Begin and End (device reset inside a scope).
+//	Begin and End (device reset inside a scope). The stack, the label slots and the command buffer belong to the render
+//	thread, so a caller on any other thread gets no scope.
 namespace
 {
 	constexpr u32 k_scope_none = u32(-1);
@@ -1172,7 +1190,7 @@ namespace
 
 u32 CRender::ScopeBegin(LPCWSTR name)
 {
-	if (s_scope_depth >= k_scope_max_depth)
+	if (!vk_on_engine_thread() || s_scope_depth >= k_scope_max_depth)
 		return k_scope_none;
 
 	const bool label = HWVK.LabelsActive() && FrameLoopVK.m_frame_valid;
@@ -1199,7 +1217,7 @@ u32 CRender::ScopeBegin(LPCWSTR name)
 
 void CRender::ScopeEnd(u32 scope)
 {
-	if (k_scope_none == scope)
+	if (k_scope_none == scope || !vk_on_engine_thread())
 		return;
 	//	Scopes are RAII-nested, so the one closing is the top. Anything else is a caller that leaked a scope: leave the stack as it
 	//	is rather than end a scope that belongs to an outer one.
@@ -1289,20 +1307,17 @@ bool r5_mdi_table_has_lod(R_constant_table* t)
 
 void CRender::rmNear()
 {
-	r5_vp_depth_min = 0.f;
-	r5_vp_depth_max = 0.02f;
+	vk_set_viewport_depth(RCache, 0.f, 0.02f);
 }
 
 void CRender::rmFar()
 {
-	r5_vp_depth_min = 0.99999f;
-	r5_vp_depth_max = 1.f;
+	vk_set_viewport_depth(RCache, 0.99999f, 1.f);
 }
 
 void CRender::rmNormal()
 {
-	r5_vp_depth_min = 0.f;
-	r5_vp_depth_max = 1.f;
+	vk_set_viewport_depth(RCache, 0.f, 1.f);
 }
 
 //	Screen-space-area discard threshold, in the units every ssa test in the shared layer compares against. R4 computes it in

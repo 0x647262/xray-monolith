@@ -7,6 +7,7 @@
 #include "r5_rt_ops.h"
 #include "../xrRenderVK/vkDraw.h" // vk_draw_state_invalidate
 #include "../xrRenderVK/vkReShade.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../../ReShadeCompat/reshade_compat.h"
 
 namespace
@@ -46,7 +47,7 @@ public:
 		RenderTargetsVK.LendInGeneral(cmd, depth, TRUE);
 		m_pass.Execute(cmd, FrameLoopVK.frame_index, FrameLoopVK.record_serial, image, FrameLoopVK.ActiveColorView());
 		RenderTargetsVK.LendInGeneral(cmd, depth, FALSE);
-		vk_draw_state_invalidate();
+		vk_draw_state_invalidate(RCache);
 	}
 
 	void release() override

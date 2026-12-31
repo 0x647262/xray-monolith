@@ -14,9 +14,9 @@ CBackend& GetRCache()
 }
 #endif
 
+#if !defined(USE_VK)
 void CBackend::apply_lmaterial()
 {
-#if !defined(USE_VK)
     bus_object.apply_static();
     // Only the material immediately following this object's setup keeps its
     // own hotness on surfaces that do not have a hot texture.
@@ -62,8 +62,8 @@ void CBackend::apply_lmaterial()
                        o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Y],
                        o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Z]);
 #endif
-#endif
 }
+#endif
 
 #if defined(USE_VK)
 

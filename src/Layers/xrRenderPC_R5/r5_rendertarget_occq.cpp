@@ -6,7 +6,8 @@
 #include "r5_rendertarget.h"
 #include "r5_console.h"
 #include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h" // DrawStatsVK.draws, phase_occq's skipped-draw check
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkDraw.h" // vk_draws_submitted, phase_occq's skipped-draw check
 #include "r5_rendertarget_accum_internal.h"
 
 //	phase_occq's cheap rejects, phase_accumulate's own in its order: sector visibility, fog distance and the
@@ -136,7 +137,7 @@ static bool r5_occq_open_scope(CRenderTarget& rt, u32 frame, bool occq_dbg)
 //	old verdict is untrustworthy. Done for every shadowed active face before any cull can skip it.
 //
 //	FAIL OPEN: no pool / no frame / slot full (R5_OCCQ_NONE) = no query. A hull draw PrepareDrawVK
-//	refused (DrawStatsVK.draws did not move) reads 0 samples for a draw that never happened, so its
+//	refused (vk_draws_submitted did not move) reads 0 samples for a draw that never happened, so its
 //	query is cancelled (HWVK.OccqCancel) and harvests as Invalid, leaving the face's state untouched.
 //
 //	BINDING: the four G-buffer colour targets plus rt_Depth are re-applied before the first hull draw
@@ -309,10 +310,10 @@ void CRenderTarget::phase_occq()
 				RCache.set_Stencil(FALSE);
 			else
 				RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
-			const u32 draws0 = DrawStatsVK.draws;
+			const u32 draws0 = vk_draws_submitted(RCache);
 			r5_accum_draw_volume(g_r5_accum_mask, shape);
 			HWVK.OccqEnd(cmd, idx);
-			if (DrawStatsVK.draws == draws0)
+			if (vk_draws_submitted(RCache) == draws0)
 				HWVK.OccqCancel(idx); // PrepareDrawVK refused the draw: 0 samples would be a lie
 			RImplementation.occq_record(idx, L, f);
 			//	Re-arm now so the harvest latency does not re-query this face meanwhile.

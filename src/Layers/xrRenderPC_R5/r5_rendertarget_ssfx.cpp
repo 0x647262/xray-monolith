@@ -29,6 +29,7 @@
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkConstantTable.h"
 #include "../xrRenderVK/vkRenderTarget.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"
@@ -2722,8 +2723,8 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 			if (!N.v)
 				continue;
 			RCache.set_Shader(s_ssfx_water_ssr);
-			RImplementation.apply_object(nullptr);
-			RImplementation.apply_lmaterial();
+			RImplementation.apply_object(RCache, nullptr);
+			RCache.apply_lmaterial();
 			RCache.set_c("cam_pos", RImplementation.m_prev_cam_pos.x, RImplementation.m_prev_cam_pos.y,
 			             RImplementation.m_prev_cam_pos.z, 0.f);
 			RCache.set_c("m_current", Device.mProject);
@@ -3761,7 +3762,7 @@ BOOL CRenderTarget::upscale_dispatch(VkCommandBuffer cmd)
 	//	here; any other depth target already rests where the batch put it and has nothing to restore.
 	if (RenderTargetsVK.DepthReadRest((VkImageView)rt_Depth->pZRT))
 		RenderTargetsVK.Transition(cmd, (VkImageView)rt_Depth->pZRT, FALSE);
-	vk_draw_state_invalidate();
+	vk_draw_state_invalidate(RCache);
 	return dispatched;
 }
 
