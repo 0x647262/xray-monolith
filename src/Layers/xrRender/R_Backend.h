@@ -352,7 +352,7 @@ private:
     };
 
     //	Which slots of one stage/class window currently hold a texture, on VK
-    //	only. set_Textures (R_Backend_Runtime.cpp) uses this bitmask to drop
+    //	only. set_Textures (vkR_Backend_Runtime.cpp) uses this bitmask to drop
     //	every slot the OUTGOING list populated that the incoming one does not
     //	name, including the holes BELOW the incoming list's highest slot: VK's
     //	draw-time unbound-slot diagnostic needs a slot's true state, and a
@@ -362,8 +362,8 @@ private:
     //	DX (DX10/DX11) deliberately does NOT use this: it keeps the pre-R5
     //	high-water-mark algorithm's exact semantics for reference fidelity
     //	against R4/DX11 baseline behaviour, holes and all. The one difference
-    //	between the two arms is exactly those holes below the incoming list's
-    //	highest slot - see set_Textures for the `#if defined(USE_VK)` split.
+    //	between the two versions of set_Textures is exactly those holes below the
+    //	incoming list's highest slot.
     struct SlotOccupancy
     {
         enum
@@ -403,6 +403,10 @@ private:
 #endif
 #endif //	USE_DX10
 #endif // USE_VK: the occupancy masks are VK-only
+#if defined(USE_VK)
+    //	Invalidate's Vulkan half (vkR_Backend_Runtime.cpp).
+    void vk_invalidate();
+#endif
 #ifdef _EDITOR
     CMatrix* matrices[8]; // matrices are supported only for FFP
 #endif

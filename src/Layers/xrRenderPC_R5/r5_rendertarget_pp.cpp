@@ -512,7 +512,7 @@ extern Fvector4 ps_pp_bloom_thresh;
 extern Fvector4 ps_pp_bloom_weight;
 
 //	Four immutable lists, one per blur draw's source, never mutated in place: CBackend::set_Textures early-outs on
-//	pointer equality (R_Backend_Runtime.cpp, `if (T == _T) return`), so reusing one list object across draws whose
+//	pointer equality (vkR_Backend_Runtime.cpp, `if (T == _T) return`), so reusing one list object across draws whose
 //	source differs would leave the second draw sampling the first draw's texture. The three horizontal draws share
 //	g_ppblur.tex[R5_PPBLUR_SRC] (all read the same post_scene() image; see phase_pp_chain); each vertical draw gets its own,
 //	since each reads a different octave's horizontal scratch.
@@ -795,7 +795,7 @@ BOOL CRenderTarget::ppdof_init()
 	g_ppdof.tex[0] = xr_new<STextureList>();
 	g_ppdof.tex[1] = xr_new<STextureList>();
 	//	E[0]'s source is pp_chain_src(): index 0 reads post_scene(), index 1 reads rt_pp_scratch. Two lists, never one
-	//	mutated in place (the set_Textures pointer-equality trap, R_Backend_Runtime.cpp).
+	//	mutated in place (the set_Textures pointer-equality trap, vkR_Backend_Runtime.cpp).
 	r5_bind_tex(*g_ppdof.tex[0], *c_img, post_scene()->pTexture);
 	r5_bind_tex(*g_ppdof.tex[1], *c_img, rt_pp_scratch->pTexture);
 	//	s_position and s_blur_2 do not vary with the chain index, so both lists carry the same fixed binding for each.

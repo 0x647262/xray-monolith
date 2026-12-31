@@ -51,27 +51,16 @@ short QC(float v)
 
 void CDetailManager::hw_Load()
 {
-#if defined(USE_VK)
-    //	The shaders load first: they decide whether the batched vertex buffer is needed and which blade index it bakes.
-    hw_BatchSize = hw_array_blades;
-    hw_Load_Shaders();
-    if (hw_batched)
-        hw_Load_Geom();
-#else
     hw_Load_Geom();
     hw_Load_Shaders();
-#endif
 }
 
 void CDetailManager::hw_Load_Geom()
 {
     hw_BatchSize = 50;
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
     hw_BatchSize = 61;
-#endif
-#if defined(USE_VK)
-    hw_BatchSize = hw_array_blades;
 #endif
 
     // Pre-process objects
@@ -86,10 +75,10 @@ void CDetailManager::hw_Load_Geom()
     u32 vSize = sizeof(vertHW);
     Msg("* [DETAILS] %d v(%d), %d p", dwVerts, vSize, dwIndices / 3);
 
-#if defined(USE_DX11)
+#if defined(USE_DX11) || defined(USE_VK)
     // Skip
 #else
-#if !defined(USE_DX10) && !defined(USE_DX11) && !defined(USE_VK)
+#if !defined(USE_DX10) && !defined(USE_DX11)
     // Determine POOL & USAGE
     u32 dwUsage = D3DUSAGE_WRITEONLY;
 
@@ -105,7 +94,7 @@ void CDetailManager::hw_Load_Geom()
     // Fill VB
     {
         vertHW* pV;
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+#if defined(USE_DX10) || defined(USE_DX11)
         vertHW* pVOriginal;
         pVOriginal = xr_alloc<vertHW>(dwVerts);
         pV = pVOriginal;
@@ -117,12 +106,7 @@ void CDetailManager::hw_Load_Geom()
             const CDetail& D = *objects[o];
             for (u32 batch = 0; batch < hw_BatchSize; batch++)
             {
-#if defined(USE_VK)
-                //	The four-row shaders index `array` in float4 rows, the two-row ones in blades.
-                u32 mid = hw_array_rows == 4 ? batch * 4 : batch;
-#else
                 u32 mid = batch;
-#endif
                 for (u32 v = 0; v < D.number_vertices; v++)
                 {
                     const Fvector& vP = D.vertices[v].P;
@@ -137,7 +121,7 @@ void CDetailManager::hw_Load_Geom()
                 }
             }
         }
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+#if defined(USE_DX10) || defined(USE_DX11)
         R_CHK(dx10BufferUtils::CreateVertexBuffer(&hw_VB, pVOriginal, dwVerts * vSize));
         HW.stats_manager.increment_stats_vb(hw_VB);
         xr_free(pVOriginal);
@@ -149,7 +133,7 @@ void CDetailManager::hw_Load_Geom()
     // Fill IB
     {
         u16* pI;
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+#if defined(USE_DX10) || defined(USE_DX11)
         u16* pIOriginal;
         pIOriginal = xr_alloc<u16>(dwIndices);
         pI = pIOriginal;
@@ -167,7 +151,7 @@ void CDetailManager::hw_Load_Geom()
                 offset = u16(offset + u16(D.number_vertices));
             }
         }
-#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+#if defined(USE_DX10) || defined(USE_DX11)
         R_CHK(dx10BufferUtils::CreateIndexBuffer(&hw_IB, pIOriginal, dwIndices * 2));
         HW.stats_manager.increment_stats_ib(hw_IB);
         xr_free(pIOriginal);
@@ -184,7 +168,7 @@ void CDetailManager::hw_Load_Geom()
 void CDetailManager::hw_Unload()
 {
     // Destroy VS/VB/IB
-#if !defined(USE_DX11)
+#if !defined(USE_DX11) && !defined(USE_VK)
     hw_Geom.destroy();
     HW.stats_manager.decrement_stats_vb(hw_VB);
     HW.stats_manager.decrement_stats_ib(hw_IB);

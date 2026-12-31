@@ -82,7 +82,7 @@ struct R5_ComputeBarrierBatch
 //	same storage images every run, so they stay in GENERAL between runs instead of bouncing to
 //	SHADER_READ_ONLY and back. `images` are the ones left in GENERAL (restored at the end);
 //	while any is held, the next dispatch needs an explicit compute-to-compute barrier where
-//	the layout round trip would otherwise order the two. `depth_rest_owed` (r__vk_depth_ro 1): a run
+//	the layout round trip would otherwise order the two. `depth_rest_owed`: a run
 //	sampled the depth target resting read-only, which left it in SHADER_READ_ONLY_OPTIMAL; the move back
 //	to its rest layout waits for the end too, and the later runs find it already in the layout they sample.
 static struct R5_ComputeChain
@@ -207,7 +207,7 @@ struct R5_DispatchBindings
 	//	Layout transitions for this dispatch, emitted as one barrier call before the
 	//	descriptors are pushed and one after the dispatch (restore).
 	R5_ComputeBarrierBatch pre_barriers;
-	//	r__vk_depth_ro 1: the dispatch samples the depth target resting read-only, which it moved to
+	//	The dispatch samples the depth target resting read-only, which it moved to
 	//	SHADER_READ_ONLY_OPTIMAL; graphics descriptors name its rest layout, so it goes back after the dispatch.
 	bool ro_rest_sampled = false;
 	//	FALSE: a binding or the descriptor set could not be had, so nothing is dispatched. The restores still run.

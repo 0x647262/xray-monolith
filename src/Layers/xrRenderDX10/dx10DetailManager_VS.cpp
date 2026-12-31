@@ -7,35 +7,6 @@
 
 #include "../xrRenderDX10/dx10BufferUtils.h"
 
-// Some shaders declare only the position rows. Clear unused rows on the
-// bound backend so a reduced bender count also reaches idle contexts on reuse.
-void upload_benders(CBackend& cmd_list, shared_str& name, int count,
-                    const Fvector4* positions, const Fvector4* directions)
-{
-    R_constant* constant = cmd_list.get_c(name);
-    if (!constant || !(constant->destination & RC_dest_vertex))
-        return;
-
-    const u32 rows = _min(32u, u32(constant->vs.size / sizeof(Fvector4)));
-    if (!rows)
-        return;
-
-    void* data = nullptr;
-    cmd_list.get_ConstantDirect(name, rows * sizeof(Fvector4), &data, nullptr, nullptr);
-    if (!data)
-        return;
-
-    VERIFY(count >= 0 && count <= 16);
-    auto* dst = static_cast<Fvector4*>(data);
-    for (u32 offset = 0; offset < rows; offset += 16)
-    {
-        const u32 capacity = _min(16u, rows - offset);
-        const u32 used = _min(capacity, u32(count));
-        CopyMemory(dst + offset, offset ? directions : positions, used * sizeof(Fvector4));
-        ZeroMemory(dst + offset + used, (capacity - used) * sizeof(Fvector4));
-    }
-}
-
 const int quant = 16384;
 extern int r2_detail_instancing_buffer_size;
 #ifndef USE_DX11
@@ -126,53 +97,7 @@ void CDetailManager::hw_Load_Shaders()
 #endif
 }
 
-void CDetailManager::UpdateWind()
-{
-    if (m_detail_animation_frame != Device.dwFrame)
-    {
-        m_detail_prev_time = m_time_pos;
-        m_detail_prev_dir1.set(_sin(m_time_rot_1), 0, _cos(m_time_rot_1), 0).normalize().mul(swing_current.amp1);
-        m_detail_prev_dir2.set(_sin(m_time_rot_2), 0, _cos(m_time_rot_2), 0).normalize().mul(swing_current.amp2);
-
-        // Can't use Device.fTimeDelta since it is smoothed. The unsmoothed global
-        // time produces less choppy detail animation.
-        float fDelta = Device.fTimeGlobal - m_global_time_old;
-        if ((fDelta < 0) || (fDelta > 1))
-            fDelta = 0.03f;
-        m_global_time_old = Device.fTimeGlobal;
-
-        m_time_rot_1 += PI_MUL_2 * fDelta / swing_current.rot1;
-        m_time_rot_2 += PI_MUL_2 * fDelta / swing_current.rot2;
-        m_time_pos += fDelta * swing_current.speed;
-        m_detail_animation_frame = Device.dwFrame;
-    }
-}
-
 #ifdef USE_DX11
-void CRender::GrassBenders::capture()
-{
-    const auto& grass = g_pGamePersistent->grass_shader_data;
-    count = ps_ssfx_grass_interactive.y > 0 ? _min(16, int(ps_ssfx_grass_interactive.y) + 1) : 0;
-    setup = ps_ssfx_int_grass_params_1;
-    if (!count)
-        return;
-
-    pos[0].set(0.f, 0.f, 0.f, 0.f);
-    if (ps_ssfx_grass_interactive.x > 0)
-        pos[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1.f);
-    dir[0].set(0.f, -99.f, 0.f, 1.f);
-    for (int i = 1; i < count; ++i)
-    {
-        pos[i].set(grass.pos[i].x, grass.pos[i].y, grass.pos[i].z, grass.radius_curr[i]);
-        dir[i].set(grass.dir[i].x, grass.dir[i].y, grass.dir[i].z, grass.str[i]);
-    }
-    for (int i = 0; i < count; ++i)
-    {
-        prev_pos[i] = grass.prev_pos[i];
-        prev_dir[i] = grass.prev_dir[i];
-    }
-}
-
 bool CDetailManager::BeginFrame()
 {
     // A second view can publish a different set of instances in the same frame.

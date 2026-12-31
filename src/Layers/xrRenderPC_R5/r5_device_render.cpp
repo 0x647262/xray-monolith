@@ -1425,9 +1425,8 @@ public:
 		PROF_PLOT("R5/Constant Handlers Run", cs.handlers_run);
 
 		// Constant ring. End() runs before the next frame's OnFrameBegin resets the cursor, so cursor and spill_used
-		// still hold this frame's fill. The two plots add up to it. Constants is everything but instanced blades: uniform
-		// blocks, bone palettes and the blades of a shader that reads them as a uniform array. A frame that was never
-		// submitted leaves its blades to the next one, hence the test.
+		// still hold this frame's fill. The two plots add up to it. Constants is everything but the grass blades: uniform
+		// blocks and bone palettes. A frame that was never submitted leaves its blades to the next one, hence the test.
 		const u64 ring_used = ConstantRingVK.cursor + ConstantRingVK.spill_used;
 		PROF_PLOT_MEM("VK/Ring Grass Reserved", ring_grass);
 		PROF_PLOT_MEM("VK/Ring Constants", ring_used > ring_grass ? ring_used - ring_grass : 0);

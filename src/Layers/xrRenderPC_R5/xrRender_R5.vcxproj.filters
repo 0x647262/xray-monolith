@@ -536,6 +536,9 @@
     <ClCompile Include="..\xrRenderVK\vkFrameLoop.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkR_Backend_Runtime.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkR_Backend_Targets.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>

@@ -1050,7 +1050,7 @@ bool CRenderTarget::accum_spot_light(R5AccumFrame& af, R5AccumLight& al, CLight_
 		return false;
 
 	//	Pick and mutate this light's texture-list slot BEFORE binding it. r5_set_pass ->
-	//	RCache.set_Textures pointer-compares against the LAST bound list (R_Backend_Runtime.cpp) and
+	//	RCache.set_Textures pointer-compares against the LAST bound list (vkR_Backend_Runtime.cpp) and
 	//	skips the rebind when it is the same pointer; mutating a shared list's s_lmap entry AFTER that
 	//	call would leave consecutive textured spots all showing the FIRST one's texture. Two lists,
 	//	alternated per light, keep consecutive pairs pointer-distinct (see R5AccumPass::tex).
@@ -1675,10 +1675,9 @@ void CRenderTarget::accum_log_census(const R5AccumFrame& af)
 		if (af.n_spot_packs)
 		{
 			const double atlas = double(RImplementation.o.smapsize);
-			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK spot atlas: %u lights in %u packs | edge %u | fill %.0f%% | pack=%s",
+			RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK spot atlas: %u lights in %u packs | edge %u | fill %.0f%%",
 			    af.n_spot_atlas_lights, af.n_spot_packs, RImplementation.o.smapsize,
-			    100.0 * double(af.n_spot_tile_texels) / (double(af.n_spot_packs) * atlas * atlas),
-			    r__vk_spot_atlas_pack ? "on" : "off");
+			    100.0 * double(af.n_spot_tile_texels) / (double(af.n_spot_packs) * atlas * atlas));
 		}
 
 		//	See clears_before_loop. Zero is correct; a non-zero value is a wipe inside the loop, and
@@ -1849,8 +1848,7 @@ static xr_vector<R5SpotPack> s_spot_packs;
 
 //	R4's atlas packing for the shadowing spots (lights_render.cpp, "PHASE_CALC_POOLS"): sort by
 //	size descending, then per pack a fresh SMAP_Allocator first-fit pass over what is left, until
-//	every tile is placed. A pack's lights render into one clear of the atlas. r__vk_spot_atlas_pack
-//	0 puts one light in each pack (the same tiles and shaders, without the batching).
+//	every tile is placed. A pack's lights render into one clear of the atlas.
 //	Fills each candidate's tile position and pack and the plan s_spot_order/s_spot_packs.
 static void r5_spot_atlas_pack(R5AccumFrame& af)
 {
@@ -1869,7 +1867,6 @@ static void r5_spot_atlas_pack(R5AccumFrame& af)
 		return s_accum_entries[a].al.tile.size > s_accum_entries[b].al.tile.size;
 	});
 	const u32 atlas = RImplementation.o.smapsize;
-	const u32 cap = r__vk_spot_atlas_pack ? ~0u : 1u;
 	static SMAP_Allocator pool;
 	for (u32 pack = 0; !pending.empty(); ++pack)
 	{
@@ -1882,7 +1879,7 @@ static void r5_spot_atlas_pack(R5AccumFrame& af)
 			SMAP_Rect R;
 			//	R4's first push of a pool is unconditional, so every pack places at least one tile and
 			//	the loop terminates.
-			if (span.count < cap && pool.push(R, al.tile.size))
+			if (pool.push(R, al.tile.size))
 			{
 				al.tile.x = u32(R.min.x);
 				al.tile.y = u32(R.min.y);

@@ -616,11 +616,11 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 //	The per-instance range reject: DetailManager_VS.cpp's `distance_to_sqr(Instance.position) >= _sqr(L->range)` is
 //	R2-only there and never compiles for R4; R4's DX11 build takes hw_Render_dump from dx10DetailManager_VS.cpp, whose
 //	reject is live but written against a dereferenced `light*`. The fade_distance/light_position branch in
-//	r5_detail_manager_vs.cpp is not that reject (it fades by a hardcoded coefficient on XZ distance, ignores the
-//	light's range, `break`s rather than `continue`s, and serves the normal scene pass). The real range cutoff needs
-//	the range without dereferencing `light*`, hence light_range, set here from L->get_range() and read in
-//	r5_detail_manager_vs.cpp by its PHASE_SMAP-gated per-instance reject. This arm has no per-instance budget (the
-//	caller's required map uses the ring's real primary/spill path) and is not used by the sun cascade path.
+//	r5_detail_manager_vs.cpp is not that reject (it fades by a hardcoded coefficient on XZ distance and ignores the
+//	light's range). The real range cutoff needs the range without dereferencing `light*`, hence light_range, set here
+//	from L->get_range() and read in r5_detail_manager_vs.cpp by its shadow-pass per-instance reject. This arm has no
+//	per-instance budget (the caller's required map uses the ring's real primary/spill path) and is not used by the sun
+//	cascade path.
 static void r5_render_spot_smap_detail(CLight_R5* L)
 {
 	CDetailManager* Details = RImplementation.Details;

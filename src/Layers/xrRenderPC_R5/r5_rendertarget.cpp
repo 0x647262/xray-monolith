@@ -755,10 +755,8 @@ void CRenderTarget::create_gbuffer_targets()
 	rt_Heat.create(r2_RT_heat, m_width, m_height, D3DFMT_A8R8G8B8);
 	rt_MotionVectors.create(r2_RT_ssfx_motion_vectors, m_width, m_height, D3DFMT_A16B16G16R16F);
 	rt_Depth.create(r2_RT_depth, m_width, m_height, D3DFMT_D24S8);
-	//	r__vk_depth_ro is latched here for the life of the targets: 1 rests the scene depth in a read-only depth
-	//	layout between scopes.
-	RenderScopeVK.SetDepthRoMode(r__vk_depth_ro);
-	if (1 == r__vk_depth_ro && r5_rt_has_image(rt_Depth))
+	//	The scene depth rests in a read-only depth layout between scopes, so a pass can sample it while it is attached.
+	if (r5_rt_has_image(rt_Depth))
 		RenderTargetsVK.EnableDepthReadRest((VkImageView)rt_Depth->pZRT);
 	//	3DSS: R4's own literal - no r2_RT_constant exists for it
 	//	(r4_rendertarget.cpp uses the string directly too).
@@ -3644,13 +3642,14 @@ void CRenderTarget::phase_composite()
 	{
 		//	The visualiser's dbg_scene_depth mode SAMPLES rt_Depth (see
 		//	scene_debug_init), while the staging above attached it to this scope
-		//	as the depth-stencil. With r__vk_depth_ro off the scope binds it
-		//	writable, and a draw that samples it then reads zero
-		//	(VK_RenderScope::BlocksSampling). The pass
-		//	neither tests nor writes depth/stencil (scene_debug_init's state
-		//	disables all three), so drop the attachment: the image then rests in
-		//	shader-read for this pass and the pipeline is keyed on no depth
-		//	format. Visualiser frames only; the mounted combine below keeps
+		//	as the depth-stencil. The scope normally binds it read-only, but
+		//	binds it writable if the target was refused read-only rest or a draw
+		//	of this frame already needed a depth write, and a draw that samples a
+		//	writable attachment reads zero (VK_RenderScope::BlocksSampling). The
+		//	pass neither tests nor writes depth/stencil (scene_debug_init's state
+		//	disables all three), so drop the attachment: the image is then
+		//	sampleable either way and the pipeline is keyed on no depth format.
+		//	Visualiser frames only; the mounted combine below keeps
 		//	rt_Depth attached for its stencil test.
 		RCache.set_ZB(nullptr);
 		RCache.set_States(g_scene_debug.state);

@@ -214,7 +214,7 @@ void CRender::HemiGrid::query(const Fvector& p, float reach, xr_vector<u32>& out
 //   2. Visuals[] elements pass 1 skipped because render_scene_static routes them elsewhere
 //      (forward/strict-B2F, water when ssfx_water is off, the ssfx water override, wallmarks, the E[4]
 //      emissive element) plus the MT_LOD billboards, each against its own scope's formats;
-//   3. the grass/detail models (Details->objects, hw_Geom's declaration);
+//   3. the grass/detail models (Details->objects, each model's own declaration);
 //   4. dynamic models (every mesh leaf of the model pool's base visuals) and the particle effect library.
 // CRenderTarget's own lighting, SSFX and post passes are queued ahead of pass 1
 // (CRenderTarget::CollectPrewarmPasses): they are the largest pipelines in the frame. Dynamic leaves and
@@ -1397,12 +1397,11 @@ struct R5LevelWarm
 	}
 
 	//	Pass 3 - grass/detail models. Details->Load() ran on this thread just
-	//	before this call, so objects, their shaders and hw_Geom exist. The draw
+	//	before this call, so objects, their shaders and meshes exist. The draw
 	//	(hw_Render_dump) picks E[lod_id] straight off the object's shader: wave0
 	//	and wave1 use E[0], the still pass E[1]; the grass shadow draw reuses the
 	//	wave dump, i.e. E[0] in the shadow scope. The declaration is the object's
-	//	own mesh for a shader that reads its blades by instance, else the batched
-	//	buffer's, which exists only when some shader needs it.
+	//	own mesh; a shader without `detail_buffer` is never drawn.
 	void WarmDetails()
 	{
 		const R5WarmScope& gbuf = scopes.gbuf;
@@ -1421,8 +1420,8 @@ struct R5LevelWarm
 				if (!E || E->passes.empty())
 					continue;
 				R_constant_table* T = E->passes[0]->constants._get();
-				const ref_geom& G = (T && T->get("detail_buffer")) ? D->hw_Geom : R.Details->hw_Geom;
-				if (!G || !G->dcl)
+				const ref_geom& G = D->hw_Geom;
+				if (!T || !T->get("detail_buffer") || !G || !G->dcl)
 					continue;
 				warm_element(E, G->dcl._get(), gbuf, R5W_DETAILS);
 				if (grass_shadow && 0 == lod)
