@@ -1073,7 +1073,8 @@ LPCSTR r5_phase_name(u32 id)
 //	honour (markers off, no frame recording, timer idle) returns scope_none and End does nothing for it.
 //	The label is owned by VK_RenderScope (PushExternalLabel), which ends and re-begins it around every rendering scope
 //	boundary so it never straddles one. It also remembers which command buffer the label opened on: the frame can end between
-//	Begin and End (device reset inside a scope).
+//	Begin and End (device reset inside a scope). The stack, the label slots and the command buffer belong to the render
+//	thread, so a caller on any other thread gets no scope.
 namespace
 {
 	constexpr u32 k_scope_none = u32(-1);
@@ -1090,7 +1091,7 @@ namespace
 
 u32 CRender::ScopeBegin(LPCWSTR name)
 {
-	if (s_scope_depth >= k_scope_max_depth)
+	if (!vk_on_engine_thread() || s_scope_depth >= k_scope_max_depth)
 		return k_scope_none;
 
 	const bool label = HWVK.LabelsActive() && FrameLoopVK.m_frame_valid;
@@ -1117,7 +1118,7 @@ u32 CRender::ScopeBegin(LPCWSTR name)
 
 void CRender::ScopeEnd(u32 scope)
 {
-	if (k_scope_none == scope)
+	if (k_scope_none == scope || !vk_on_engine_thread())
 		return;
 	//	Scopes are RAII-nested, so the one closing is the top. Anything else is a caller that leaked a scope: leave the stack as it
 	//	is rather than end a scope that belongs to an outer one.
