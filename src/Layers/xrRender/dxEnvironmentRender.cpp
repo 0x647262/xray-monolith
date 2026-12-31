@@ -7,6 +7,7 @@
 #include "../../Layers/xrRender/ResourceManager.h"
 #if defined(USE_VK)
 #include "../xrRenderVK/vkTexture.h"
+#include "../xrRenderVK/vkSH_Texture.h"
 #endif
 
 #include "../../xrEngine/xr_efflensflare.h"
@@ -161,6 +162,38 @@ void dxEnvDescriptorMixerRender::Clear()
     clouds_r_textures.push_back(zero);
 }
 
+#if defined(USE_VK)
+//	The sky textures are loaded on request. Replaces the wanted pair with what this frame can show while the
+//	loader makes the missing images.
+static void r5_pick_sky_pair(const STextureList& shown, ref_texture& a, ref_texture& b)
+{
+    const R5TexImage image_a = r5_texture_request_image(a._get());
+    const R5TexImage image_b = r5_texture_request_image(b._get());
+
+    // A broken file: the other one stands in
+    if (R5TexImage::Failed == image_a && R5TexImage::Ready == image_b)
+        a = b;
+    else if (R5TexImage::Failed == image_b && R5TexImage::Ready == image_a)
+        b = a;
+    // Still loading. Behind the loading screen, or with no pair on screen, nothing is changed here and OnFrame's
+    // surface_get loads the wanted pair before the frame is drawn.
+    else if ((R5TexImage::Loading == image_a || R5TexImage::Loading == image_b) && !Device.dwPrecacheFrame &&
+        shown.size() >= 2 && shown[0].second && shown[0].second->surface_get_raw() && shown[1].second &&
+        shown[1].second->surface_get_raw())
+    {
+        // In a weather step A is already on screen and the new B weighs about 0, so A stands in for it unseen
+        if (R5TexImage::Ready == image_a && (a == shown[0].second || a == shown[1].second))
+            b = a;
+        // A forced change: the shown pair stays until the new one is in
+        else
+        {
+            a = shown[0].second;
+            b = shown[1].second;
+        }
+    }
+}
+#endif
+
 void dxEnvDescriptorMixerRender::lerp(IEnvDescriptorRender* inA, IEnvDescriptorRender* inB)
 {
     dxEnvDescriptorRender* pA = (dxEnvDescriptorRender*)inA;
@@ -188,9 +221,18 @@ void dxEnvDescriptorMixerRender::lerp(IEnvDescriptorRender* inA, IEnvDescriptorR
     else
 #endif
     {
+#if defined(USE_VK)
+        ref_texture a = pA->sky_texture;
+        ref_texture b = pB->sky_texture;
+        r5_pick_sky_pair(sky_r_textures, a, b);
+        sky_r_textures.clear();
+        sky_r_textures.push_back(mk_pair(0, a));
+        sky_r_textures.push_back(mk_pair(1, b));
+#else
         sky_r_textures.clear();
         sky_r_textures.push_back(mk_pair(0, pA->sky_texture));
         sky_r_textures.push_back(mk_pair(1, pB->sky_texture));
+#endif
     }
 
     sky_r_textures_env.clear();
@@ -218,6 +260,15 @@ void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
         // Keep reflections (#small), clouds and the paused preview on their usual path.
         skyName = owner.sky_texture_name;
         sky_texture.destroy();
+    }
+    else
+#elif defined(USE_VK)
+    const char* name = owner.sky_texture_name.c_str();
+    if (name && !strncmp(name, "sky\\", 4) && !strchr(name, '#') && !g_pGamePersistent->Environment().m_paused)
+    {
+        // The weathers name hundreds of sky cubes: each is loaded when the sky first reaches it
+        sky_texture = DEV->_CreateTexture(name);
+        r5_texture_load_on_demand(sky_texture._get());
     }
     else
 #endif

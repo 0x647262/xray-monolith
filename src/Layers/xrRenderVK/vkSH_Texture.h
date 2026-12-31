@@ -67,6 +67,23 @@ bool r5_texture_task_pending(CTexture* t);
 void r5_texture_wait_loading(CTexture* t, bool allow_inline_load = true);
 
 // ---------------------------------------------------------------------------
+// Textures loaded on request (the sky cubes). Load(), also the level's bulk DeferredUpload pass, leaves the file
+// alone until a bind (apply_load), surface_get() or r5_texture_request_image asks for it. After an Unload() the
+// texture waits to be asked again.
+void r5_texture_load_on_demand(CTexture* t);
+
+enum class R5TexImage : u8
+{
+	Ready,   // it has an image
+	Loading, // none yet; a load is under way or will be asked for again
+	Failed,  // the last load or image creation failed; it is retried after the backoff
+};
+// For an owner that shows something else until the image is there: call each frame while not Ready. Does not wait
+// for a loader thread. The loader reads the file and makes the image; a payload parked by another load is made into
+// an image on this thread.
+R5TexImage r5_texture_request_image(CTexture* t);
+
+// ---------------------------------------------------------------------------
 // Prefetch set ownership. The stage marker brackets adoption only; it does not alter mip selection or
 // upload policy.
 void r5_texture_prefetch_pin(CTexture* t);
@@ -111,10 +128,10 @@ inline bool r5_texture_sized_by_ui(const CTexture* t)
 // store, no lock, no branch beyond the caller's own null check.
 inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed); }
 
-// Re-admits the load of a texture something other than a draw bind wants back (the shader bus lane pass),
-// under apply_load's own gate: the failed-load backoff (r5_texture_retry_due) and the same-frame
-// emergency-eviction guard. Without the gate a lane naming a file that cannot load would queue a load
-// every frame.
+// Re-admits the load of a texture something other than a draw bind wants back (the shader bus lane pass,
+// the model texture warm-up, the sky), under apply_load's own gate: the failed-load backoff (r5_texture_retry_due)
+// and the same-frame emergency-eviction guard. Without the gate a lane naming a file that cannot load would
+// queue a load every frame.
 void r5_texture_admit_reload_if_due(CTexture* t);
 
 // Shader bus texture lane lookup (r5_bus_textures.h owns the aliases): the registered `$user$<name>`
