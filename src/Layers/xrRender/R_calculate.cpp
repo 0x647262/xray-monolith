@@ -420,7 +420,7 @@ void CRender::Calculate()
 #endif
     ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
 #if RENDER == R_R4
-    PROF_TAG("Early visibility accepted", u32(early.active));
+    PROF_PLOT("Early visibility accepted", u32(early.active));
     // Shadow consumers must also see a completed raster, even if the early task was delayed.
     if (early.frame == Device.dwFrame)
         HOM.RenderView(Device.vCameraPosition, Device.mFullTransform);
@@ -477,7 +477,7 @@ void CRender::Calculate()
     calculate_sun = calculate_sun && !Core.ParamsData.test(ECoreParams::r4_dev);
     if (early_sun.active && (!calculate_sun || !o.mt_render || !ps_r2_mt_render_sun_early || !early_sun_matches()))
         discard_early_sun();
-    PROF_TAG("Early sun accepted", u32(early_sun.active));
+    PROF_PLOT("Early sun accepted", u32(early_sun.active));
 #endif
 
     if (calculate_sun)

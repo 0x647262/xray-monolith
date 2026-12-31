@@ -595,7 +595,10 @@ void CRenderDevice::on_idle()
     Device.LuaGCRenderDuration.store(averageRenderDuration, std::memory_order_relaxed);
     Device.isRendering.store(false, std::memory_order_relaxed);
 
-    calculate_bones_tasks.wait();
+    {
+        PROF_EVENT("Wait for bones", PROF_CAT(Wait));
+        calculate_bones_tasks.wait();
+    }
     if (record)
         frame_record.join[0] = CPU::QPC();
     {

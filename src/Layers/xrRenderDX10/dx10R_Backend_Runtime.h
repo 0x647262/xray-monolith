@@ -343,11 +343,8 @@ IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE T_, u32 baseV, u32 sta
         Topology = D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
     }
 
-    {
-        PROF_EVENT("Instanced input layout", PROF_CAT(Rendering));
-        if (!ApplyVertexLayout())
-            return;
-    }
+    if (!ApplyVertexLayout())
+        return;
 
     stat.calls++;
     stat.verts += countV * instanceCount;

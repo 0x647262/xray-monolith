@@ -182,7 +182,10 @@ bool CDetailManager::BeginFrame()
     auto& frame = m_detail_frame;
     frame.outdoor_visible = false;
     if (!dtSlots || !psDeviceFlags.is(rsDetails))
+    {
+        PROF_PLOT("grass blades", 0); // without a sample the plot keeps its last value
         return false;
+    }
 
     frame.blender_mode = g_pGamePersistent->m_pGShaderConstants->m_blender_mode;
     frame.blender_mode.w = 1.f;
@@ -246,6 +249,8 @@ bool CDetailManager::PrepareFrame()
         return false;
     }
 
+    PROF_PLOT("grass blades", frame.outdoor_visible ? frame.instances.size() : 0);
+
     swing_current.lerp(swing_desc[0], swing_desc[1], m_detail_wind_strength);
     UpdateWind();
     frame.wind[0].set(_sin(m_time_rot_1), 0, _cos(m_time_rot_1), 0).normalize().mul(swing_current.amp1);
@@ -290,7 +295,6 @@ const CDetailManager::LocalGrass& CDetailManager::LocalGrassCache::get(const Det
             if (entry.range_sqr == range_sqr && entry.position.x == position.x &&
                 entry.position.y == position.y && entry.position.z == position.z)
             {
-                PROF_TAG("Grass local cache hit", 1u);
                 return entry;
             }
         }
@@ -547,7 +551,6 @@ void CDetailManager::hw_Render_dump(CBackend& cmd_list, const Fvector4& consts, 
         const auto buffer = buffers.lower_bound(candidates);
         const u32 currentSize = buffer->first;
         ID3D11Buffer* currentBuffer = buffer->second;
-        SRVSManager.SetVSResource(0, detailSRV_map.find(currentSize)->second);
 
         cmd_list.SRVSManager.SetVSResource(0, detailSRV_map[cmd_list.context_id].find(currentSize)->second);
 

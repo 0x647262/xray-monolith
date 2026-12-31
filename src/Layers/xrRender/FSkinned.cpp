@@ -417,7 +417,6 @@ void CSkeletonX_PM::Render(CBackend& cmd_list, float LOD, u32 phase)
 
 void CSkeletonX_ST::Render(CBackend& cmd_list, float LOD, u32 phase)
 {
-    PROF_EVENT("CSkeletonX_ST::Render");
     _Render(cmd_list, rm_geom, vCount, 0, dwPrimitives, phase);
 }
 

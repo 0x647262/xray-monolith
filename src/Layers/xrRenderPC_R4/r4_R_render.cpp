@@ -20,11 +20,12 @@ namespace
     Fmatrix ui_3d_icon_full_transform_saved;
 }
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
 // Tag each lighting scope separately. A shadowed point light can contribute
 // six entries, and a pending query can still use its previous visible result.
 static void tag_light_pass(const CRender::_stats& before, const CRender::_stats& after)
 {
+    PROF_EVENT("Light pass counters", PROF_CAT(Rendering));
     PROF_TAG("light pass queries polled", after.light_queries_polled - before.light_queries_polled);
     PROF_TAG("light pass queries not ready", after.light_queries_not_ready - before.light_queries_not_ready);
     PROF_TAG("light pass shadowed in", after.ls_shadowed_in - before.ls_shadowed_in);
@@ -122,6 +123,7 @@ namespace
 
         void start(CRender& renderer)
         {
+            PROF_EVENT("Details: start", PROF_CAT(Rendering));
             if (!renderer.Details || !renderer.Details->BeginFrame())
             {
                 // No recording task will run to release a waiting cascade.
@@ -277,7 +279,7 @@ void CRender::Render()
     }
     else
         wait_main_calculation();
-    PROF_TAG("DX11 MT rendering", u32(o.mt_render));
+    PROF_PLOT("DX11 MT rendering", u32(o.mt_render));
     CBackend& cmd_list = RCache;
     Target->phase_bus(ShaderBus::stage_frame);
 
@@ -545,7 +547,7 @@ void CRender::Render()
         GMBase.r_dsgraph_render_emissive(true, false);
     }
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
     _stats before_lights = stats;
 #endif
     // Lighting, non dependant on OCCQ
@@ -553,7 +555,7 @@ void CRender::Render()
         PIX_EVENT_C(DEFER_LIGHT_NO_OCCQ, dx10_marker_lights);
         Target->phase_accumulator(cmd_list);
         render_lights(cmd_list, LP_normal);
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
         tag_light_pass(before_lights, stats);
         before_lights = stats;
 #endif
@@ -563,7 +565,7 @@ void CRender::Render()
     {
         PIX_EVENT_C(DEFER_LIGHT_OCCQ, dx10_marker_lights);
         render_lights(cmd_list, LP_pending);
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
         tag_light_pass(before_lights, stats);
 #endif
     }
@@ -588,6 +590,12 @@ void CRender::Render()
     PROF_PLOT("lights shadowed", stats.ls_shadowed_rendered);
     PROF_PLOT("occlusion queries", stats.o_queries);
     PROF_PLOT("occlusion culled", stats.o_culled);
+    PROF_PLOT("local light queries issued", stats.light_queries_issued);
+    PROF_PLOT("local light queries polled", stats.light_queries_polled);
+    PROF_PLOT("local light queries visible", stats.light_queries_visible);
+    PROF_PLOT("local light queries culled", stats.light_queries_culled);
+    PROF_PLOT("local light queries not ready", stats.light_queries_not_ready);
+    PROF_PLOT("local light queries failed", stats.light_queries_failed);
 #endif
 }
 #include "../xrRender/CHudInitializer.h"

@@ -631,7 +631,7 @@ void CDetailManager::Render(CBackend& cmd_list, u32 phase, float pass_fade_dista
 
 #if XR_PROFILER_ENABLED
     // What the main view is about to draw. The sun cascades also come through here and reuse the same lists
-    if (::xrProfiler::IsConnected() && RImplementation.phase == RImplementation.PHASE_NORMAL)
+    if (::xrProfiler::IsConnected() && phase == CRender::PHASE_NORMAL)
     {
         u32 blades = 0;
         if (RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector))

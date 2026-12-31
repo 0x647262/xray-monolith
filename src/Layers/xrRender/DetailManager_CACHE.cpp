@@ -112,6 +112,7 @@ BOOL CDetailManager::cache_Validate()
 
 void CDetailManager::cache_Update(int v_x, int v_z, const Fvector& view)
 {
+    PROF_EVENT("Grass slot cache update", PROF_CAT(Visibility));
     const bool shifted = cache_cx != v_x || cache_cz != v_z;
     // *****	Cache shift
     while (cache_cx != v_x)

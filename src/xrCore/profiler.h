@@ -5,6 +5,7 @@
 // Profiler backends
 #define PROFILER_NONE (0)
 #define PROFILER_TRACY (1)
+#define PROFILER_OPTICK (2) // stands for a profiler this build does not have
 
 // Set active profiler backend
 #if !defined(XRCORE_PROFILER)
@@ -194,7 +195,7 @@ namespace xrProfiler
             ::xrProfiler::MakeSrcLoc(TracyFunction, TracyFile, uint32_t(TracyLine), Name, PROF_CAT(Wait)); \
         (Lock).SetProfilerZone(&xr_prof_lock);                                                             \
     } while (0)
-#define PROF_THREAD(Name) ::xrProfiler::RegisterThread(Name)
+#define PROF_THREAD(Name) ::xrProfiler::RegisterThread(Name);
 #define PROF_FRAME(Name) FrameMark
 #define PROF_PLOT(Name, Value) TracyPlot(Name, static_cast<int64_t>(Value))
 #define PROF_PLOT_F(Name, Value) TracyPlot(Name, static_cast<double>(Value))
