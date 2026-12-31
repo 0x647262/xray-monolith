@@ -61,6 +61,14 @@ struct R5_PPParams
 		}
 		return cm_tex1;
 	}
+	//	The names stay, so the next read resolves them again. Without this the global would release its textures at process
+	//	exit, after the locks that ~CTexture takes are gone.
+	void release_cm_textures()
+	{
+		cm_tex0.destroy();
+		cm_tex1.destroy();
+		cm_tex0_dirty = cm_tex1_dirty = true;
+	}
 };
 
 extern R5_PPParams r5_pp;

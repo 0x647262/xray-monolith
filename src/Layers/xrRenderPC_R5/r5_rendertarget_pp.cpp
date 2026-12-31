@@ -2702,6 +2702,7 @@ void r5_pp_release_final()
 	g_smaa_search = 0;
 	g_pp_geom.destroy();
 	g_pp_noise = 0;
+	r5_pp.release_cm_textures();
 }
 
 //////////////////////////////////////////////////////////////////////////
