@@ -2,7 +2,9 @@
 #pragma hdrstop
 
 #include "detailmanager.h"
+#ifndef USE_VK
 #include "r__dsgraph_manager.h"
+#endif
 
 #ifdef _EDITOR
 #include "igame_persistent.h"

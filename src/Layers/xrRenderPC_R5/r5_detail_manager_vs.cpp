@@ -162,24 +162,6 @@ static void r5_append_slots_in_listing_order(const CDetailManager::VisibleSlotLi
 }
 } // namespace
 
-static float GoToValue(float& current, float go_to)
-{
-		//	dx10DetailManager_VS.cpp's GoToValue exactly: a 1x fTimeDelta step per frame, snapped to
-		//	go_to (not just zero-returned) once the remaining delta is inside that one step, so the
-		//	alpha reaches alpha_target exactly instead of approaching it asymptotically.
-	float diff = _abs(current - go_to);
-
-	float r_value = Device.fTimeDelta;
-
-	if (diff - r_value <= 0)
-	{
-		current = go_to;
-		return 0;
-	}
-
-	return current < go_to ? r_value : -r_value;
-}
-
 // Every per-draw constant in the dump below is looked up by name, not through a resolved
 // handle, deliberately: the draw loop binds a different element on every object and pass, so
 // the lookup has to re-resolve against whatever table is bound. An R_constant records an
@@ -449,25 +431,25 @@ void CDetailManager::hw_Render(light* L)
 }
 
 // Returns the vertex shader rows of a bender array and how many the shader declares
-static Fvector4* bender_rows(shared_str& array, int& rows)
+static Fvector4* bender_rows(CBackend& cmd_list, shared_str& array, int& rows)
 {
-	R_constant* C = RCache.get_c(array);
+	R_constant* C = cmd_list.get_c(array);
 	rows = C ? int(C->vs.size / sizeof(Fvector4)) : 0;
 	if (!rows)
 		return nullptr;
 
 	void* data;
-	RCache.get_ConstantDirect(C, rows * sizeof(Fvector4), &data, 0, 0);
+	cmd_list.get_ConstantDirect(C, rows * sizeof(Fvector4), &data, 0, 0);
 	return static_cast<Fvector4*>(data);
 }
 
-void set_benders(shared_str& pos, shared_str& prev_pos)
+void set_benders(CBackend& cmd_list, shared_str& pos, shared_str& prev_pos)
 {
 	const IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
 	const int BendersQty = _min(16, ps_ssfx_grass_interactive.y + 1);
 	int rows;
 
-	if (Fvector4* c_grass = bender_rows(pos, rows))
+	if (Fvector4* c_grass = bender_rows(cmd_list, pos, rows))
 	{
 		// Add Player?
 		if (ps_ssfx_grass_interactive.x > 0)
@@ -485,7 +467,7 @@ void set_benders(shared_str& pos, shared_str& prev_pos)
 			c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
 	}
 
-	if (Fvector4* c_prev_grass = bender_rows(prev_pos, rows))
+	if (Fvector4* c_prev_grass = bender_rows(cmd_list, prev_pos, rows))
 	{
 		for (int Bend = 0; Bend < _min(BendersQty, rows); Bend++)
 			c_prev_grass[Bend].set(GData.prev_pos[Bend]);
@@ -495,7 +477,7 @@ void set_benders(shared_str& pos, shared_str& prev_pos)
 	}
 }
 
-void clear_unused_benders(shared_str& array)
+void clear_unused_benders(CBackend& cmd_list, shared_str& array)
 {
 	static int most = 0;
 	const int used = ps_ssfx_grass_interactive.y > 0 ? _min(16, ps_ssfx_grass_interactive.y + 1) : 0;
@@ -503,7 +485,7 @@ void clear_unused_benders(shared_str& array)
 	if (used == most)
 		return;
 
-	R_constant* C = RCache.get_c(array);
+	R_constant* C = cmd_list.get_c(array);
 	if (!C)
 		return;
 
@@ -511,9 +493,9 @@ void clear_unused_benders(shared_str& array)
 	const bool has_directions = C->vs.size > 16 * sizeof(Fvector4);
 	for (int Bend = used; Bend < most; Bend++)
 	{
-		RCache.set_ca(C, Bend, 0.f, 0.f, 0.f, 0.f);
+		cmd_list.set_ca(C, Bend, 0.f, 0.f, 0.f, 0.f);
 		if (has_directions)
-			RCache.set_ca(C, Bend + 16, 0.f, 0.f, 0.f, 0.f);
+			cmd_list.set_ca(C, Bend + 16, 0.f, 0.f, 0.f, 0.f);
 	}
 }
 
@@ -623,8 +605,8 @@ struct DetailBladeCull
 //	light_position unset and must not read it. Otherwise the pass fades by fade_distance: -1
 //	means by distance to light_position, anything else past fade_distance. The dx10 file's
 //	per-blade sector tests are the same for every blade here and sit in prepare_detail_dump's
-//	skip_batches. Only the scene pass steps the blade's alpha toward its target: shadow passes run several times a
-//	frame and must not speed the fade up. Outside a shadow pass no fade applies.
+//	skip_batches. FinalizeVisibleDetails steps the blade's alpha toward its target once per frame.
+//	Outside a shadow pass no fade applies.
 ICF bool detail_blade_visible(const DetailBladeCull& cull, SlotItem& Instance, float& fade_scale)
 {
 	fade_scale = 1.f;
@@ -640,10 +622,6 @@ ICF bool detail_blade_visible(const DetailBladeCull& cull, SlotItem& Instance, f
 		if (fade_scale <= 0.f)
 			return false;
 	}
-	//	A blade already at its target would get the same value written back; leave its cache line clean.
-	else if (Instance.alpha != Instance.alpha_target)
-		Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);
-
 	return Instance.alpha > 0;
 }
 
@@ -1217,7 +1195,7 @@ ICF void submit_detail_draw(DetailDumpDraw& dump, u32 blades, u32 verts_per_blad
 		dump.probe.items += blades;
 		++dump.probe.batches;
 	}
-	RCache.stat.r.s_details.add(blades * verts_per_blade);
+	RCache.stat.geometry(dump.cull.smap_phase).s_details.add(blades * verts_per_blade);
 }
 
 //	Binds one pass of a detail element.
@@ -1284,10 +1262,10 @@ void write_detail_pass_constants(const DetailDumpDraw& dump)
 		if (ps_ssfx_grass_interactive.y > 0)
 		{
 			RCache.set_c(names.benders_setup, ps_ssfx_int_grass_params_1);
-			set_benders(names.benders_pos, names.benders_prevpos);
+			set_benders(RCache, names.benders_pos, names.benders_prevpos);
 		}
-		clear_unused_benders(names.benders_pos);
-		clear_unused_benders(names.benders_prevpos);
+		clear_unused_benders(RCache, names.benders_pos);
+		clear_unused_benders(RCache, names.benders_prevpos);
 	}
 }
 

@@ -557,7 +557,7 @@ public:
 
     void Load();
     void Unload();
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
     void Render(CBackend& cmd_list, u32 phase, float pass_fade_distance = 99999.f,
                 light* L = nullptr, CDSGraphManager* shadow_graph = nullptr);
 #endif

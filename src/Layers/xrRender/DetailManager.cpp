@@ -615,7 +615,45 @@ void CDetailManager::FinalizeVisibleDetails()
 #endif
 }
 
-#ifndef USE_DX11
+#if defined(USE_VK)
+void CDetailManager::Render()
+{
+    PROF_EVENT("Render details", PROF_CAT(Rendering));
+
+#ifndef _EDITOR
+    if (0 == dtSlots)
+        return;
+    if (!psDeviceFlags.is(rsDetails))
+        return;
+#endif
+
+    xrCriticalSectionGuard render_guard(m_render_guard);
+
+    // Always ensure per-frame detail visibility/cache are prepared before drawing.
+    // In MT mode this acts as a synchronization point with the worker task.
+    MT_CALC();
+
+    RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
+    g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 1.0f;
+
+#ifndef _EDITOR
+    float factor = m_detail_wind_strength;
+#else
+    float factor = 0.3f;
+#endif
+    swing_current.lerp(swing_desc[0], swing_desc[1], factor);
+
+    RCache.set_CullMode(CULL_NONE);
+    RCache.set_xform_world(Fidentity);
+    hw_Render();
+    RCache.set_CullMode(CULL_CCW);
+
+    g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 0.0f;
+
+    RDEVICE.Statistic->RenderDUMP_DT_Render.End();
+    m_frame_rendered.store(RDEVICE.dwFrame, std::memory_order_release);
+}
+#elif !defined(USE_DX11)
 void CDetailManager::Render(CBackend& cmd_list, u32 phase, float pass_fade_distance,
                             light* L, CDSGraphManager* shadow_graph)
 {
