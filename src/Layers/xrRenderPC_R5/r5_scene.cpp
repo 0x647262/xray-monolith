@@ -404,7 +404,7 @@ void CRender::render_gbuffer_geometry()
 	//	second G-buffer part, ahead of the rt_Position -> rt_Accumulator copy, the HUD and the lods), so the
 	//	details land in the G-buffer with the depth already written by the terrain under them AND in the
 	//	pre-HUD position snapshot taken just below, without any HUD geometry in it. CDetailManager::Render
-	//	runs MT_CALC itself as its synchronization point, so there is no separate calculate call to place;
+	//	calls PrepareVisibility itself as its synchronization point, so there is no separate calculate call to place;
 	//	the parallel hook is installed by Load() and drained by the engine's seqParallelRender.
 	if (Details)
 	{

@@ -1029,7 +1029,7 @@ void gather_detail_instances(const CDetailManager::DetailVec& objects, CDetailMa
 //	A draw needs its first instance and count, so each object's run is reserved at its upper bound and fill_detail_chunk blanks what
 //	the walk drops: in the scene pass only blades that have not started to fade in, which a paused frame can still hold.
 //	Nothing else touches what the workers use meanwhile. The slots change once a frame, in the task StartUnpack begins and
-//	in MT_CALC; CDetailManager::Render's own MT_CALC returns after both, so nothing updates them again before the join. Unload
+//	in MT_CALC; CDetailManager::Render's own PrepareVisibility returns after both, so nothing updates them again before the join. Unload
 //	and reset change them on the main thread between frames, and a shadow pass joins first (hw_Render). Only a block in the ring's primary buffer is written late, because
 //	that buffer is flushed at the end of the frame; a spill buffer can be flushed by any later allocation.
 struct DetailAsyncFill

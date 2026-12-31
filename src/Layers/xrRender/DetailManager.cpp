@@ -630,8 +630,9 @@ void CDetailManager::Render()
     xrCriticalSectionGuard render_guard(m_render_guard);
 
     // Always ensure per-frame detail visibility/cache are prepared before drawing.
-    // In MT mode this acts as a synchronization point with the worker task.
-    MT_CALC();
+    // On a frame after a menu or Alt-Tab gap, MT_CALC skips because m_frame_rendered
+    // lags behind dwFrame by more than one.
+    PrepareVisibility();
 
     RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
     g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 1.0f;
@@ -861,6 +862,11 @@ void CDetailManager::PrepareVisibility(bool early)
         else
 #endif
             RImplementation.HOM.MT_RENDER();
+#endif
+#ifndef USE_DX11
+        for (auto& list : m_visibles)
+            for (auto& vis : list)
+                vis.clear_not_free();
 #endif
         UpdateVisibleM();
         FinalizeVisibleDetails();
