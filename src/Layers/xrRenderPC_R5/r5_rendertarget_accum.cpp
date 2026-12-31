@@ -1050,7 +1050,7 @@ bool CRenderTarget::accum_spot_light(R5AccumFrame& af, R5AccumLight& al, CLight_
 		return false;
 
 	//	Pick and mutate this light's texture-list slot BEFORE binding it. r5_set_pass ->
-	//	RCache.set_Textures pointer-compares against the LAST bound list (R_Backend_Runtime.cpp) and
+	//	RCache.set_Textures pointer-compares against the LAST bound list (vkR_Backend_Runtime.cpp) and
 	//	skips the rebind when it is the same pointer; mutating a shared list's s_lmap entry AFTER that
 	//	call would leave consecutive textured spots all showing the FIRST one's texture. Two lists,
 	//	alternated per light, keep consecutive pairs pointer-distinct (see R5AccumPass::tex).

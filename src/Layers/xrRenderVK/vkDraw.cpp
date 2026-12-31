@@ -455,10 +455,10 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 //      (stage, slot, type) triples. A pure function of the ctable, resolved once in VK_PipelineManager
 //      and handed back by pointer; part of the cache key (way.samplers == pso.samplers).
 //   4. textures_ps/vs/gs/hs/ds/cs[slot]: the CTexture* each SAMPLED_IMAGE binding resolves to. Written by
-//      CBackend::set_Texture (real changes only) and zeroed by CBackend::Invalidate
-//      (OnFrameBegin/OnFrameEnd), in shared backend code this cache cannot hook, so it re-reads the live
-//      slot every draw through the walk's own find_texture lookup and compares it with the value the
-//      entry was built from: a fingerprint, not a notified generation.
+//      CBackend::set_Textures (real changes only) and zeroed by CBackend::Invalidate
+//      (OnFrameBegin/OnFrameEnd). Neither notifies this cache, so it re-reads the live slot every draw
+//      through the walk's own find_texture lookup and compares it with the value the entry was built
+//      from: a fingerprint, not a notified generation.
 //   5. The texture's surface: the slot's VkImage, re-read every draw even when the CTexture*
 //      (4) is unchanged, so a texture mutated in place (stream/resize keeping the same object) still
 //      invalidates the entry. The handle alone is not enough: the allocator may hand a recreated target

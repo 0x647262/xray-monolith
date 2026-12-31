@@ -205,6 +205,7 @@
     <ClCompile Include="..\xrRenderVK\vkSwapchain.cpp" />
     <ClCompile Include="..\xrRenderVK\vkShaderModules.cpp" />
     <ClCompile Include="..\xrRenderVK\vkFrameLoop.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkR_Backend_Runtime.cpp" />
     <ClCompile Include="..\xrRenderVK\vkR_Backend_Targets.cpp" />
     <ClCompile Include="..\xrRenderVK\vkLog.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDebugGate.cpp" />
