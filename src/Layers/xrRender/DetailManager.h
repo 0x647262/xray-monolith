@@ -389,7 +389,8 @@ public:
     void hw_Load_Geom();
     void hw_Load_Shaders();
     void hw_Unload();
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+    // Advances the sway clock, once per frame however often it is called
     void UpdateWind();
 #endif
 #ifdef USE_DX11

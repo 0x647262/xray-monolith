@@ -382,6 +382,34 @@ void upload_benders(CBackend& cmd_list, shared_str& name, int count,
 }
 #endif
 
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+void CDetailManager::UpdateWind()
+{
+    if (m_detail_animation_frame != Device.dwFrame)
+    {
+        // R5 records the previous swing in hw_Render instead, as it was drawn: this capture takes the previous angle at
+        // this frame's amplitude, and it runs in scope frames too.
+#if !defined(USE_VK)
+        m_detail_prev_time = m_time_pos;
+        m_detail_prev_dir1.set(_sin(m_time_rot_1), 0, _cos(m_time_rot_1), 0).normalize().mul(swing_current.amp1);
+        m_detail_prev_dir2.set(_sin(m_time_rot_2), 0, _cos(m_time_rot_2), 0).normalize().mul(swing_current.amp2);
+#endif
+
+        // Can't use Device.fTimeDelta since it is smoothed. The unsmoothed global
+        // time produces less choppy detail animation.
+        float fDelta = Device.fTimeGlobal - m_global_time_old;
+        if ((fDelta < 0) || (fDelta > 1))
+            fDelta = 0.03f;
+        m_global_time_old = Device.fTimeGlobal;
+
+        m_time_rot_1 += PI_MUL_2 * fDelta / swing_current.rot1;
+        m_time_rot_2 += PI_MUL_2 * fDelta / swing_current.rot2;
+        m_time_pos += fDelta * swing_current.speed;
+        m_detail_animation_frame = Device.dwFrame;
+    }
+}
+#endif
+
 #if defined(USE_DX11) || defined(USE_VK)
 void CRender::GrassBenders::capture()
 {

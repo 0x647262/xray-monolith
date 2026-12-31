@@ -43,12 +43,6 @@
 
 #include <memory>
 
-// Wind state of the previous frame, for motion vectors (same file-scope shape as the dx10
-// path).
-static u32 prev_frame = -1;
-static float prev_time = 0;
-static Fvector4 prev_dir1 = {0, 0, 0}, prev_dir2 = {0, 0, 0};
-
 const int quant = 16384;
 
 namespace
@@ -308,23 +302,11 @@ void CDetailManager::hw_Render(light* L)
 			++s_detail_census.episodes_smap;
 	}
 
-	// Render-prepare
-	//	Update timer
-	//	Can't use Device.fTimeDelta since it is smoothed! Don't know why, but smoothed value looks more choppy!
-	float fDelta = Device.fTimeGlobal - m_global_time_old;
-	if ((fDelta < 0) || (fDelta > 1)) fDelta = 0.03f;
-	m_global_time_old = Device.fTimeGlobal;
-
-	m_time_rot_1 += (PI_MUL_2 * fDelta / swing_current.rot1);
-	m_time_rot_2 += (PI_MUL_2 * fDelta / swing_current.rot2);
-	m_time_pos += fDelta * swing_current.speed;
-
-	float tm_rot1 = m_time_rot_1;
-	float tm_rot2 = m_time_rot_2;
+	UpdateWind();
 
 	Fvector4 dir1, dir2;
-	dir1.set(_sin(tm_rot1), 0, _cos(tm_rot1), 0).normalize().mul(swing_current.amp1);
-	dir2.set(_sin(tm_rot2), 0, _cos(tm_rot2), 0).normalize().mul(swing_current.amp2);
+	dir1.set(_sin(m_time_rot_1), 0, _cos(m_time_rot_1), 0).normalize().mul(swing_current.amp1);
+	dir2.set(_sin(m_time_rot_2), 0, _cos(m_time_rot_2), 0).normalize().mul(swing_current.amp2);
 
 	//	Each draw binds its object's own mesh.
 	RCache.set_CullMode(CULL_NONE);
@@ -344,17 +326,17 @@ void CDetailManager::hw_Render(light* L)
 	// Wave0
 	consts.set(scale, scale, ps_r__Detail_l_aniso, ps_r__Detail_l_ambient);
 	wave.set(1.f / 5.f, 1.f / 7.f, 1.f / 3.f, m_time_pos);
-	prev_wave.set(1.f / 5.f, 1.f / 7.f, 1.f / 3.f, prev_time);
-	params[0] = {consts, wave.div(PI_MUL_2), dir1, prev_wave.div(PI_MUL_2), prev_dir1, 1, 0};
+	prev_wave.set(1.f / 5.f, 1.f / 7.f, 1.f / 3.f, m_detail_prev_time);
+	params[0] = {consts, wave.div(PI_MUL_2), dir1, prev_wave.div(PI_MUL_2), m_detail_prev_dir1, 1, 0};
 
 	// Wave1
 	wave.set(1.f / 3.f, 1.f / 7.f, 1.f / 5.f, m_time_pos);
-	prev_wave.set(1.f / 3.f, 1.f / 7.f, 1.f / 5.f, prev_time);
-	params[1] = {consts, wave.div(PI_MUL_2), dir2, prev_wave.div(PI_MUL_2), prev_dir2, 2, 0};
+	prev_wave.set(1.f / 3.f, 1.f / 7.f, 1.f / 5.f, m_detail_prev_time);
+	params[1] = {consts, wave.div(PI_MUL_2), dir2, prev_wave.div(PI_MUL_2), m_detail_prev_dir2, 2, 0};
 
 	// Still
 	consts.set(scale, scale, scale, 1.f);
-	params[2] = {consts, wave.div(PI_MUL_2), dir2, prev_wave.div(PI_MUL_2), prev_dir2, 0, 1};
+	params[2] = {consts, wave.div(PI_MUL_2), dir2, prev_wave.div(PI_MUL_2), m_detail_prev_dir2, 0, 1};
 
 	//	r__vk_detail_async is for the scene pass alone. A shadow pass culls most of the blades it is handed, so it needs
 	//	their number before it draws.
@@ -367,17 +349,13 @@ void CDetailManager::hw_Render(light* L)
 		for (const DetailDumpParams& p : params)
 			hw_Render_dump(p.consts, p.wave, p.wind, p.prev_wave, p.prev_wind, p.var_id, p.lod_id, L);
 
-	//	An SVP frame stores nothing: the next main frame's previous swing is the last main frame's.
-	if (prev_frame != Device.dwFrame && !Device.m_SecondViewport.IsSVPFrame())
+	//	What this frame drew is the next frame's previous swing; every call of one frame stores the same values. An SVP
+	//	frame stores nothing: the next main frame's previous swing is the last main frame's.
+	if (!Device.m_SecondViewport.IsSVPFrame())
 	{
-		prev_frame = Device.dwFrame;
-
-		// Prev Frame swing time
-		prev_time = m_time_pos;
-
-		// Prev frame dir
-		prev_dir1.set(dir1);
-		prev_dir2.set(dir2);
+		m_detail_prev_time = m_time_pos;
+		m_detail_prev_dir1.set(dir1);
+		m_detail_prev_dir2.set(dir2);
 	}
 
 	RCache.set_CullMode(CULL_CCW);
@@ -1209,8 +1187,8 @@ void draw_detail_dump(CDetailManager& dm, const DetailDump& dump)
 	const DetailDumpParams& p = dump.params;
 		//	Per-call identity for the invariant stamp. Keyed on the call, not on (table, var_id,
 		//	frame): hw_Render runs several times a frame, and prev_wave/prev_wind change between those
-		//	calls (prev_time advances at the end of each frame's first call), so a frame-keyed stamp
-		//	would keep the first call's prev values for the rest of the frame.
+		//	calls (m_detail_prev_time advances at the end of each frame's first call), so a frame-keyed
+		//	stamp would keep the first call's prev values for the rest of the frame.
 	const u32 dump_call = ++s_dump_call;
 	DetailDumpDraw draw{{p.consts, p.wave, p.wind, p.prev_wave, p.prev_wind}, detail_dump_names(), detail_dump_probe(),
 	                    dump.block, p.var_id, p.lod_id, dump_call, dump.smap_phase, dump.skip_batches};
