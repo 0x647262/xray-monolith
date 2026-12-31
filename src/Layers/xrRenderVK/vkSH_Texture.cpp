@@ -641,7 +641,7 @@ void CTexture::apply_load(u32 dwStage)
 		if (r5_texture_retry_due(this) && !r5_vk_residency_emergency_evicted_this_frame(this))
 			(void)r5_texture_task_admit_load(this); // a drop is retried by the next bind
 		//	Not apply_normal: that sends a !bLoaded texture back here.
-		dwLastUsedFrame = Device.dwFrame;
+		dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 		(void)surface_get_for_bind();
 		return;
 	}
@@ -674,13 +674,13 @@ void CTexture::apply_normal(u32 dwStage)
 		apply_load(dwStage);
 		return;
 	}
-	dwLastUsedFrame = Device.dwFrame;
+	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 	(void)surface_get_for_bind();
 }
 
 void CTexture::apply_theora(u32)
 {
-	dwLastUsedFrame = Device.dwFrame;
+	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
 	if (!pTheora || !pSurface)
 		return;
@@ -710,7 +710,7 @@ void CTexture::apply_theora(u32)
 //	path uses and the frame loop issues the copy at the next frame begin (see apply_theora).
 void CTexture::apply_avi(u32)
 {
-	dwLastUsedFrame = Device.dwFrame;
+	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
 	if (!pAVI || !pSurface || !pAVI->NeedUpdate())
 		return;
@@ -739,7 +739,7 @@ void CTexture::apply_avi(u32)
 //	when the bound list changes: the UI and HUD alternate lists constantly, which drives the animation.
 void CTexture::apply_seq(u32)
 {
-	dwLastUsedFrame = Device.dwFrame;
+	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
 	if (seqDATA.empty() || 0 == seqMSPF)
 		return;
@@ -760,7 +760,7 @@ void CTexture::apply_seq(u32)
 
 void CTexture::apply_gif(u32)
 {
-	dwLastUsedFrame = Device.dwFrame;
+	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
 	if (!gifPlayer || !gifPlayer->IsPlaying())
 		return;

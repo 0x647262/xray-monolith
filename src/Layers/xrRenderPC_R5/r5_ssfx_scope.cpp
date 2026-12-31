@@ -274,8 +274,8 @@ void copy_target(VkCommandBuffer cmd, scope_target_id id, const ref_rt& src, VkF
 // script) shows in the textures' use stamps, and gets a current target from the next frame on.
 bool pos_heat_wanted(bool known_reader)
 {
-	const u32 pos_used = g_rt[TGT_POS]->pTexture->dwLastUsedFrame;
-	const u32 heat_used = g_rt[TGT_HEAT]->pTexture->dwLastUsedFrame;
+	const u32 pos_used = g_rt[TGT_POS]->pTexture->dwLastUsedFrame.load(std::memory_order_relaxed);
+	const u32 heat_used = g_rt[TGT_HEAT]->pTexture->dwLastUsedFrame.load(std::memory_order_relaxed);
 	if (known_reader || pos_used != g_pos_used || heat_used != g_heat_used)
 		g_wanted_until_ms = Device.dwTimeContinual + k_reader_hold_ms;
 	g_pos_used = pos_used;
@@ -334,11 +334,11 @@ void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 		// count as its own reader and never stop.
 		CTexture* const pos = g_rt[TGT_POS]->pTexture._get();
 		CTexture* const heat = g_rt[TGT_HEAT]->pTexture._get();
-		const u32 pos_used = pos->dwLastUsedFrame;
-		const u32 heat_used = heat->dwLastUsedFrame;
+		const u32 pos_used = pos->dwLastUsedFrame.load(std::memory_order_relaxed);
+		const u32 heat_used = heat->dwLastUsedFrame.load(std::memory_order_relaxed);
 		run_upscale();
-		pos->dwLastUsedFrame = pos_used;
-		heat->dwLastUsedFrame = heat_used;
+		pos->dwLastUsedFrame.store(pos_used, std::memory_order_relaxed);
+		heat->dwLastUsedFrame.store(heat_used, std::memory_order_relaxed);
 	}
 }
 } // namespace

@@ -109,7 +109,7 @@ inline bool r5_texture_sized_by_ui(const CTexture* t)
 // CHANGE, so a texture that stays bound across many frames would otherwise never refresh
 // dwLastUsedFrame and would read as stale to CResourceManager::EvictStalledTextures' age test. One field
 // store, no lock, no branch beyond the caller's own null check.
-inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame = Device.dwFrame; }
+inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed); }
 
 // Re-admits the load of a texture something other than a draw bind wants back (the shader bus lane pass),
 // under apply_load's own gate: the failed-load backoff (r5_texture_retry_due) and the same-frame

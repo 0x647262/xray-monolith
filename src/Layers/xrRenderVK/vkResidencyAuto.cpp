@@ -441,7 +441,7 @@ namespace
 	                                u32 requested_skip, u32 original_mips, u32 now)
 	{
 		const bool fresh_demand = r5_vk_residency_demand_fresh(t, now);
-		const bool recently_used = (now - t->dwLastUsedFrame) <= k_auto_recent_frames;
+		const bool recently_used = (now - t->dwLastUsedFrame.load(std::memory_order_relaxed)) <= k_auto_recent_frames;
 
 		u32 wanted;
 		if (fresh_demand)
@@ -1412,7 +1412,8 @@ namespace
 			// Priority counts only when demand is fresh: a stale vk_demand_flags must never grant
 			// retention priority to a texture with no current evidence of that category.
 			const u32 priority = fresh_demand ? r5_vk_demand_priority(t->vk_demand_flags) : 0;
-			const u32 age = now - t->dwLastUsedFrame;
+			const u32 last_used = t->dwLastUsedFrame.load(std::memory_order_relaxed);
+			const u32 age = now - last_used;
 
 			// The demand fields are deliberately not cleared here. r5_vk_demand_touch_pass overwrites
 			// vk_demand_frame, vk_projected_pixels_max and vk_demand_flags wholesale on a texture's first
@@ -1441,7 +1442,7 @@ namespace
 			// k_auto_emergency_stale_frames, not loading/pending/media/$user$) and a strong snapshot
 			// ref while Unload runs. A still-referenced texture retains its identity and needs no
 			// resident GPU backing while unused.
-			if (!hud_exempt && 0 != t->dwLastUsedFrame && !fresh_demand && age >= k_auto_emergency_stale_frames)
+			if (!hud_exempt && 0 != last_used && !fresh_demand && age >= k_auto_emergency_stale_frames)
 			{
 				const u64 bytes = snap.bytes;
 				bool better = !best_emergency.t;
