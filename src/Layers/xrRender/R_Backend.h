@@ -1260,7 +1260,7 @@ private:
     bool ps_compile_failed = false;
 
     //	1 while colorwrite_mask is an explicit set_ColorWriteEnable, 0 while it
-    //	is seeded from vkState::write_mask[0] at set_States. The pipeline
+    //	is seeded from vkState::write_mask at set_States. The pipeline
     //	builder cannot tell the two apart from the value - an override equal
     //	to the seeded mask is still an override - so the distinction travels
     //	as state, not as a value comparison.

@@ -234,7 +234,7 @@ static class cl_sun_shafts_intensity : public R_constant_setup
 static class cl_alpha_ref : public R_constant_setup
 {
 	//	R4 uploads the active pass's alpha-reference token, normalized by 255 (dx10StateManager.cpp SetAlphaRef/BindAlphaRef).
-	//	R5's state decoder records the same token (tss_def.cpp's D3DRS_ALPHAREF case fills vkState::alpha_ref and set_States
+	//	R5's state decoder records the same token (vkState.cpp's D3DRS_ALPHAREF case fills vkState::alpha_ref and set_States
 	//	seeds CBackend::alpha_ref from it on every applied state), so RCache.get_AlphaRef() is the live per-pass value. A constant
 	//	0.0f would make clip(res - 0) never discard, passing every low-alpha texel R4 discards.
 	virtual void setup(CBackend& cmd_list, R_constant* C)

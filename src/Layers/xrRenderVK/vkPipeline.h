@@ -326,12 +326,12 @@ struct VK_PipelineKey
 
 	//	Templates so this header needs neither type complete; the caller has it.
 	//	Sets the state's blend equation, alpha-to-coverage bit and colour write mask. `cw_mask` is CBackend's colour-write value:
-	//	it replaces the state's own write_mask[0] while `cw_override` is set (set_ColorWriteEnable since the last set_States), and
+	//	it replaces the state's own write_mask while `cw_override` is set (set_ColorWriteEnable since the last set_States), and
 	//	stands in for it when there is no state. With no state every other field is the pass-through blend (ONE, ZERO, ADD, off).
 	template <class S>
 	void SetBlend(const S* s, bool cw_override, u32 cw_mask)
 	{
-		const VkColorComponentFlags wm = r5_color_components((cw_override || !s) ? cw_mask : s->write_mask[0]);
+		const VkColorComponentFlags wm = r5_color_components((cw_override || !s) ? cw_mask : s->write_mask);
 		if (!s)
 		{
 			blend_sig = r5_blend_sig_pack(false, false, wm, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,

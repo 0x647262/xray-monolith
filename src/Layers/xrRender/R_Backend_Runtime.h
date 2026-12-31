@@ -183,7 +183,7 @@ ICF void CBackend::set_States(ID3DState* _state)
         stencil_fail = state->stencil_fail;
         stencil_pass = state->stencil_pass;
         stencil_zfail = state->stencil_zfail;
-        colorwrite_mask = state->write_mask[0];
+        colorwrite_mask = state->write_mask;
         //	Seeded, not an override: set_States is the reset point that
         //	keeps an override set for one pass from leaking into the next.
         colorwrite_override = 0;

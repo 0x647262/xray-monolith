@@ -305,7 +305,6 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 	vkState* d = vkState::Create(code);
 	d->fill_mode = src->fill_mode;
 	d->cull_mode = src->cull_mode;
-	d->scissor = src->scissor;
 
 	d->z_enable = mode == dm_write ? TRUE : src->z_enable;
 	d->z_write = mode == dm_write ? TRUE : FALSE;
@@ -317,10 +316,6 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 	d->stencil_zfail = src->stencil_zfail;
 	d->stencil_pass = src->stencil_pass;
 	d->stencil_func = src->stencil_func;
-	d->stencil_ccw_fail = src->stencil_ccw_fail;
-	d->stencil_ccw_zfail = src->stencil_ccw_zfail;
-	d->stencil_ccw_pass = src->stencil_ccw_pass;
-	d->stencil_ccw_func = src->stencil_ccw_func;
 	d->stencil_ref = src->stencil_ref;
 	d->alpha_ref = src->alpha_ref;
 
@@ -334,8 +329,7 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 		d->blend_src_a = src->blend_src_a;
 		d->blend_dst_a = src->blend_dst_a;
 		d->blend_op_a = src->blend_op_a;
-		for (u32 i = 0; i < 4; ++i)
-			d->write_mask[i] = src->write_mask[i];
+		d->write_mask = src->write_mask;
 		return d;
 	}
 	d->blend_enable = TRUE;
@@ -345,9 +339,8 @@ vkState* derive_state(const vkState* src, depth_mode mode)
 	d->blend_src_a = D3DBLEND_ONE;
 	d->blend_dst_a = D3DBLEND_ZERO;
 	d->blend_op_a = D3DBLENDOP_ADD;
-	for (u32 i = 0; i < 4; ++i)
-		d->write_mask[i] = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE |
-			D3DCOLORWRITEENABLE_ALPHA;
+	d->write_mask = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE |
+		D3DCOLORWRITEENABLE_ALPHA;
 	return d;
 }
 
