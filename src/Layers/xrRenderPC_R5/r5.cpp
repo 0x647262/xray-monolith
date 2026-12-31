@@ -1235,7 +1235,7 @@ void CRender::rmNormal()
 //	Screen-space-area discard threshold, in the units every ssa test in the shared layer compares against. R4 computes it in
 //	R_calculate.cpp, which R5 does not compile; R5's Calculate() (below) computes r_ssaDISCARD itself, and the camera-sector
 //	detection that file also does. The detail manager is the one consumer: UpdateVisibleM rejects a blade whose projected area
-//	falls under this, and left at zero nothing would be rejected, so every blade inside the cache radius would be batched at
+//	falls under this, and left at zero nothing would be rejected, so every blade inside the cache radius would be drawn at
 //	any distance.
 float r_ssaDISCARD = 0.f;
 

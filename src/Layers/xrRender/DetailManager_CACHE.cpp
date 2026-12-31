@@ -77,11 +77,7 @@ void CDetailManager::cache_Task(int gx, int gz, Slot* D)
     {
         D->G[i].id = DS.r_id(i);
         for (u32 clr = 0; clr < D->G[i].items.size(); clr++)
-#if defined(USE_VK)
-            slot_item_destroy(D->G[i].items[clr]);
-#else
             poolSI.destroy(D->G[i].items[clr]);
-#endif
         D->G[i].items.clear();
         // A recycled slot must not retain instances from its old coordinates.
         for (auto& items : D->G[i].r_items)

@@ -294,11 +294,7 @@ void CDetailManager::cache_Decompress(Slot* S)
             if (y < D.vis.box.min.y)
                 continue;
             Item_P.y = y;
-#if defined(USE_VK)
-            SlotItem* ItemP = slot_item_create();
-#else
             SlotItem* ItemP = poolSI.create();
-#endif
             SlotItem& Item = *ItemP;
             Item.normal = terrain_normal; // Save terrain normal here to feed the grass shader later.
 
@@ -369,22 +365,6 @@ void CDetailManager::cache_Decompress(Slot* S)
 #endif
 
             mRotY.getHPB(Item.hpb);
-#if defined(USE_VK)
-            //	For detail shaders that take matrix rows and a separate sun term (see hw_array_rows_of).
-            Item.c_sun = DS.r_qclr(DS.c_dir, 15);
-            //	Only for the four-row layout (see slot_item_create). Taken from the stored hpb, not from mRotY, and with
-            //	the same _sin/_cos setHPB calls, so the fill reproduces setHPB's rotation bit for bit.
-            if (Item.has_hpb_trig)
-            {
-                float* trig = static_cast<SlotItemTrig&>(Item).hpb_trig;
-                trig[0] = _sin(Item.hpb.x);
-                trig[1] = _cos(Item.hpb.x);
-                trig[2] = _sin(Item.hpb.y);
-                trig[3] = _cos(Item.hpb.y);
-                trig[4] = _sin(Item.hpb.z);
-                trig[5] = _cos(Item.hpb.z);
-            }
-#endif
 
             // Save it
             D.G[index].items.push_back(ItemP);

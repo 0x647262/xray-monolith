@@ -81,7 +81,7 @@ CDetailManager::CDetailManager()
     dtFS = 0;
     dtSlots = 0;
     hw_BatchSize = 0;
-#if !defined(USE_DX11)
+#if !defined(USE_DX11) && !defined(USE_VK)
     hw_Geom = 0;
     hw_VB = 0;
     hw_IB = 0;
@@ -402,7 +402,7 @@ void CDetailManager::UpdateVisibleM()
                 EYE.distance_to_sqr(group.sphere.P) > _sqr(dm_fade + group.sphere.R))
             {
                 slots_out_of_range += group.count;
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
                 for (u32 i = 0; i < group.count; ++i)
                     group.slots[i]->hidden = true;
 #endif
@@ -438,7 +438,7 @@ void CDetailManager::UpdateVisibleM()
                 if (refresh && dist_sq > fade_limit)
                 {
                     ++slots_out_of_range;
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
                     S.hidden = true;
 #endif
                     continue;
@@ -479,6 +479,9 @@ void CDetailManager::UpdateVisibleM()
                         sp.r_items[0].clear_not_free();
                         sp.r_items[1].clear_not_free();
                         sp.r_items[2].clear_not_free();
+#if defined(USE_VK)
+                        sp.r_max_scale[0] = sp.r_max_scale[1] = sp.r_max_scale[2] = 0.f;
+#endif
 
                         float R = objects[sp.id]->bv_sphere.R;
                         float Rq_drcp = R * R * dist_sq_rcp; // reordered expression for 'ssa' calc
@@ -487,7 +490,7 @@ void CDetailManager::UpdateVisibleM()
                         {
                             SlotItem& Item = *sp.items[item_index];
                             const float scale = no_scale ? Item.scale : Item.scale * alpha_i;
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
                             Item.scale_calculated = scale;
                             Item.alpha_target = 0;
 #endif
@@ -509,9 +512,12 @@ void CDetailManager::UpdateVisibleM()
                             if (ssa > r_ssaCHEAP)
                                 vis_id = Item.vis_ID;
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
                             // The DX11 shader uses opaque exdata.w. Repack only when this slot changes.
                             sp.r_items[vis_id].push_back({Item.hpb, scale, Item.pos, Item.c_hemi, {Item.normal.x, Item.normal.y, Item.normal.z, 1.f}});
+#if defined(USE_VK)
+                            sp.r_max_scale[vis_id] = _max(sp.r_max_scale[vis_id], _abs(Item.scale));
+#endif
 #else
                             sp.r_items[vis_id].push_back(&Item);
                             if (S.hidden)
@@ -533,7 +539,8 @@ void CDetailManager::UpdateVisibleM()
                         continue;
                     for (u32 variant = 0; variant < 3; ++variant)
 #if defined(USE_VK)
-                        m_visibles[variant][sp.id].add(sp.r_items[variant], EYE.distance_to_sqr(S.vis.sphere.P));
+                        m_visibles[variant][sp.id].add(sp.r_items[variant], S.distance,
+                                                       {EYE.distance_to_sqr(S.vis.sphere.P), sp.r_max_scale[variant]});
 #else
                         m_visibles[variant][sp.id].add(sp.r_items[variant], S.distance);
 #endif
@@ -593,7 +600,7 @@ void CDetailManager::FinalizeVisibleDetails()
             visible.clear_not_free();
         }
     }
-#elif !defined(USE_VK) // R5 steps the fade in the workers that read the blades anyway, see detail_blade_visible
+#elif !defined(USE_VK) // R5 draws its packed blades opaque, as DX11 does
     const float step = RDEVICE.fTimeDelta;
     for (auto& list : m_visibles)
     {

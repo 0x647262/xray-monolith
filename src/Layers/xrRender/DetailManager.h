@@ -95,7 +95,7 @@ public:
         Fvector pos;
         Fvector normal;
         float c_hemi;
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
         float scale_calculated;
         float c_sun;
         float distance;
@@ -109,29 +109,11 @@ public:
 
         float scale;
         u8 vis_ID; // индекс в visibility списке он же тип [не качается, качается1, качается2]
-#if defined(USE_VK)
-        //	Set when this object is the base of a SlotItemTrig. Lives in the padding after vis_ID, so it costs no bytes.
-        u8 has_hpb_trig;
-#endif
     };
-
-#if defined(USE_VK)
-    //	A SlotItem that also carries the six sines and cosines Fmatrix::setHPB(hpb) starts from, in its order: sin h,
-    //	cos h, sin p, cos p, sin b, cos b. Written once at decompression; hpb never changes afterwards, so the four-row
-    //	`array` fill rebuilds the rotation from these with setHPB's own products instead of calling sinf/cosf for every
-    //	blade of every pass. Only manufactured when the four-row layout is in use (hw_array_rows), because nothing else
-    //	reads them; every other item is a plain SlotItem.
-    struct SlotItemTrig : SlotItem
-    {
-        float hpb_trig[6];
-    };
-    static_assert(sizeof(SlotItem) == 80, "the trig cache must not widen the base item");
-    static_assert(sizeof(SlotItemTrig) == sizeof(SlotItem) + sizeof(float[6]), "SlotItemTrig adds only the six floats");
-#endif
 
     DEFINE_VECTOR(SlotItem*, SlotItemVec, SlotItemVecIt);
 
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
     struct InstanceData
     {
         Fvector hpb;
@@ -143,6 +125,12 @@ public:
     static_assert(sizeof(InstanceData) == 48, "DX11 detail instances must match the shader structured-buffer stride");
 
     using RenderItems = xr_vector<InstanceData>;
+    // One slot's run of instances, in the slot's r_items storage. Only a push_back in UpdateVisibleM and the slot's
+    // destructor release that storage (cache_Task only clears, which keeps it), and no run is read after either. Every
+    // list is empty when UpdateVisibleM starts: PrepareVisibility clears them all first (under DX11,
+    // FinalizeVisibleDetails empties them once it has copied the runs). Unload drops the lists before the slots are
+    // destroyed. The R5 workers copy from runs until r5_detail_async_join at the end of CRender::Render: in that frame
+    // UpdateVisibleM has already run, and Unload runs between frames.
     struct VisibleSlot
     {
         const InstanceData* data;
@@ -161,34 +149,41 @@ public:
 
 #if defined(USE_VK)
     public:
-        //	What the Vulkan dump needs to order and cut a list without reading the listed vectors, which are scattered in
-        //	memory.
+        //	What the Vulkan dump needs of a listed slot besides its VisibleSlot.
         struct Listed
         {
-            float dist_sq; // squared eye distance of the slot when listed; SlotItem::distance dates from its last refresh
-            u32 item_count;
+            float dist_sq; // squared eye distance of the slot when listed; VisibleSlot::distance dates from its last refresh
+            float max_scale; // largest |SlotItem::scale| of the run, for the texture demand
         };
 
     private:
         xr_vector<Listed> m_listed; // m_listed[i] describes m_slots[i]
-#endif
-
+#else
     public:
+#endif
         // Slot lists must be finalized before insertion and remain unchanged until clear.
         void add(const RenderItems& items, float distance)
         {
             if (items.empty())
                 return;
-#ifdef USE_DX11
+#if defined(USE_DX11) || defined(USE_VK)
             m_slots.push_back({items.data(), u32(items.size()), distance});
 #else
             m_slots.push_back(&items);
 #endif
             m_total_items += items.size();
-#if defined(USE_VK)
-            m_listed.push_back({distance, u32(items.size())});
-#endif
         }
+
+#if defined(USE_VK)
+    public:
+        void add(const RenderItems& items, float distance, const Listed& listed)
+        {
+            if (items.empty())
+                return;
+            add(items, distance);
+            m_listed.push_back(listed);
+        }
+#endif
 
         void clear_not_free()
         {
@@ -230,6 +225,9 @@ public:
         u32 id;                 // ID модельки
         SlotItemVec items;      // список кустиков
         RenderItems r_items[3]; // список кустиков for render
+#if defined(USE_VK)
+        float r_max_scale[3] = {}; // largest |SlotItem::scale| of each r_items list
+#endif
     };
 
     enum SlotType
@@ -256,7 +254,7 @@ public:
         vis_data vis;               //
         SlotPart G[dm_obj_in_slot]; //
         float distance = 0.f;       // Squared distance at the last visibility classification.
-#ifndef USE_DX11
+#if !defined(USE_DX11) && !defined(USE_VK)
         bool hidden = false;
 #endif
 
@@ -285,9 +283,7 @@ public:
     typedef xr_vector<CDetail*> DetailVec; // dynamic; 14-bit id range enforced at Load()
     typedef DetailVec::iterator DetailIt;
     typedef poolSS<SlotItem, 4096> PSS;
-#if defined(USE_VK)
-    typedef poolSS<SlotItemTrig, 4096> PSST;
-#endif
+
 public:
     int dither[16][16];
 
@@ -364,33 +360,6 @@ public:
     int cache_cz;
 
     PSS poolSI; // pool из которого выделяются SlotItem
-#if defined(USE_VK)
-    //	Items are SlotItemTrig from poolSIT when hw_array_rows is 4, SlotItem from poolSI otherwise. The layout is fixed by
-    //	hw_Load_Shaders, which Load runs after cache_Initialize has emptied every slot and before any slot is decompressed,
-    //	so no item outlives a layout change; has_hpb_trig routes the release to the pool that made the item regardless.
-    PSST poolSIT;
-
-    SlotItem* slot_item_create()
-    {
-        if (hw_array_rows != 4)
-            return poolSI.create();
-        SlotItemTrig* P = poolSIT.create();
-        P->has_hpb_trig = 1;
-        return P;
-    }
-
-    void slot_item_destroy(SlotItem*& P)
-    {
-        if (P->has_hpb_trig)
-        {
-            SlotItemTrig* T = static_cast<SlotItemTrig*>(P);
-            poolSIT.destroy(T);
-            P = nullptr;
-        }
-        else
-            poolSI.destroy(P);
-    }
-#endif
 
     void PrepareVisibility(bool early = false);
     void UpdateVisibleM();
@@ -404,24 +373,7 @@ public:
 
     // Hardware processor
     u32 hw_BatchSize;
-#if defined(USE_VK)
-    //	A detail shader takes its blades one of two ways. Under USE_DX11 the r3 shaders read a `detail_buffer` structured
-    //	buffer by instance and draw CDetail's own mesh. Otherwise they read 61 blades from an `array` constant, indexed by a
-    //	value baked into the batched vertex buffer below. Installed game data and mods can carry either kind.
-    static constexpr u32 hw_array_blades = 61;
-    //	float4 rows one blade takes in `array`, read from its declared size. Shaders from before upstream's grass rewrite
-    //	declare `float4 array[61 * 4]`: three matrix rows and a colour. Later ones declare `float2x4 array[61]`:
-    //	{hpb, scale} and {pos, hemi}.
-    static u32 hw_array_rows_of(const R_constant& array)
-    {
-        return array.vs.size >= hw_array_blades * 4 * sizeof(Fvector4) ? 4u : 2u;
-    }
-    //	Whether any detail object's shader reads `array`, and the layout the batched buffer's blade index is built for.
-    //	Set by hw_Load_Shaders; the batched buffer exists only when hw_batched.
-    bool hw_batched = false;
-    u32 hw_array_rows = 2;
-#endif
-#if !defined(USE_DX11)
+#if !defined(USE_DX11) && !defined(USE_VK)
     ref_geom hw_Geom;
     ID3DVertexBuffer* hw_VB;
     ID3DIndexBuffer* hw_IB;
