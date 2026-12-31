@@ -305,8 +305,14 @@ static void r5_create_target(CRenderTarget& target)
 //////////////////////////////////////////////////////////////////////////
 //	Creation and teardown.
 
+//	vkLightMaterial.cpp: the interned sampler name every material step looks up.
+void r5_light_material_create();
+void r5_light_material_destroy();
+
 void CRender::create()
 {
+	r5_light_material_create();
+
 	//	Re-run the option probes here, where r4.cpp create() does them. The device Create() call happens before the game's
 	//	archives are mounted, so every FS.exist() probe there answers FALSE and the whole SSFX family (water, fog, terrain,
 	//	glass) reports unavailable. The function resets the struct first, so running it twice is harmless.
@@ -373,8 +379,7 @@ void CRender::destroy()
 	xr_delete(Details);
 	xr_delete(Wallmarks);
 	PSLibrary.OnDestroy();
-	//	Release the interned apply_lmaterial key (see r5.h).
-	lmat_key_release();
+	r5_light_material_destroy();
 }
 
 //	The skeleton-wallmark entry points live here so the downcast to CKinematics sees the complete type and adjusts past the

@@ -443,41 +443,35 @@ IRender_ObjectSpecific* CRender::ros_create(IRenderable*) { return xr_new<CROS_i
 //	NOT get_luminocity(): the latter is max(approximate) over ambient+hemi+sun colour, saturating in any
 //	daylight, and is what the game reads for NPC vision (visual_memory_manager) and the HUD lamp. Feeding
 //	it into o_sun would diverge from R4.
-void CRender::apply_object(IRenderable* O)
+void CRender::apply_object(CBackend& cmd_list, IRenderable* O)
 {
 	//	Shader Bus obj_ lanes: first, before every early-out, as R4 does; a null or ROS-less object still
 	//	has to restore the lanes' defaults.
-	RCache.bus_object.apply(O);
+	cmd_list.bus_object.apply(O);
 	if (!O || !O->renderable_ROS())
 	{
-		o_hotness_own = false;
-		//	Restore the r5.h defaults rather than early-return: o_hemi, o_sun and o_hemi_cube are STICKY
-		//	(the arm below is the only other writer) and every static drawn afterwards reads them through
-		//	apply_lmaterial. An early return would light the whole level with the per-object occlusion of
+		cmd_list.o_hotness_own = false;
+		//	Reset rather than early-return: o_hemi, o_sun and o_hemi_cube stay until the next apply_object or
+		//	Invalidate, and every later material step writes them. An early return would light a draw without an object with the occlusion of
 		//	whichever dynamic happened to be drawn last, which is spatial-query iteration order.
-		//	set_Object() brackets every dynamic draw with a null apply, so this one arm covers every caller.
-		o_hemi = 0.75f * 0.08f;
-		o_sun = 0.75f;
-		const float sums[6] = {6.75194f, 10.11795f, 6.73050f, 6.75197f, 0.f, 6.73050f};
-		for (int i = 0; i < 6; ++i)
-			o_hemi_cube[i] = _max(sums[i] * ps_r2_dhemi_sky_scale, 1.f / 255.f);
+		cmd_list.reset_lmaterial();
 		return;
 	}
 
 	CROS_impl& LT = *((CROS_impl*)O->renderable_ROS());
 	LT.update_smooth(O);
-	o_hemi = 0.75f * LT.get_hemi();
-	o_sun = 0.75f * LT.get_sun();
-	CopyMemory(o_hemi_cube, LT.get_hemi_cube(), sizeof(o_hemi_cube));
+	cmd_list.o_hemi = 0.75f * LT.get_hemi();
+	cmd_list.o_sun = 0.75f * LT.get_sun();
+	CopyMemory(cmd_list.o_hemi_cube, LT.get_hemi_cube(), sizeof(cmd_list.o_hemi_cube));
 	//	R4's own two calls, same arm: per-object heat-vision/silencer-overheat terms. NOT sticky like
 	//	o_hemi/o_sun/o_hemi_cube above: apply_lmaterial clears both on any material the object's own
 	//	texture did not flag hot/glowing, so they need no restore-on-null-O branch. obj_hotness (Shader Bus)
 	//	may replace the engine's value; `hotness` is in/out, and the return is true only for the object's
 	//	own lane value.
 	float hotness = O->GetHotness();
-	o_hotness_own = ShaderBus::object_hotness(O->renderable.bus_values, hotness);
-	RCache.hemi.set_hotness(hotness, O->GetTransparency(), 0.f, 0.f);
-	RCache.hemi.set_glowing(sil_glow_color.x, sil_glow_color.y, sil_glow_color.z, O->GetGlowing());
+	cmd_list.o_hotness_own = ShaderBus::object_hotness(O->renderable.bus_values, hotness);
+	cmd_list.hemi.set_hotness(hotness, O->GetTransparency(), 0.f, 0.f);
+	cmd_list.hemi.set_glowing(sil_glow_color.x, sil_glow_color.y, sil_glow_color.z, O->GetGlowing());
 }
 
 //	The ROS half of apply_object for a shadow caster. Same guarantee as apply_object's downcast:
@@ -861,7 +855,7 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 			const bool smap_full = !smap;
 			if (smap_full)
 			{
-				apply_object(val_pObject);
+				apply_object(RCache, val_pObject);
 			}
 			else
 			{
@@ -872,7 +866,7 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 				r5_ros_pump(val_pObject);
 			}
 			if (smap_full)
-				apply_lmaterial();
+				RCache.apply_lmaterial();
 			{
 				const float LOD = calcLOD(ssa, V->vis.sphere.R);
 				set_LOD(LOD);
@@ -1165,8 +1159,8 @@ void CRender::draw_ui3d_icon(const Ui3dIcon& icon)
 		RCache.set_Element(icon.material);
 	else if (!r5_bind_ui_icons_shader(*Target, visual))
 		return;
-	apply_object(nullptr);
-	apply_lmaterial();
+	apply_object(RCache, nullptr);
+	RCache.apply_lmaterial();
 	ShaderElement* drawn = icon.material ? icon.material : visual->shader->E[0]._get();
 	r5_vk_demand_touch_element0(drawn, ssa, r5_vk_demand_flags_for(visual, drawn), EVkDemandPath::Dynamic);
 	visual->Render(RCache, icon.material ? calcLOD(ssa, visual->vis.sphere.R) : 0.f, RImplementation.phase);

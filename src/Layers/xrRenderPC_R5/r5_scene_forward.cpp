@@ -26,8 +26,8 @@ static void r5_draw_stashed(dxRender_Visual* v, ShaderElement* e, const Fmatrix&
 {
 	RCache.set_xform_world(xform);
 	RCache.set_Element(e);
-	RImplementation.apply_object(robj);
-	RImplementation.apply_lmaterial();
+	RImplementation.apply_object(RCache, robj);
+	RCache.apply_lmaterial();
 	r5_vk_demand_touch_element0(e, ssa, r5_vk_demand_flags_for(v, e) | demand_flags, path);
 	v->Render(RCache, calcLOD(ssa, v->vis.sphere.R), RImplementation.phase);
 }
@@ -166,8 +166,8 @@ void CRender::render_scene_water(bool ice)
 		//	aborting the pass.
 		ShaderElement* e = ssfx_e ? ssfx_e : w.e;
 		RCache.set_Element(e);
-		apply_object(nullptr);
-		apply_lmaterial();
+		apply_object(RCache, nullptr);
+		RCache.apply_lmaterial();
 		RCache.set_c("wind_setup", WindDir, WindVel, 0, 0);
 		//	WaterEntry.distSQ is R4's own mapWater sortKey, captured at push time, converted to ssa here.
 		//	Stamped for the element actually BOUND: the demand controller is a "these textures are being
@@ -740,8 +740,8 @@ void CRender::render_scope_hud()
 				CCustomFOVInitializer fov_projection(s.fov);
 				RCache.set_xform_world(s.xform);
 				RCache.set_Element(s.e, iPass);
-				apply_object(s.robj);
-				apply_lmaterial();
+				apply_object(RCache, s.robj);
+				RCache.apply_lmaterial();
 				const float LOD = calcLOD(s.ssa, s.v->vis.sphere.R);
 				set_LOD(LOD);
 				//	Ordinary HUD entry replay of draw_dynamic_leaf's own per-pass draw loop: real ssa (s.ssa),
@@ -822,8 +822,8 @@ void CRender::render_hudfull(bool scope_fix)
 		{
 			RCache.set_xform_world(s.xform);
 			RCache.set_Element(s.e);
-			apply_object(s.robj);
-			apply_lmaterial();
+			apply_object(RCache, s.robj);
+			RCache.apply_lmaterial();
 			//	No jitter here: R4's own override.
 			RCache.set_c("ssfx_jitter", 0.f, 0.f, 0.f, 0.f);
 			s.v->Render(RCache, calcLOD(s.ssa, s.v->vis.sphere.R), RImplementation.phase);
@@ -865,8 +865,8 @@ void CRender::render_scope_fix(int phase)
 		}
 		RCache.set_xform_world(s.xform);
 		RCache.set_Element(e);
-		apply_object(s.robj);
-		apply_lmaterial();
+		apply_object(RCache, s.robj);
+		RCache.apply_lmaterial();
 		RCache.set_c("m_center", center.x, center.y, center.z, scale);
 		s.v->Render(RCache, calcLOD(s.ssa, s.v->vis.sphere.R), RImplementation.phase);
 	}
@@ -887,8 +887,8 @@ void CRender::render_afterupscaling()
 	{
 		RCache.set_xform_world(s.xform);
 		RCache.set_Element(s.e);
-		apply_object(s.robj);
-		apply_lmaterial();
+		apply_object(RCache, s.robj);
+		RCache.apply_lmaterial();
 		RCache.set_c("ssfx_jitter", 0.f, 0.f, 0.f, 0.f);
 		r5_vk_demand_touch_element0(s.e, s.ssa, r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::Forward);
 		s.v->Render(RCache, calcLOD(s.ssa, s.v->vis.sphere.R), RImplementation.phase);

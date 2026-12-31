@@ -538,8 +538,8 @@ void draw_sun_cascade_translucent(CRender& R, u32& tsh_draws)
 				continue;
 			RCache.set_xform_world(t.xform);
 			RCache.set_Element(t.e);
-			R.apply_object(t.robj);
-			R.apply_lmaterial();
+			R.apply_object(RCache, t.robj);
+			RCache.apply_lmaterial();
 			const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
 			const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
 			R.set_LOD(LOD);

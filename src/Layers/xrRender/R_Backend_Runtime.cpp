@@ -369,6 +369,7 @@ void CBackend::Invalidate()
     //	unmap() first so apply(nullptr) only clears the drawn pointer.
     bus_object.unmap();
     bus_object.apply(nullptr);
+    reset_lmaterial();
 #endif
 
 #if defined(USE_DX10) || defined(USE_DX11)

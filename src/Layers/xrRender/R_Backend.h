@@ -538,6 +538,21 @@ public:
     float o_sun;
 
     void apply_lmaterial();
+#if defined(USE_VK)
+    //	What apply_lmaterial_tracked last wrote for the run loop that owns it.
+    struct LmatTrack
+    {
+        const R_constant_table* ctable = nullptr;
+        float mtl_w = 0.f;
+        bool hot = false;
+        bool glow = false;
+        bool valid = false;
+    };
+    //	apply_lmaterial for a sorted run loop: skips the writes that would repeat the previous run's (vkLightMaterial.cpp).
+    bool apply_lmaterial_tracked(LmatTrack& last);
+    //	o_hemi, o_sun and o_hemi_cube of a draw without an object: open sky. Statics and grass send them.
+    void reset_lmaterial();
+#endif
     void gpu_mark_begin(LPCWSTR name);
     void gpu_mark_end();
 

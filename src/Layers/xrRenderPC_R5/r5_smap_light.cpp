@@ -341,8 +341,8 @@ void CRender::drain_smap_tsh(u32& draws)
 			continue;
 		RCache.set_xform_world(t.xform);
 		RCache.set_Element(t.e);
-		apply_object(t.robj);
-		apply_lmaterial();
+		apply_object(RCache, t.robj);
+		RCache.apply_lmaterial();
 		const float ssa = t.v->vis.sphere.R * t.v->vis.sphere.R / (t.distSQ + EPS);
 		const float LOD = calcLOD(ssa, t.v->vis.sphere.R);
 		set_LOD(LOD);

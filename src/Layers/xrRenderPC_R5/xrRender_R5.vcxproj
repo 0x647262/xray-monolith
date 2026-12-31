@@ -229,6 +229,7 @@
     <ClCompile Include="..\xrRenderVK\vkR_constants_cache.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDraw.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDispatch.cpp" />
+    <ClCompile Include="..\xrRenderVK\vkLightMaterial.cpp" />
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp" />
     <ClCompile Include="..\xrRenderVK\vkState.cpp" />
     <ClCompile Include="..\xrRenderVK\vkPipeline.cpp" />

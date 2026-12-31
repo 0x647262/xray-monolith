@@ -2723,8 +2723,8 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 			if (!N.v)
 				continue;
 			RCache.set_Shader(s_ssfx_water_ssr);
-			RImplementation.apply_object(nullptr);
-			RImplementation.apply_lmaterial();
+			RImplementation.apply_object(RCache, nullptr);
+			RCache.apply_lmaterial();
 			RCache.set_c("cam_pos", RImplementation.m_prev_cam_pos.x, RImplementation.m_prev_cam_pos.y,
 			             RImplementation.m_prev_cam_pos.z, 0.f);
 			RCache.set_c("m_current", Device.mProject);

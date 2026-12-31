@@ -1219,7 +1219,7 @@ void bind_detail_pass(ShaderElement* E, u32 iPass, DetailDumpNames& names)
 	RCache.set_Element(E, iPass);
 					//	Same call the dx10 detail manager makes after its bind: without it the grass
 					//	packs whatever material the previous walker applied.
-	RImplementation.apply_lmaterial();
+	RCache.apply_lmaterial();
 					//	Probed here rather than at shader load because this is the element the constants
 					//	actually go to; details\set reflecting a name says nothing about what a detail
 					//	shader reflected. Same diagnostic-first ordering as the reported-count guard

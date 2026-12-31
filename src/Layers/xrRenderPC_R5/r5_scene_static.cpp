@@ -973,7 +973,7 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 
 	SPass* cur_P = nullptr;
 	//	Fresh per loop: the first run always applies (see apply_lmaterial_tracked).
-	LmatTrack lmat_track;
+	CBackend::LmatTrack lmat_track;
 
 	//	Demand stamp, once per p-run instead of once per draw: touch_pass_pixels only raises a texture's max projected size
 	//	and ORs flags, so the run's max ssa and OR of flags land the same per-texture state as touching every draw. The
@@ -1011,8 +1011,8 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 			//	RCache.hemi, and materials would change with view angle. Per RUN, not per draw: only set_Element re-running the
 			//	constant handlers invalidates it, and Visual::Render only pushes constants and geometry. Elided when the run keeps
 			//	the previous run's constant table and resolves to the same (L_material.w, hot, glow), since those bytes are already
-			//	in that table's persistent shadow. d.p->constants is the table set_Element just bound.
-			apply_lmaterial_tracked(static_cast<const void*>(d.p->constants._get()), lmat_track);
+			//	in that table's persistent shadow.
+			RCache.apply_lmaterial_tracked(lmat_track);
 			//	Front-face convention: R5 pairs a negative viewport height with FRONT_FACE_CLOCKWISE. If that
 			//	convention were inverted, every world triangle would be back-facing and the scene would be
 			//	black with a healthy draw count; nothing else in this loop re-checks it. Per run, like the

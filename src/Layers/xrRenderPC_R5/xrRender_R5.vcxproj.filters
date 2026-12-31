@@ -605,6 +605,9 @@
     <ClCompile Include="..\xrRenderVK\vkDispatch.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkLightMaterial.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkDStreams.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
