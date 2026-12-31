@@ -1663,8 +1663,8 @@ void VK_RenderTargets::LendInGeneral(VkCommandBuffer cmd, VkImageView view, BOOL
 		//	What the borrower does with the image is unknown, so its side of both barriers covers everything.
 		constexpr VkPipelineStageFlags2 any_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 		constexpr VkAccessFlags2 any_access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-		const VkImageSubresourceRange range =
-			vk_barrier::Range(vk_format_aspect(rec.format), 0, rec.mips, 0, rec.layers);
+		//	Every target image has one array layer: rec.layers counts the depth slices of a 3D target.
+		const VkImageSubresourceRange range = vk_barrier::Range(vk_format_aspect(rec.format), 0, rec.mips);
 		if (lend)
 		{
 			VkPipelineStageFlags2 stage;
