@@ -1290,7 +1290,7 @@ void draw_detail_instanced(DetailDumpDraw& dump, CDetail& Object, const R_consta
 {
 	if (!run.count)
 		return;
-	vk_bind_structured_srv(C_buffer.samp.index, dump.block.buffer, dump.block.offset,
+	vk_bind_structured_srv(RCache, C_buffer.samp.index, dump.block.buffer, dump.block.offset,
 	                       VkDeviceSize(dump.block.count) * sizeof(DetailInstance));
 	RCache.set_Geometry(Object.hw_Geom);
 	dump.batched_geom_bound = false;
@@ -1715,7 +1715,7 @@ void draw_detail_dump(CDetailManager& dm, const DetailDump& dump)
 	}
 
 	if (dump.block.count)
-		vk_unbind_structured_srv();
+		vk_unbind_structured_srv(RCache);
 }
 
 //	Empties the dump's visible lists after its last draw. The gather keeps its own list of the slots.

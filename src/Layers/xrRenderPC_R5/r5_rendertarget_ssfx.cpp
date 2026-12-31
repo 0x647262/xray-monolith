@@ -3762,7 +3762,7 @@ BOOL CRenderTarget::upscale_dispatch(VkCommandBuffer cmd)
 	//	here; any other depth target already rests where the batch put it and has nothing to restore.
 	if (RenderTargetsVK.DepthReadRest((VkImageView)rt_Depth->pZRT))
 		RenderTargetsVK.Transition(cmd, (VkImageView)rt_Depth->pZRT, FALSE);
-	vk_draw_state_invalidate();
+	vk_draw_state_invalidate(RCache);
 	return dispatched;
 }
 

@@ -20,10 +20,6 @@
 #include "vkSkinBones.h"
 #include "vkSH_Texture.h" // MarkUsedThisFrame
 
-//	Viewport depth range, [0,1] except while the HUD draws - see the note at
-//	the viewport below. Written by CRender::rmNear/rmNormal.
-float r5_vp_depth_min = 0.f;
-float r5_vp_depth_max = 1.f;
 // R5_VK_SHIFT_B: the b-register shift the descriptor set layout is built with.
 #include "vkConstantTable.h"
 #include "vkTexture.h"
@@ -32,22 +28,12 @@ float r5_vp_depth_max = 1.f;
 #include "vkGpuProfiler.h" // push-descriptor / barrier counters
 #include "vkDraw_internal.h"
 
-VK_DrawStats DrawStatsVK;
-
 CResourceManager* r5_vk_resource_manager = nullptr;
 
 //	Every texture the name lookup has returned, held until the resource manager changes: cached
 //	descriptor ways keep the bare CTexture* across draws, and another thread may drop the last
 //	other reference at any time. Render thread only.
 xr_vector<ref_texture> r5_vk_named_textures;
-static void r5_desc_ways_invalidate();
-
-void VK_SetResourceManager(CResourceManager* rm)
-{
-	r5_desc_ways_invalidate();
-	r5_vk_named_textures.clear();
-	r5_vk_resource_manager = rm;
-}
 
 
 // ---------------------------------------------------------------------------
@@ -89,34 +75,11 @@ struct VK_StencilOps
 };
 
 //	The blend constants (r5_set_blend_constants, vkDraw.h). A struct rather than float[4] so the state
-//	cache's ChangedBytes can assign it. s_blend_constants_frame is the engine frame the value was set in;
-//	a value from another frame reads as zeros, which is the per-frame reset. No per-frame hook in this file
-//	runs unconditionally, and resetting with the draw cache would wipe a live value when a frame splits its
-//	command buffer.
+//	cache's ChangedBytes can assign it.
 struct VK_BlendConstants
 {
 	float v[4];
 };
-static VK_BlendConstants s_blend_constants = {{0.0f, 0.0f, 0.0f, 0.0f}};
-static u32 s_blend_constants_frame = 0;
-
-void r5_set_blend_constants(const float rgba[4])
-{
-	memcpy(s_blend_constants.v, rgba, sizeof(s_blend_constants.v));
-	s_blend_constants_frame = Device.dwFrame;
-}
-
-void r5_blend_constants_reset()
-{
-	memset(s_blend_constants.v, 0, sizeof(s_blend_constants.v));
-	s_blend_constants_frame = Device.dwFrame;
-}
-
-static VK_BlendConstants r5_blend_constants_current()
-{
-	static const VK_BlendConstants zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
-	return s_blend_constants_frame == Device.dwFrame ? s_blend_constants : zero;
-}
 
 
 //	Input signatures of the two per-draw steps that are pure functions of backend state: the pipeline
@@ -176,7 +139,7 @@ struct R5_DynInputs
 	//	Stencil; the ops/masks/ref are zeroed while the test is off, when the record never reads them.
 	u32 stencil_enable;
 	u32 stencil_func, stencil_ref, stencil_mask, stencil_writemask, stencil_fail, stencil_pass, stencil_zfail;
-	float blend_const[4]; // the value r5_blend_constants_current() answers now
+	float blend_const[4]; // the value VK_DrawRecorder::current_blend_constants() answers now
 };
 
 struct VK_DrawStateCache
@@ -426,14 +389,6 @@ struct VK_DrawStateCache
 	}
 };
 
-static VK_DrawStateCache s_draw_cache;
-
-void vk_draw_state_invalidate()
-{
-	//	No live command buffer is VK_NULL_HANDLE, so the next draw takes the cmd_changed path in PrepareDrawVK.
-	s_draw_cache.cmd = VK_NULL_HANDLE;
-}
-
 // Live texel buffers. The shader bus (r5_bus_buffers.cpp, xrRenderPC_R5, which this layer cannot
 // include) registers a resolver; the draw and dispatch paths ask it for the VkBufferView behind each
 // Buffer<T> / RWBuffer<T> binding before falling back to HWVK's dummy view. The answer is a function of
@@ -456,36 +411,10 @@ static bool r5_is_bus_buffer_bind(const VK_BufferBind& bb, const CTexture* bound
 	       0 == strncmp(bb.name.c_str(), "bus_", 4);
 }
 
-// ---------------------------------------------------------------------------
-// StructuredBuffer SRVs (vk_bind_structured_srv, vkDraw.h).
-// ---------------------------------------------------------------------------
-static struct
-{
-	u32 index = 0;
-	VkDescriptorBufferInfo info = {VK_NULL_HANDLE, 0, 0};
-} s_structured_srv;
-
-void vk_bind_structured_srv(u32 resource_index, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range)
-{
-	s_structured_srv.index = resource_index;
-	s_structured_srv.info = {buffer, offset, range};
-}
-
-void vk_unbind_structured_srv()
-{
-	s_structured_srv.info.buffer = VK_NULL_HANDLE;
-}
-
+// A StructuredBuffer<T> SRV (vk_bind_structured_srv, vkDraw.h).
 static bool r5_is_structured_srv(const VK_BufferBind& bb)
 {
 	return !bb.uav && VK_DESCRIPTOR_TYPE_STORAGE_BUFFER == bb.type;
-}
-
-// The slice bound for this structured buffer, or null when it reads the dummy.
-static const VkDescriptorBufferInfo* r5_structured_srv_slice(const VK_BufferBind& bb)
-{
-	return (VK_NULL_HANDLE != s_structured_srv.info.buffer && s_structured_srv.index == bb.index)
-		? &s_structured_srv.info : nullptr;
 }
 
 // A view type satisfies a slot's declared dim the way TexturesVK.ViewFor does, which lets the descriptor
@@ -587,7 +516,7 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 // place. So no cached object outlives a frame slot's descriptor pool or is read by the GPU while
 // rewritten.
 // A single slot thrashes when draw order alternates between a few shaders (A B A B ...), so the cache is
-// R5_DescWays self-contained ways (s_desc_ways) in R5_DescSets sets, LRU inside a set, each exactly the
+// R5_DescWays self-contained ways (VK_DrawRecorder::desc_ways) in R5_DescSets sets, LRU inside a set, each exactly the
 // single-slot structure (own arrays, own pBufferInfo/pImageInfo targets, so switching ways moves no data).
 // The key picks the set, so a lookup probes R5_DescSetWays headers. A key hit on the most
 // recently used way behaves as the single slot did. A key hit on another way (a "restore") runs the same
@@ -608,7 +537,8 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 // Ring offsets are never cached (refreshed every draw).
 //	Way headers, split out of VK_DescAssemblyCache: a lookup probes the key, LRU stamp and age of every way of
 //	a set, and with those inside the multi-KB payload each probe landed on another cache line. Here they are one
-//	contiguous array (56 bytes a way). Index k describes s_desc_ways[k]; the two are always used together.
+//	contiguous array (56 bytes a way). VK_DrawRecorder::desc_hdr[k] describes desc_ways[k]; the two are always used
+//	together.
 struct VK_DescWayHeader
 {
 	//	Cache key: which shader (and pipeline layout) the list below was built for. A miss on any of the four
@@ -625,7 +555,7 @@ struct VK_DescWayHeader
 	//	FALSE until the first successful assembly - same "nothing may be
 	//	trusted yet" contract VK_DrawStateCache::primed/desc_valid use.
 	BOOL valid = FALSE;
-	//	LRU stamp (s_desc_hdr): written when this way stops being the most
+	//	LRU stamp (VK_DrawRecorder::desc_way_clock): written when this way stops being the most
 	//	recently used one.
 	u64 stamp = 0;
 	//	Age: the frame this way last served a draw.
@@ -656,7 +586,7 @@ struct VK_DescAssemblyCache
 		//	Stable for as long as `ctable` (the cache key) is cached: this is the bound table's own
 		//	vk_block_record::shadow address (r_constants.h), which does not move while that table stays alive and
 		//	bound (m_VKBlocks is only appended to during parse_vk/merge, before a table is handed to set_Constants
-		//	for drawing).
+		//	for drawing). The record holds one shadow per recorder; this is the one set_Constants seated.
 		VK_ConstantBufferShadow* shadow = nullptr;
 		//	--- texture/sampler entry (dependencies 3/4/5/6/8) ---
 		u8 stage = 0;
@@ -693,8 +623,8 @@ struct VK_DescAssemblyCache
 	Entry entries[R5_MaxDescriptorWrites];
 };
 //	Way count. Fewer ways thrash: when the per-frame set of distinct (ctable, samplers, state, layout) keys
-//	exceeds the ways, every miss evicts a still-usable way. A way costs ~14 KB of static storage (~3.6 MB
-//	at 256 ways) plus a 56-byte header. The probe loop runs only when the most recently used way did not
+//	exceeds the ways, every miss evicts a still-usable way. A way costs ~14 KB of the recorder's storage
+//	(~3.6 MB at 256 ways) plus a 56-byte header. The probe loop runs only when the most recently used way did not
 //	match and reads one set, so its cost does not grow with the way count. Nothing else depends on the
 //	count: the key, LRU stamps, age cut-off and purge-epoch invalidation are per way.
 static constexpr u32 R5_DescSets = 64;
@@ -718,17 +648,6 @@ static u32 r5_desc_set_base(u64 ctable_uid, u64 state_uid)
 //	live when it was built: this bounds the window in which a recycled handle
 //	could be compared against it. Ways of the working set are touched every frame.
 static constexpr u32 R5_DescWayMaxAgeFrames = 2;
-static VK_DescAssemblyCache s_desc_ways[R5_DescWays];
-static VK_DescWayHeader s_desc_hdr[R5_DescWays];
-static u32 s_desc_mru = 0;               // way that served the previous draw
-static u64 s_desc_way_clock = 0;         // LRU clock, ticks on every most-recently-used change
-static u64 s_desc_ways_purge_epoch = 0;  // PipelineManagerVK.PurgeEpoch() the ways were built under
-
-static void r5_desc_ways_invalidate()
-{
-	for (VK_DescWayHeader& w : s_desc_hdr)
-		w.valid = FALSE;
-}
 
 //	A console r__tf_aniso / r__tf_mipbias change bumps SamplerCacheVK's generation; the next frame's Begin
 //	rewrites every live vkState's samplers against the new values before anything reads them. The
@@ -817,7 +736,7 @@ static void r5_audit_canon_samplers(const VK_PipelineManager::Entry& pso, const 
 	}
 }
 
-//	Render-thread L1 in front of PipelineManagerVK.GetGraphics(). The per-draw memo in PrepareDrawVK holds
+//	The recorder's L1 in front of PipelineManagerVK.GetGraphics(). The per-draw memo in PrepareDrawVK holds
 //	one key, so a batch alternating between shaders missed it on most switches and took the manager's mutex
 //	and hash probe each time. These direct-mapped slots answer those misses locally; there are several per
 //	pipeline for a scene's few hundred, so most have one to themselves. All are dropped when the
@@ -831,14 +750,12 @@ struct R5_PsoL1Slot
 };
 static constexpr u32 R5_PsoL1Bits = 10;
 static constexpr u32 R5_PsoL1Slots = 1u << R5_PsoL1Bits;
-static R5_PsoL1Slot s_pso_l1[R5_PsoL1Slots];
-static u64 s_pso_l1_epoch = 0;
 
 static u32 r5_pso_l1_index(const VK_PipelineKey& k)
 {
 	//	Module/declaration identities, then the scalar fields that separate
 	//	pipelines sharing those. A collision only costs one GetGraphics call; the
-	//	full key compare in r5_pso_l1_get keeps it correct.
+	//	full key compare in VK_DrawRecorder::pso_l1_get keeps it correct.
 	u64 h = u64(uintptr_t(k.vs));
 	h = h * 0x9E3779B97F4A7C15ull + u64(uintptr_t(k.ps));
 	h = h * 0x9E3779B97F4A7C15ull + u64(uintptr_t(k.gs));
@@ -851,24 +768,179 @@ static u32 r5_pso_l1_index(const VK_PipelineKey& k)
 	return u32((h * 0x9E3779B97F4A7C15ull) >> (64 - R5_PsoL1Bits));
 }
 
-static VK_PipelineManager::Entry r5_pso_l1_get(const VK_PipelineKey& key, u64 purge_epoch, const VK_PipelineBuildInfo& info)
+// ---------------------------------------------------------------------------
+// The recorder.
+// ---------------------------------------------------------------------------
+
+//	TRUE once DrawRecorderVK's constructor has run. Constant-initialized, so any constructor may read it.
+static bool s_draw_recorder_constructed = false;
+
+//	What one backend has recorded into its command buffer, and the caches in front of that recording
+//	(CBackend::vk_recorder). The texel resolver, the resource manager and its named textures, the sampler sweep
+//	generation and the compute chain serve every backend and are not part of it.
+//
+//	The constructor is not constexpr, so the recorder is initialized at startup: it and its descriptor ways sit in
+//	zero-filled storage and take no room in the executable. The constructor leaves the descriptor arrays alone. Do
+//	not add `{}` to desc_ways: that would write all of its ~3.4 MB at startup.
+struct VK_DrawRecorder
 {
-	if (s_pso_l1_epoch != purge_epoch)
+	VK_DrawStateCache draw;
+
+	//	The descriptor assembly cache ("Ways" in VK_DescAssemblyCache's comment). desc_hdr[k] describes desc_ways[k].
+	VK_DescAssemblyCache desc_ways[R5_DescWays];
+	VK_DescWayHeader desc_hdr[R5_DescWays];
+	u32 desc_mru = 0;              // way that served the previous draw
+	u64 desc_way_clock = 0;        // LRU clock, ticks on every most-recently-used change
+	u64 desc_ways_purge_epoch = 0; // PipelineManagerVK.PurgeEpoch() the ways were built under
+
+	R5_PsoL1Slot pso_l1[R5_PsoL1Slots];
+	u64 pso_l1_epoch = 0;
+
+	//	r5_set_blend_constants. blend_constants_frame is the engine frame the value was set in; a value from another
+	//	frame reads as zeros, which is the per-frame reset. No per-frame hook in this file runs unconditionally, and
+	//	resetting with the draw cache would wipe a live value when a frame splits its command buffer.
+	VK_BlendConstants blend_constants = {{0.0f, 0.0f, 0.0f, 0.0f}};
+	u32 blend_constants_frame = 0;
+
+	//	vk_bind_structured_srv
+	u32 structured_srv_index = 0;
+	VkDescriptorBufferInfo structured_srv = {VK_NULL_HANDLE, 0, 0};
+
+	//	Viewport depth range (vk_set_viewport_depth)
+	float depth_min = 0.f;
+	float depth_max = 1.f;
+
+	u32 draws_submitted = 0; // vk_draws_submitted
+
+	VK_SkinBonesState skin;
+
+	u32 index = 0; // slot in R_constant_table::vk_block_record::shadow
+
+	VK_DrawRecorder()
 	{
-		s_pso_l1_epoch = purge_epoch;
-		for (R5_PsoL1Slot& s : s_pso_l1)
-			s.valid = FALSE;
+		skin.recorder = index;
+		s_draw_recorder_constructed = true;
 	}
-	R5_PsoL1Slot& slot = s_pso_l1[r5_pso_l1_index(key)];
-	if (slot.valid && slot.key == key)
+
+	VK_BlendConstants current_blend_constants() const
+	{
+		static const VK_BlendConstants zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
+		return blend_constants_frame == Device.dwFrame ? blend_constants : zero;
+	}
+
+	// The slice bound for this structured buffer, or null when it reads the dummy.
+	const VkDescriptorBufferInfo* structured_srv_slice(const VK_BufferBind& bb) const
+	{
+		return (VK_NULL_HANDLE != structured_srv.buffer && structured_srv_index == bb.index) ? &structured_srv : nullptr;
+	}
+
+	void invalidate_desc_ways()
+	{
+		for (VK_DescWayHeader& w : desc_hdr)
+			w.valid = FALSE;
+	}
+
+	VK_PipelineManager::Entry pso_l1_get(const VK_PipelineKey& key, u64 purge_epoch, const VK_PipelineBuildInfo& info)
+	{
+		if (pso_l1_epoch != purge_epoch)
+		{
+			pso_l1_epoch = purge_epoch;
+			for (R5_PsoL1Slot& s : pso_l1)
+				s.valid = FALSE;
+		}
+		R5_PsoL1Slot& slot = pso_l1[r5_pso_l1_index(key)];
+		if (slot.valid && slot.key == key)
+			return slot.entry;
+		slot.entry = PipelineManagerVK.GetGraphics(key, info);
+		slot.key = key;
+		//	A VK_NULL_HANDLE is either a permanent failure, which the manager caches
+		//	itself, or a transient OOM that must be retried after its backoff; only
+		//	a real pipeline is worth memoising here.
+		slot.valid = (VK_NULL_HANDLE != slot.entry.pipeline) ? TRUE : FALSE;
 		return slot.entry;
-	slot.entry = PipelineManagerVK.GetGraphics(key, info);
-	slot.key = key;
-	//	A VK_NULL_HANDLE is either a permanent failure, which the manager caches
-	//	itself, or a transient OOM that must be retried after its backoff; only
-	//	a real pipeline is worth memoising here.
-	slot.valid = (VK_NULL_HANDLE != slot.entry.pipeline) ? TRUE : FALSE;
-	return slot.entry;
+	}
+};
+
+VK_DrawRecorder DrawRecorderVK;
+
+void VK_SetResourceManager(CResourceManager* rm)
+{
+	DrawRecorderVK.invalidate_desc_ways(); // the only recorder
+	r5_vk_named_textures.clear();
+	r5_vk_resource_manager = rm;
+}
+
+void vk_draw_state_invalidate(CBackend& be)
+{
+	//	No live command buffer is VK_NULL_HANDLE, so the next draw takes the cmd_changed path in PrepareDrawVK.
+	be.vk_recorder->draw.cmd = VK_NULL_HANDLE;
+}
+
+void r5_set_blend_constants(CBackend& be, const float rgba[4])
+{
+	VK_DrawRecorder& rec = *be.vk_recorder;
+	memcpy(rec.blend_constants.v, rgba, sizeof(rec.blend_constants.v));
+	rec.blend_constants_frame = Device.dwFrame;
+}
+
+void r5_blend_constants_reset(CBackend& be)
+{
+	//	The constructor of the global RCache gets here through CBackend::Invalidate, possibly before DrawRecorderVK's
+	//	own has run. The recorder is not touched then: it comes up with the constants reset.
+	if (!s_draw_recorder_constructed)
+		return;
+	VK_DrawRecorder& rec = *be.vk_recorder;
+	memset(rec.blend_constants.v, 0, sizeof(rec.blend_constants.v));
+	rec.blend_constants_frame = Device.dwFrame;
+}
+
+void vk_bind_structured_srv(CBackend& be, u32 resource_index, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range)
+{
+	VK_DrawRecorder& rec = *be.vk_recorder;
+	rec.structured_srv_index = resource_index;
+	rec.structured_srv = {buffer, offset, range};
+}
+
+void vk_unbind_structured_srv(CBackend& be)
+{
+	be.vk_recorder->structured_srv.buffer = VK_NULL_HANDLE;
+}
+
+void vk_set_viewport_depth(CBackend& be, float depth_min, float depth_max)
+{
+	VK_DrawRecorder& rec = *be.vk_recorder;
+	rec.depth_min = depth_min;
+	rec.depth_max = depth_max;
+}
+
+void vk_get_viewport_depth(const CBackend& be, float& depth_min, float& depth_max)
+{
+	const VK_DrawRecorder& rec = *be.vk_recorder;
+	depth_min = rec.depth_min;
+	depth_max = rec.depth_max;
+}
+
+u32 vk_draws_submitted(const CBackend& be)
+{
+	return be.vk_recorder->draws_submitted;
+}
+
+u32 vk_recorder_index(const CBackend& be)
+{
+	return be.vk_recorder->index;
+}
+
+VK_SkinBonesState& vk_skin_state(CBackend& be)
+{
+	return be.vk_recorder->skin;
+}
+
+void vk_skin_reset()
+{
+	VK_SkinBonesState& st = DrawRecorderVK.skin; // the only recorder
+	for (VK_SkinCacheEntry& e : st.table)
+		e = VK_SkinCacheEntry();
+	vk_skin_clear_pending(st);
 }
 
 struct R5_DrawPrep;
@@ -908,18 +980,18 @@ struct R5_SampledInputs
 
 //	One draw's per-step state. PrepareDrawVK builds it on its stack and every step reads and fills it; it is a
 //	friend of CBackend (R_Backend.h) so the steps can read the recorded draw state. Nothing in it is a copy of
-//	backend or cache data: `be` and `c` are references, `pso` is the one pipeline entry the draw resolved.
+//	backend or cache data: `be` and `rec` are references, `pso` is the one pipeline entry the draw resolved.
 struct R5_DrawPrep
 {
 	CBackend& be;
-	VK_DrawStateCache& c;
+	VK_DrawRecorder& rec; // be.vk_recorder
 	VkCommandBuffer cmd;
 	u64 purge_epoch;
 	VK_PipelineManager::Entry pso;
 	bool tessellated;
 
 	static void GatherPipeInputs(const CBackend& be, R5_PipeInputs& in);
-	static void GatherDynInputs(const CBackend& be, R5_DynInputs& in);
+	static void GatherDynInputs(const CBackend& be, const VK_DrawRecorder& rec, R5_DynInputs& in);
 	//	The steps of PrepareDrawVK, in the order it runs them. FALSE = skip the draw.
 	static BOOL OpenDraw(R5_DrawPrep& p);
 	//	Both steps below are pure functions of the inputs gathered here (R5_PipeInputs / R5_DynInputs). When the
@@ -1021,7 +1093,7 @@ void R5_DrawPrep::GatherPipeInputs(const CBackend& be, R5_PipeInputs& in)
 }
 
 //	Every value EmitDynamicState reads, in the terms it reads them. Same contract as GatherPipeInputs.
-void R5_DrawPrep::GatherDynInputs(const CBackend& be, R5_DynInputs& in)
+void R5_DrawPrep::GatherDynInputs(const CBackend& be, const VK_DrawRecorder& rec, R5_DynInputs& in)
 {
 	memset(&in, 0, sizeof(in));
 	const VkExtent2D ext = RenderScopeVK.Extent();
@@ -1029,8 +1101,8 @@ void R5_DrawPrep::GatherDynInputs(const CBackend& be, R5_DynInputs& in)
 	in.extent_w = ext.width;
 	in.extent_h = ext.height;
 	in.depth_format = u32(RenderScopeVK.DepthFormat());
-	in.depth_min = r5_vp_depth_min;
-	in.depth_max = r5_vp_depth_max;
+	in.depth_min = rec.depth_min;
+	in.depth_max = rec.depth_max;
 	in.vp_override_x = be.m_viewport_size_override.x;
 	in.vp_override_y = be.m_viewport_size_override.y;
 	in.vp_origin_x = be.m_viewport_origin_override.x;
@@ -1064,7 +1136,7 @@ void R5_DrawPrep::GatherDynInputs(const CBackend& be, R5_DynInputs& in)
 		in.stencil_pass = be.stencil_pass;
 		in.stencil_zfail = be.stencil_zfail;
 	}
-	const VK_BlendConstants bc = r5_blend_constants_current();
+	const VK_BlendConstants bc = rec.current_blend_constants();
 	memcpy(in.blend_const, bc.v, sizeof(in.blend_const));
 }
 
@@ -1072,7 +1144,7 @@ void R5_DrawPrep::GatherDynInputs(const CBackend& be, R5_DynInputs& in)
 BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 {
 	const CBackend& be = p.be;
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	const VkCommandBuffer cmd = p.cmd;
 	const u64 purge_epoch = p.purge_epoch;
 	VK_PipelineManager::Entry& pso = p.pso;
@@ -1153,8 +1225,8 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 		if (be.hs) info.stages |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
 		if (be.ds) info.stages |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
 
-		pso = r5_pso_l1_get(key, purge_epoch, info);
-		//	Same rule as r5_pso_l1_get: a failed build is looked up again, so a transient OOM recovers once its
+		pso = p.rec.pso_l1_get(key, purge_epoch, info);
+		//	Same rule as VK_DrawRecorder::pso_l1_get: a failed build is looked up again, so a transient OOM recovers once its
 		//	backoff passes.
 		c.key = key;
 		c.entry = pso;
@@ -1208,7 +1280,7 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 void R5_DrawPrep::EmitDynamicState(R5_DrawPrep& p)
 {
 	const CBackend& be = p.be;
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	const VkCommandBuffer cmd = p.cmd;
 	const bool tessellated = p.tessellated;
 	//	Negative height flips NDC Y to where D3D has it; the origin moves to the
@@ -1233,8 +1305,8 @@ void R5_DrawPrep::EmitDynamicState(R5_DrawPrep& p)
 	vp.y = vp_origin.y + vp_h;
 	vp.width = vp_w;
 	vp.height = -vp_h;
-	vp.minDepth = r5_vp_depth_min;
-	vp.maxDepth = r5_vp_depth_max;
+	vp.minDepth = p.rec.depth_min;
+	vp.maxDepth = p.rec.depth_max;
 	if (c.ChangedBytes(c.vp, vp))
 		vkCmdSetViewport(cmd, 0, 1, &vp);
 
@@ -1416,7 +1488,7 @@ void R5_DrawPrep::EmitDynamicState(R5_DrawPrep& p)
 	if (!c.primed)
 		vkCmdSetFrontFace(cmd, R5_FRONT_FACE);
 	{
-		const VK_BlendConstants bc = r5_blend_constants_current();
+		const VK_BlendConstants bc = p.rec.current_blend_constants();
 		if (c.ChangedBytes(c.blend_const, bc))
 			vkCmdSetBlendConstants(cmd, c.blend_const.v);
 	}
@@ -1450,7 +1522,7 @@ ICF void R5_DrawPrep::BindVertexStream(CBackend& be, VK_DrawStateCache& c, VkCom
 void R5_DrawPrep::BindGeometry(R5_DrawPrep& p, BOOL indexed)
 {
 	CBackend& be = p.be;
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	const VkCommandBuffer cmd = p.cmd;
 
 	//	A draw with no vertex buffer rebinds nothing and leaves the cache alone: the binding it describes is still what
@@ -1528,7 +1600,7 @@ BOOL R5_DrawPrep::OpenDraw(R5_DrawPrep& p)
 	//	Everything below is recorded against what this command buffer already
 	//	holds; a different buffer or a scope switch means it holds something
 	//	else. See the note on VK_DrawStateCache.
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	//	cmd changes at most once a frame (FrameLoopVK.current() is keyed by frame_index, bumped once per
 	//	frame). The scope only changes on a VK_RenderScope::Set/End/SetFrameTarget that altered the bound
 	//	targets (Set guards redundant rebinds; SetFrameTarget does not).
@@ -1566,7 +1638,7 @@ BOOL R5_DrawPrep::OpenDraw(R5_DrawPrep& p)
 // up and bound. FALSE = skip the draw.
 ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 {
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	R5_PipeInputs pipe_in;
 	R5_DrawPrep::GatherPipeInputs(p.be, pipe_in);
 	if (c.pipe_inputs_valid && 0 == memcmp(&c.pipe_inputs, &pipe_in, sizeof(pipe_in)))
@@ -1596,9 +1668,9 @@ ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 // Dynamic state: skipped when the gathered inputs equal the last completed record, else recorded.
 ICF void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 {
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	R5_DynInputs dyn_in;
-	R5_DrawPrep::GatherDynInputs(p.be, dyn_in);
+	R5_DrawPrep::GatherDynInputs(p.be, p.rec, dyn_in);
 	if (c.dyn_inputs_valid && 0 == memcmp(&c.dyn_inputs, &dyn_in, sizeof(dyn_in)))
 	{
 	}
@@ -1620,10 +1692,11 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 	//	Way selection (see "Ways" in VK_DescAssemblyCache's comment). `mru_hit` is a hit on the most recently
 	//	used way; `restored` is a key hit on a different way. Retired pipeline layouts/modules (level unload)
 	//	invalidate every way: the key's pointers and handles may be recycled.
-	if (s_desc_ways_purge_epoch != purge_epoch)
+	VK_DrawRecorder& rec = p.rec;
+	if (rec.desc_ways_purge_epoch != purge_epoch)
 	{
-		s_desc_ways_purge_epoch = purge_epoch;
-		r5_desc_ways_invalidate();
+		rec.desc_ways_purge_epoch = purge_epoch;
+		rec.invalidate_desc_ways();
 	}
 	auto way_usable = [frame_now](const VK_DescWayHeader& w) -> bool
 	{
@@ -1636,49 +1709,50 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 		return way_usable(w) && w.ctable_uid == ctable_uid && w.samplers == pso.samplers &&
 		       w.state_uid == state_uid && w.layout == pso.layout && w.sampler_generation == s_sampler_sweep_gen;
 	};
-	u32 way_index = s_desc_mru;
-	const BOOL mru_hit = way_matches(s_desc_hdr[way_index]);
+	u32 way_index = rec.desc_mru;
+	const BOOL mru_hit = way_matches(rec.desc_hdr[way_index]);
 	BOOL restored = FALSE;
 	if (!mru_hit)
 	{
 		//	The way that just stopped being the most recently used one is now the
 		//	newest entry of the LRU order; the lowest stamp of the key's set (unusable
 		//	ways first, stamp 0 never having been used) is the victim of a miss.
-		s_desc_hdr[way_index].stamp = ++s_desc_way_clock;
+		rec.desc_hdr[way_index].stamp = ++rec.desc_way_clock;
 		const u32 set_base = r5_desc_set_base(ctable_uid, state_uid);
 		u32 victim = set_base;
 		for (u32 k = set_base; k < set_base + R5_DescSetWays; ++k)
 		{
-			const VK_DescWayHeader& w = s_desc_hdr[k];
+			const VK_DescWayHeader& w = rec.desc_hdr[k];
 			if (way_matches(w))
 			{
 				victim = k;
 				restored = TRUE;
 				break;
 			}
-			const VK_DescWayHeader& v = s_desc_hdr[victim];
+			const VK_DescWayHeader& v = rec.desc_hdr[victim];
 			const bool w_free = !way_usable(w), v_free = !way_usable(v);
 			if ((w_free && !v_free) || (w_free == v_free && w.stamp < v.stamp))
 				victim = k;
 		}
 		way_index = victim;
-		s_desc_mru = way_index;
+		rec.desc_mru = way_index;
 	}
-	VK_DescWayHeader& dh = s_desc_hdr[way_index];
+	VK_DescWayHeader& dh = rec.desc_hdr[way_index];
 	dh.last_frame = frame_now;
-	VK_DescAssemblyCache& dc = s_desc_ways[way_index];
+	VK_DescAssemblyCache& dc = rec.desc_ways[way_index];
 	const BOOL same_shader = mru_hit || restored;
 	return R5_DescDraw{p, draw_state, restored, dh, dc, !same_shader};
 }
 
 // One constant block's ring slice for this draw. A palette set for this draw (vkSkinBones.h) already sits in its ring
 // slice: that is named as is and the shadow is left alone. Any other block is appended to the ring only when its
-// bytes changed or its cached offset does not survive into this frame (a push and the upload are not separable: a
-// slice written now and bound later would be overwritten by the next draw's constants before the GPU read it).
+// bytes changed or its cached offset does not survive into this frame. The shadow remembers only its last slice, so
+// the upload and the write that names it go together: a later upload moves the offset to another draw's constants.
 // `range` is what a push write of the block carries. FALSE = the ring is full: the draw is dropped.
-static BOOL r5_resolve_block(VK_ConstantBufferShadow& shadow, u32& offset, VkBuffer& buffer, VkDeviceSize& range)
+static BOOL r5_resolve_block(VK_SkinBonesState& skin_state, VK_ConstantBufferShadow& shadow, u32& offset,
+    VkBuffer& buffer, VkDeviceSize& range)
 {
-	if (const VK_SkinBind* skin = vk_skin_pending_for(&shadow))
+	if (const VK_SkinBind* skin = vk_skin_pending_for(skin_state, &shadow))
 	{
 		offset = skin->offset;
 		buffer = skin->buffer;
@@ -1837,15 +1911,14 @@ ICF void R5_DrawPrep::ResolveSampledImage(const R5_DescDraw& dd, const VK_Sample
 	}
 }
 
-//	Every shadow the bound table declares is appended to this frame's
-//	ring slice and named by a descriptor write. Upload and push are
-//	not separable: a slice written now and pushed later would be
-//	overwritten by the next draw's constants before the GPU ever
-//	read it.
+//	Every block the bound table declares, whose shadow is seated and not
+//	empty, is named by a descriptor write: the ring slice r5_resolve_block
+//	gives it, uploaded here when the shadow needs it.
 ICF BOOL R5_DrawPrep::AssembleConstants(const R5_DescDraw& dd, u32& out_count)
 {
 	CBackend& be = dd.p.be;
 	VK_DescAssemblyCache& dc = dd.dc;
+	VK_SkinBonesState& skin = dd.p.rec.skin;
 
 	if (be.ctable && ConstantRingVK.buffer)
 	{
@@ -1897,7 +1970,7 @@ ICF BOOL R5_DrawPrep::AssembleConstants(const R5_DescDraw& dd, u32& out_count)
 			u32 offset;
 			VkBuffer offset_buffer;
 			VkDeviceSize range;
-			if (!r5_resolve_block(shadow, offset, offset_buffer, range))
+			if (!r5_resolve_block(skin, shadow, offset, offset_buffer, range))
 			{
 				out_count = 0;
 				return FALSE;
@@ -2057,7 +2130,8 @@ ICF BOOL R5_DrawPrep::AssembleBufferResources(const R5_DescDraw& dd, u32& out_co
 			//	A StructuredBuffer SRV reads the slice bound for it; the unbound write above
 			//	already names dc.buffers[out_count], so only the info changes.
 			const bool structured_srv = r5_is_structured_srv(bb);
-			const VkDescriptorBufferInfo* const slice = structured_srv ? r5_structured_srv_slice(bb) : nullptr;
+			const VkDescriptorBufferInfo* const slice =
+			    structured_srv ? dd.p.rec.structured_srv_slice(bb) : nullptr;
 			if (slice)
 				dc.buffers[out_count] = *slice;
 			// a bus lane the script has not populated yet (or an optional mod is off) is the normal
@@ -2128,7 +2202,7 @@ void R5_DrawPrep::RevalidateDescriptorWay(R5_DescDraw& dd)
 			{
 				//	A StructuredBuffer SRV: the entry holds the slice bound when it was
 				//	built, or the dummy. Either can change from one draw to the next.
-				const VkDescriptorBufferInfo* const slice = r5_structured_srv_slice(*e.bind);
+				const VkDescriptorBufferInfo* const slice = dd.p.rec.structured_srv_slice(*e.bind);
 				const VkDescriptorBufferInfo& have = dc.buffers[i];
 				const bool same = slice
 					? (have.buffer == slice->buffer && have.offset == slice->offset && have.range == slice->range)
@@ -2269,6 +2343,7 @@ BOOL R5_DrawPrep::CommitDescriptorList(R5_DescDraw& dd)
 		//	overwriting the struct's contents suffices. This mirrors AssembleDescriptors()'s constants loop exactly
 		//	(same upload-or-not branch), so a refreshed entry is byte-identical to what a full
 		//	AssembleDescriptors() of this live state would produce.
+		VK_SkinBonesState& skin = dd.p.rec.skin;
 		for (u32 i = 0; i < dd.buffer_entry_count; ++i)
 		{
 			VK_DescAssemblyCache::Entry& e = dc.entries[i];
@@ -2277,7 +2352,7 @@ BOOL R5_DrawPrep::CommitDescriptorList(R5_DescDraw& dd)
 			u32 offset;
 			VkBuffer offset_buffer;
 			VkDeviceSize range;
-			if (!r5_resolve_block(*e.shadow, offset, offset_buffer, range))
+			if (!r5_resolve_block(skin, *e.shadow, offset, offset_buffer, range))
 			{
 				dh.valid = FALSE;
 				return FALSE;
@@ -2303,7 +2378,7 @@ BOOL R5_DrawPrep::RefreshDescriptorList(R5_DescDraw& dd)
 // Set 0: the canonical samplers.
 void R5_DrawPrep::BindCanonSet(R5_DrawPrep& p)
 {
-	VK_DrawStateCache& c = p.c;
+	VK_DrawStateCache& c = p.rec.draw;
 	const VkCommandBuffer cmd = p.cmd;
 	const VK_PipelineManager::Entry& pso = p.pso;
 	// --- set 0 (canonical samplers) -----------------------------------------
@@ -2327,7 +2402,7 @@ void R5_DrawPrep::BindCanonSet(R5_DrawPrep& p)
 // The per-draw push (or allocated) set. FALSE = skip the draw.
 BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 {
-	VK_DrawStateCache& c = dd.p.c;
+	VK_DrawStateCache& c = dd.p.rec.draw;
 	const VkCommandBuffer cmd = dd.p.cmd;
 	VK_PipelineManager::Entry& pso = dd.p.pso;
 	VK_DescAssemblyCache& dc = dd.dc;
@@ -2412,12 +2487,15 @@ BOOL R5_DrawPrep::PushDescriptors(R5_DescDraw& dd)
 
 BOOL CBackend::PrepareDrawVK(BOOL indexed)
 {
+	VK_DrawRecorder& rec = *vk_recorder;
+
 	//	A palette set by vk_skin_bones_begin is for this draw only: cleared on every
 	//	return path, so it can never reach the draw after this one.
 	struct R5_SkinPendingGuard
 	{
-		~R5_SkinPendingGuard() { vk_skin_clear_pending(); }
-	} skin_pending_guard;
+		VK_SkinBonesState& skin;
+		~R5_SkinPendingGuard() { vk_skin_clear_pending(skin); }
+	} skin_pending_guard{rec.skin};
 
 	//	A buffer that failed to create leaves a null binding, and the command buffer would still hold the previous
 	//	draw's: skip, as D3D11 draws nothing. A VS without vertex inputs (SV_VertexID) needs no vertex buffer.
@@ -2427,7 +2505,7 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 		return FALSE;
 	}
 
-	R5_DrawPrep dp{*this, s_draw_cache, VK_NULL_HANDLE, 0, {}, false};
+	R5_DrawPrep dp{*this, rec, VK_NULL_HANDLE, 0, {}, false};
 
 	// --- rendering scope + command-buffer cache ----------------------------
 	if (!R5_DrawPrep::OpenDraw(dp))
@@ -2456,37 +2534,40 @@ BOOL CBackend::PrepareDrawVK(BOOL indexed)
 	return TRUE;
 }
 
-void vk_submit_draw(u32 count, u32 first, u32 baseVertex, BOOL indexed)
+void vk_submit_draw(CBackend& be, u32 count, u32 first, u32 baseVertex, BOOL indexed)
 {
-	if (!RCache.PrepareDrawVK(indexed))
+	if (!be.PrepareDrawVK(indexed))
 		return;
 
+	VK_DrawRecorder& rec = *be.vk_recorder;
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, indexed ? baseVertex : first);
+	const u32 base = R5_DrawPrep::FoldVertexBase(be, rec.draw, cmd, indexed ? baseVertex : first);
 	if (indexed)
 		vkCmdDrawIndexed(cmd, count, 1, first, base, 0);
 	else
 		vkCmdDraw(cmd, count, 1, base, 0);
 
-	++DrawStatsVK.draws;
+	++rec.draws_submitted;
 }
 
-void vk_submit_draw_instanced(u32 indexCount, u32 firstIndex, u32 baseVertex, u32 instanceCount, u32 firstInstance)
+void vk_submit_draw_instanced(CBackend& be, u32 indexCount, u32 firstIndex, u32 baseVertex, u32 instanceCount,
+    u32 firstInstance)
 {
-	if (!RCache.PrepareDrawVK(TRUE))
+	if (!be.PrepareDrawVK(TRUE))
 		return;
 
+	VK_DrawRecorder& rec = *be.vk_recorder;
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
-	const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, baseVertex);
+	const u32 base = R5_DrawPrep::FoldVertexBase(be, rec.draw, cmd, baseVertex);
 	vkCmdDrawIndexed(cmd, indexCount, instanceCount, firstIndex, base, firstInstance);
 
-	++DrawStatsVK.draws;
+	++rec.draws_submitted;
 }
 
 // ---------------------------------------------------------------------------
 // Grouped submission. See vk_submit_draw_group in vkDraw.h.
 // ---------------------------------------------------------------------------
-void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
+void vk_submit_draw_group(CBackend& be, const VkDrawArgs* a, u32 n)
 {
 	if (!a || !n)
 		return;
@@ -2494,16 +2575,17 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 	//	One zone per group (r5_smap's only caller), never per draw.
 	PROF_EVENT("VK::DrawShadowGroupMDI", PROF_CAT(GPU_Shadows));
 
-	if (!RCache.PrepareDrawVK(TRUE))
+	if (!be.PrepareDrawVK(TRUE))
 		return;
 
+	VK_DrawRecorder& rec = *be.vk_recorder;
 	VkCommandBuffer cmd = FrameLoopVK.current().cmd;
 
 	//	The direct-draw loop below also takes whatever the indirect path leaves
 	//	over: n < 2, no multi-draw-indirect feature, or the indirect ring full. It takes the whole group for a vertex
 	//	shader that reads VertexIndex, because each draw then needs a bind offset of its own (FoldVertexBase).
 	u32 done = 0;
-	if (n >= 2 && HWVK.has_multi_draw_indirect && !s_draw_cache.entry.vs_reads_vertex_index)
+	if (n >= 2 && HWVK.has_multi_draw_indirect && !rec.draw.entry.vs_reads_vertex_index)
 	{
 		const u32 max_k = _max(1u, HWVK.physical_device_props.limits.maxDrawIndirectCount);
 		while (done < n)
@@ -2534,9 +2616,9 @@ void vk_submit_draw_group(const VkDrawArgs* a, u32 n)
 
 	for (u32 i = done; i < n; ++i)
 	{
-		const u32 base = R5_DrawPrep::FoldVertexBase(RCache, s_draw_cache, cmd, a[i].baseV);
+		const u32 base = R5_DrawPrep::FoldVertexBase(be, rec.draw, cmd, a[i].baseV);
 		vkCmdDrawIndexed(cmd, 3 * a[i].PC, 1, a[i].startI, s32(base), 0);
 	}
 
-	DrawStatsVK.draws += n;
+	rec.draws_submitted += n;
 }

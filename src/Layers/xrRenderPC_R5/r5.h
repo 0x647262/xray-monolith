@@ -1542,9 +1542,9 @@ public:
 	virtual void ScreenshotAsyncBegin();
 	virtual void ScreenshotAsyncEnd(CMemoryWriter& memory_writer);
 
-	//	Viewport depth-range modes, R4's fixed-viewport job done through the dynamic viewport (r5_vp_depth_* is read at every
-	//	draw). Near compresses the HUD into the front slice so the weapon cannot clip into world geometry; far pushes the skybox
-	//	behind everything.
+	//	Viewport depth-range modes, R4's fixed-viewport job done through the dynamic viewport (vk_set_viewport_depth, recorded
+	//	per draw). Near compresses the HUD into the front slice so the weapon cannot clip into world geometry; far pushes the
+	//	skybox behind everything.
 	void rmNear();
 	void rmFar();
 	void rmNormal();

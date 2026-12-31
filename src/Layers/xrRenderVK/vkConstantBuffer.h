@@ -18,6 +18,10 @@
 struct R_constant;
 struct R_constant_load;
 
+// Backends that may record at the same time. Every constant table keeps one shadow per block for each of them
+// (R_constant_table::vk_block_record), as DX11 keeps one constant buffer per context.
+static constexpr u32 VK_RecorderCount = 1;
+
 class VK_ConstantBufferShadow
 {
 public:

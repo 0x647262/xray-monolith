@@ -614,7 +614,7 @@ static bool r5_dispatch_valid(VkShaderModule cs, BOOL indirect, VkBuffer args_bu
 //	The one dispatch implementation behind vk_submit_dispatch and
 //	vk_submit_dispatch_indirect: same close-the-scope, pipeline, descriptor and
 //	UAV-restore path; only the final command (and the args barrier) differs.
-static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable,
+static void r5_dispatch_common(CBackend& be, VkShaderModule cs, const R_constant_table* ctable,
                                CTexture* const* textures_cs, CTexture* const* uav_cs,
                                const vkState* state,
                                VK_ConstantBufferShadow* const* compute_constants,
@@ -641,7 +641,7 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	if (RenderScopeVK.IsOpen())
 	{
 		RenderScopeVK.End(cmd);
-		RCache.invalidate_RT();
+		be.invalidate_RT();
 	}
 
 	VK_PipelineManager::Entry pso = PipelineManagerVK.GetCompute(cs, ctable);
@@ -663,22 +663,22 @@ static void r5_dispatch_common(VkShaderModule cs, const R_constant_table* ctable
 	bindings.BarriersAfter(cmd);
 }
 
-void vk_submit_dispatch(VkShaderModule cs, const R_constant_table* ctable,
+void vk_submit_dispatch(CBackend& be, VkShaderModule cs, const R_constant_table* ctable,
                         CTexture* const* textures_cs, CTexture* const* uav_cs,
                         const vkState* state,
                         VK_ConstantBufferShadow* const* compute_constants,
                         u32 groupsX, u32 groupsY, u32 groupsZ)
 {
-	r5_dispatch_common(cs, ctable, textures_cs, uav_cs, state, compute_constants, groupsX, groupsY, groupsZ,
+	r5_dispatch_common(be, cs, ctable, textures_cs, uav_cs, state, compute_constants, groupsX, groupsY, groupsZ,
 	                   FALSE, VK_NULL_HANDLE, 0);
 }
 
-void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctable,
+void vk_submit_dispatch_indirect(CBackend& be, VkShaderModule cs, const R_constant_table* ctable,
                                  CTexture* const* textures_cs, CTexture* const* uav_cs,
                                  const vkState* state,
                                  VK_ConstantBufferShadow* const* compute_constants,
                                  VkBuffer args_buf, VkDeviceSize args_offset)
 {
-	r5_dispatch_common(cs, ctable, textures_cs, uav_cs, state, compute_constants, 0, 0, 0,
+	r5_dispatch_common(be, cs, ctable, textures_cs, uav_cs, state, compute_constants, 0, 0, 0,
 	                   TRUE, args_buf, args_offset);
 }

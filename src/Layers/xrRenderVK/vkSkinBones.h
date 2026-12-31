@@ -14,13 +14,15 @@
 // rewritten. A slice in a spill buffer the ring has since retired is abandoned for a fresh one, because
 // the retiring flush ran before the extension's rows were written.
 //
-// Header-only: the state is one function-local object shared by vkDraw.cpp (binds it) and SkeletonX.cpp
-// (packs into it).
+// The state belongs to a backend's draw recorder (vkDraw.cpp), which binds it; SkeletonX.cpp packs into the
+// state of the backend it draws with.
 #pragma once
 #if defined(USE_VK)
 #include "vkConstantRing.h"
 #include "vkConstantBuffer.h"
 #include "../xrRender/r_constants.h"
+
+class CBackend;
 
 // sbones_array[256-22] float4: 234 rows of 16 bytes = 3,744 B, three rows a bone.
 static constexpr u32 R5_SKIN_BLOCK_ROWS = 256 - 22;
@@ -73,30 +75,22 @@ struct VK_SkinBonesState
 	};
 	VK_SkinCacheEntry table[Slots];
 	VK_SkinBind pending[2]; // [0] current palette, [1] previous palette
+	u32 recorder = 0;       // the owning recorder's slot in vk_block_record::shadow
 };
 
-inline VK_SkinBonesState& vk_skin_state()
-{
-	static VK_SkinBonesState s;
-	return s;
-}
+// The state of `be`'s recorder.
+VK_SkinBonesState& vk_skin_state(CBackend& be);
 
-// Forgets every entry and pending bind. The slices name ConstantRingVK's buffer, which a
-// device teardown destroys; the frame stamp alone would keep them live if the ring were
-// recreated inside the frame that wrote them.
-inline void vk_skin_reset()
-{
-	VK_SkinBonesState& st = vk_skin_state();
-	for (VK_SkinCacheEntry& e : st.table)
-		e = VK_SkinCacheEntry();
-	st.pending[0] = VK_SkinBind();
-	st.pending[1] = VK_SkinBind();
-}
+// Forgets every entry and pending bind of every recorder. The slices name ConstantRingVK's
+// buffer, which a device teardown destroys; the frame stamp alone would keep them live if the
+// ring were recreated inside the frame that wrote them.
+void vk_skin_reset();
 
-// The shadow of the block that holds `C` when that block is a skin palette: a VS-stage
-// block of exactly R5_SKIN_BLOCK_BYTES. Anything else (no cbuffer, a mod's other size,
-// a prev array folded into $Globals) is the legacy path. `index` gets the block index.
-inline const VK_ConstantBufferShadow* vk_skin_block_of(const R_constant_table* T, const R_constant* C, u32& index)
+// The recorder's shadow of the block that holds `C` when that block is a skin palette: a
+// VS-stage block of exactly R5_SKIN_BLOCK_BYTES. Anything else (no cbuffer, a mod's other
+// size, a prev array folded into $Globals) is the legacy path. `index` gets the block index.
+inline const VK_ConstantBufferShadow* vk_skin_block_of(const VK_SkinBonesState& st, const R_constant_table* T,
+    const R_constant* C, u32& index)
 {
 	if (!T || !C || 0 == (C->destination & RC_dest_vertex))
 		return nullptr;
@@ -104,7 +98,7 @@ inline const VK_ConstantBufferShadow* vk_skin_block_of(const R_constant_table* T
 	for (const R_constant_table::vk_block_record& b : T->m_VKBlocks)
 	{
 		if ((b.key & (CB_BufferTypeMask | CB_BufferIndexMask)) == (CB_BufferVertexShader | index))
-			return b.size == R5_SKIN_BLOCK_BYTES ? &b.shadow : nullptr;
+			return b.size == R5_SKIN_BLOCK_BYTES ? &b.shadow[st.recorder] : nullptr;
 	}
 	return nullptr;
 }
@@ -171,11 +165,10 @@ inline u32 vk_skin_slice_fill(VK_SkinSlice& s, u32 bone_count, Fvector4** dst, u
 // when the previous palette is not sent). Whatever the answer, a HIT or FILL leaves the
 // palette pending for the draw that follows, so PrepareDrawVK binds the slice and never the
 // shadow. Returns the VKSKIN_* bits; 0 means both kinds take the legacy path.
-inline u32 vk_skin_bones_begin(const void* parent, u32 ucalc_time, u64 visimask, u32 bone_count,
-    const R_constant_table* T, const R_constant* array, const R_constant* array_prev,
+inline u32 vk_skin_bones_begin(VK_SkinBonesState& st, const void* parent, u32 ucalc_time, u64 visimask,
+    u32 bone_count, const R_constant_table* T, const R_constant* array, const R_constant* array_prev,
     Fvector4** cur_dst, u32* cur_from, Fvector4** prev_dst, u32* prev_from)
 {
-	VK_SkinBonesState& st = vk_skin_state();
 	st.pending[0] = VK_SkinBind();
 	st.pending[1] = VK_SkinBind();
 	*cur_dst = *prev_dst = nullptr;
@@ -184,8 +177,8 @@ inline u32 vk_skin_bones_begin(const void* parent, u32 ucalc_time, u64 visimask,
 		return 0;
 
 	u32 cur_index = 0, prev_index = 0;
-	const VK_ConstantBufferShadow* cur_shadow = vk_skin_block_of(T, array, cur_index);
-	const VK_ConstantBufferShadow* prev_shadow = vk_skin_block_of(T, array_prev, prev_index);
+	const VK_ConstantBufferShadow* cur_shadow = vk_skin_block_of(st, T, array, cur_index);
+	const VK_ConstantBufferShadow* prev_shadow = vk_skin_block_of(st, T, array_prev, prev_index);
 	if (prev_shadow && cur_shadow && prev_index == cur_index)
 		prev_shadow = nullptr; // one block cannot hold both palettes
 	if (!cur_shadow && !prev_shadow)
@@ -240,11 +233,10 @@ inline u32 vk_skin_bones_begin(const void* parent, u32 ucalc_time, u64 visimask,
 
 // The palette bound for the draw being recorded, when `shadow` is a palette block with a slice
 // this draw. Null otherwise (the shadow path).
-inline const VK_SkinBind* vk_skin_pending_for(const VK_ConstantBufferShadow* shadow)
+inline const VK_SkinBind* vk_skin_pending_for(VK_SkinBonesState& st, const VK_ConstantBufferShadow* shadow)
 {
 	if (!shadow)
 		return nullptr;
-	VK_SkinBonesState& st = vk_skin_state();
 	if (shadow == st.pending[0].shadow)
 		return &st.pending[0];
 	if (shadow == st.pending[1].shadow)
@@ -254,9 +246,8 @@ inline const VK_SkinBind* vk_skin_pending_for(const VK_ConstantBufferShadow* sha
 
 // Ends the pending binds. PrepareDrawVK calls it on every return path, so a palette set for one
 // skinned draw can never reach the next draw.
-inline void vk_skin_clear_pending()
+inline void vk_skin_clear_pending(VK_SkinBonesState& st)
 {
-	VK_SkinBonesState& st = vk_skin_state();
 	st.pending[0] = VK_SkinBind();
 	st.pending[1] = VK_SkinBind();
 }

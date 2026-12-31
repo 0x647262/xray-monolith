@@ -70,7 +70,7 @@ VK_ConstantBufferShadow& R_constants::GetCBuffer(R_constant* C, BufferType BType
 	const u32 index = r5_cb_index(C, BType);
 	if (index < CBackend::MaxCBuffers)
 	{
-		if (VK_ConstantBufferShadow* shadow = RCache.m_aStageConstants[BType][index])
+		if (VK_ConstantBufferShadow* shadow = cmd_list.m_aStageConstants[BType][index])
 			return *shadow;
 	}
 	return r5_cbuffer_miss(C, BType, index);

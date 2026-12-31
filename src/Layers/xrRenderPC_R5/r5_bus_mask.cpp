@@ -647,7 +647,7 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind 
 		{
 			const float f = float(value) * k_tag_scale;
 			const float rgba[4] = {f, f, f, f};
-			r5_set_blend_constants(rgba);
+			r5_set_blend_constants(RCache, rgba);
 			last = value;
 		}
 		// the record's own field of view over all its passes, set before its world and element
@@ -685,7 +685,7 @@ bool replay_possible()
 void replay_end()
 {
 	RCache.bus_object.redraw = false;
-	r5_blend_constants_reset();
+	r5_blend_constants_reset(RCache);
 }
 
 // Redraws an opaque record list into the mask targets and drops it. The world records also draw the
@@ -894,7 +894,7 @@ void hidden_redraw(walk_kind walk, u32 layer, CRT* target)
 		{
 			const float f = float(value) * k_tag_scale;
 			const float rgba[4] = {f, f, f, f};
-			r5_set_blend_constants(rgba);
+			r5_set_blend_constants(RCache, rgba);
 			last = value;
 		}
 		CCustomFOVInitializer fov_projection(d.fov, fov_takes_near(fov_range_leaf, d));

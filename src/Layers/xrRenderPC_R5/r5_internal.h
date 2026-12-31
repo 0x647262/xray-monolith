@@ -22,9 +22,6 @@ extern float r_ssaLOD_A, r_ssaLOD_B;
 extern float ps_r__ssaDISCARD_fade_k;
 extern float ps_r__ssaDISCARD_exp;
 
-//	Owned by vkDraw.cpp, applied to the dynamic viewport at every draw.
-extern float r5_vp_depth_min, r5_vp_depth_max;
-
 //	Calculate() derives it per frame; r5.cpp's element selector, the parallax binder
 //	and render_scene_static's census read it.
 extern float r_dtex_range;

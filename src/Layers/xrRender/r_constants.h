@@ -291,9 +291,9 @@ public:
                                         // exist; kept alongside `shadow` rather than folded into
                                         // it so that reader stays untouched by this ownership
                                         // change.
-        VK_ConstantBufferShadow shadow; // persistent CPU shadow, owned by
-                                        // THIS table; Reserve()'d once when
-                                        // parse_vk/merge builds the record.
+        // Persistent CPU shadows, owned by THIS table, one per recorder;
+        // Reserve()'d once when parse_vk/merge builds the record.
+        VK_ConstantBufferShadow shadow[VK_RecorderCount];
     };
     xr_vector<vk_block_record> m_VKBlocks;
 
@@ -362,7 +362,7 @@ public:
 
         struct seat
         {
-            VK_ConstantBufferShadow* shadow;
+            VK_ConstantBufferShadow* shadow; // [VK_RecorderCount]
             u32 stage;
             u32 index;
         };

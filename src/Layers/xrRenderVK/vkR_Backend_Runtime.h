@@ -366,7 +366,7 @@ inline void r5_build_switch_plan(R_constant_table& C)
 		case CB_BufferComputeShader: bt = R_constants::BT_Compute; break;
 		default: continue;
 		}
-		plan.seats.push_back({&b.shadow, u32(bt), index});
+		plan.seats.push_back({b.shadow, u32(bt), index});
 		plan.declared_mask[bt] |= u16(1u << index);
 	}
 
@@ -425,8 +425,10 @@ IC void CBackend::set_Constants(R_constant_table* C)
 		}
 #endif
 
+		const u32 recorder = vk_recorder_index(*this);
 		for (const R_constant_table::vk_switch_plan::seat& s : plan->seats)
 		{
+			VK_ConstantBufferShadow* const shadow = s.shadow + recorder;
 			//	-dxdebug isolation invariant: two DIFFERENT tables sharing a physical (stage, index) slot
 			//	must never hand this draw the OTHER table's bytes. Table-owned shadows make that
 			//	structurally true (the pointer below always lands on C's own shadow); this only confirms
@@ -434,16 +436,16 @@ IC void CBackend::set_Constants(R_constant_table* C)
 			if (RenderDebug::Enabled())
 			{
 				VK_ConstantBufferShadow* outgoing = m_aStageConstants[s.stage][s.index];
-				if (outgoing && outgoing != s.shadow && outgoing->Size() != s.shadow->Size())
+				if (outgoing && outgoing != shadow && outgoing->Size() != shadow->Size())
 				{
 					if (r5_report_once("VK constants: table switch crossed non-similar same-slot blocks", 16))
 						RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 							"VK constants: stage %u block %u swapped table %p -> %p (%u -> %u B) - isolated, no bytes carried over",
-						    s.stage, s.index, (void*)prev, (void*)C, outgoing->Size(), s.shadow->Size());
+						    s.stage, s.index, (void*)prev, (void*)C, outgoing->Size(), shadow->Size());
 				}
 			}
 
-			m_aStageConstants[s.stage][s.index] = s.shadow;
+			m_aStageConstants[s.stage][s.index] = shadow;
 		}
 	}
 	for (u32 bt = 0; bt < R_constants::BT_COUNT; ++bt)
@@ -523,7 +525,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, 
 	// no per-slot GPU buffer: PrepareDrawVK (vkDraw.cpp), inside vk_submit_draw, copies the dirty shadows
 	// into a VK_ConstantRing slice and pushes the descriptor naming that slice. Splitting the upload from
 	// the push would let a draw bind a slice written by the next draw's constants.
-	vk_submit_draw(iIndexCount, startI, baseV, TRUE);
+	vk_submit_draw(*this, iIndexCount, startI, baseV, TRUE);
 }
 
 IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation)
@@ -536,7 +538,7 @@ IC void CBackend::RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 star
 	ApplyPrimitieTopology(TranslateTopology(T));
 	ApplyRTandZB();
 
-	vk_submit_draw_instanced(GetIndexCount(T, PC), startI, baseV, instanceCount, startInstanceLocation);
+	vk_submit_draw_instanced(*this, GetIndexCount(T, PC), startI, baseV, instanceCount, startInstanceLocation);
 }
 
 IC void CBackend::RenderGroupVK(const VkDrawArgs* a, u32 n)
@@ -553,7 +555,7 @@ IC void CBackend::RenderGroupVK(const VkDrawArgs* a, u32 n)
 
 	ApplyPrimitieTopology(TranslateTopology(D3DPT_TRIANGLELIST));
 	ApplyRTandZB();
-	vk_submit_draw_group(a, n);
+	vk_submit_draw_group(*this, a, n);
 }
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
@@ -571,7 +573,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
 
 	ApplyPrimitieTopology(Topology);
 	ApplyRTandZB();
-	vk_submit_draw(iVertexCount, startV, 0, FALSE);
+	vk_submit_draw(*this, iVertexCount, startV, 0, FALSE);
 }
 
 IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ)
@@ -583,7 +585,7 @@ IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT T
 	//	vkPipeline.cpp, and naming the one already declared here keeps spirv-reflect out of every
 	//	translation unit that includes the backend runtime.
 
-	vk_submit_dispatch((VkShaderModule)cs, ctable, textures_cs,
+	vk_submit_dispatch(*this, (VkShaderModule)cs, ctable, textures_cs,
 	                   textures_uav[R5_SS_COMPUTE], (const vkState*)state,
 	                   m_aStageConstants[R_constants::BT_Compute],
 	                   ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
@@ -593,7 +595,7 @@ IC void CBackend::ComputeIndirect(VkBuffer args, VkDeviceSize offset)
 {
 	stat.calls++;
 	//	Same hand-over as Compute() above.
-	vk_submit_dispatch_indirect((VkShaderModule)cs, ctable, textures_cs,
+	vk_submit_dispatch_indirect(*this, (VkShaderModule)cs, ctable, textures_cs,
 	                            textures_uav[R5_SS_COMPUTE], (const vkState*)state,
 	                            m_aStageConstants[R_constants::BT_Compute],
 	                            args, offset);

@@ -160,8 +160,9 @@ void CSkeletonX::_Render(CBackend& cmd_list, ref_geom& hGeom, u32 vCount, u32 iO
             Fvector4* cur_slice = nullptr;
             Fvector4* prev_slice = nullptr;
             u32 cur_from = 0, prev_from = 0;
-            const u32 skin_bits = vk_skin_bones_begin(Parent, Parent->UCalc_Time, Parent->LL_GetBonesVisible(), count,
-                                                      cmd_list.get_ctable(), array, send_prev ? array_prev : nullptr, &cur_slice, &cur_from, &prev_slice, &prev_from);
+            const u32 skin_bits = vk_skin_bones_begin(vk_skin_state(cmd_list), Parent, Parent->UCalc_Time,
+                                                      Parent->LL_GetBonesVisible(), count, cmd_list.get_ctable(), array,
+                                                      send_prev ? array_prev : nullptr, &cur_slice, &cur_from, &prev_slice, &prev_from);
             const bool cur_legacy = 0 == (skin_bits & (VKSKIN_CUR_HIT | VKSKIN_CUR_FILL));
             const bool prev_legacy = 0 == (skin_bits & (VKSKIN_PREV_HIT | VKSKIN_PREV_FILL));
             Fvector4 chunk[k_chunk_bones * 3];

@@ -1210,20 +1210,17 @@ bool r5_mdi_table_has_lod(R_constant_table* t)
 
 void CRender::rmNear()
 {
-	r5_vp_depth_min = 0.f;
-	r5_vp_depth_max = 0.02f;
+	vk_set_viewport_depth(RCache, 0.f, 0.02f);
 }
 
 void CRender::rmFar()
 {
-	r5_vp_depth_min = 0.99999f;
-	r5_vp_depth_max = 1.f;
+	vk_set_viewport_depth(RCache, 0.99999f, 1.f);
 }
 
 void CRender::rmNormal()
 {
-	r5_vp_depth_min = 0.f;
-	r5_vp_depth_max = 1.f;
+	vk_set_viewport_depth(RCache, 0.f, 1.f);
 }
 
 //	Screen-space-area discard threshold, in the units every ssa test in the shared layer compares against. R4 computes it in

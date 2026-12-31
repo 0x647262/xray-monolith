@@ -47,7 +47,7 @@ public:
 		RenderTargetsVK.LendInGeneral(cmd, depth, TRUE);
 		m_pass.Execute(cmd, FrameLoopVK.frame_index, FrameLoopVK.record_serial, image, FrameLoopVK.ActiveColorView());
 		RenderTargetsVK.LendInGeneral(cmd, depth, FALSE);
-		vk_draw_state_invalidate();
+		vk_draw_state_invalidate(RCache);
 	}
 
 	void release() override

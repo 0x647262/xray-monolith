@@ -14,6 +14,8 @@
 #include "r_constants_cache.h"
 #if defined(USE_VK)
 #include "../xrRenderVK/vkConstantBuffer.h"
+struct VK_DrawRecorder;
+extern VK_DrawRecorder DrawRecorderVK; // the render thread's
 #endif
 #include "r_backend_xform.h"
 #include "r_backend_hemi.h"
@@ -220,6 +222,9 @@ public:
 #elif defined(USE_VK)
     //	R5's triLOD constant of the bound table (cl_LOD::setup), null when it has none.
     R_constant* lod_constant = nullptr;
+    //	What the command buffer this backend records into already holds, and the caches in front of it
+    //	(xrRenderVK/vkDraw.cpp). One backend, one recorder.
+    VK_DrawRecorder* vk_recorder = &DrawRecorderVK;
 #endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -1125,6 +1130,9 @@ public:
 #if defined(USE_DX10) || defined(USE_DX11)
           ,
           StateManager(*this), constants(*this)
+#elif defined(USE_VK)
+          ,
+          constants(*this)
 #endif
     {
         Invalidate();
