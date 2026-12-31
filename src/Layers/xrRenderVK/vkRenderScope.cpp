@@ -650,8 +650,8 @@ void VK_RenderScope::NoteDepthRoCensus()
 	const u32 frames = _max(1u, Device.dwFrame - m_ro_census_frame);
 	const u32 barriers = RenderTargetsVK.DepthLayoutBarriers(TRUE);
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-	    "VK depth_ro: mode %d | scene depth opens read %u write %u | upgrades %u | depth layout barriers %.1f/frame",
-	    m_ro_mode, m_ro_read_opens, m_ro_write_opens, m_ro_upgrades, double(barriers) / double(frames));
+	    "VK depth_ro: scene depth opens read %u write %u | upgrades %u | depth layout barriers %.1f/frame",
+	    m_ro_read_opens, m_ro_write_opens, m_ro_upgrades, double(barriers) / double(frames));
 	m_ro_read_opens = m_ro_write_opens = m_ro_upgrades = 0;
 	m_ro_census_frame = Device.dwFrame;
 }
