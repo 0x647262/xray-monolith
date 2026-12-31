@@ -45,16 +45,6 @@ Changes since the last full release, `2026.12.21-vk.2`:
 * Resizing the window during play can crash the game in rare cases
 * `r2_detail_instancing_buffer_size` has no effect
 
-### Needs testing
-
-* Cards with 8 GB of video memory or less
-* Tessellation, especially on AMD cards
-* NVIDIA cards with DLSS and Reflex
-* Sky during weather changes and emissions
-* Crashes when closing the game
-
-Attach `appdata\logs\xray_<your user name>.log` to reports, and the newest `.mdmp` file from `appdata\logs` or `bin\logs` after a crash.
-
 ## 2026.12.21-vk.2
 
 The first launch after updating compiles the shader cache again, so expect longer loading and some stutter at first. Shaders you used recently are rebuilt in the background once a level has loaded.
