@@ -4,157 +4,56 @@ Each release is named after the xray-monolith release it is built on. A `.N` suf
 
 ## 2026.12.31-vk.1
 
-This release of the R5 Vulkan renderer is built on xray-monolith 2026.12.31. Install that release first, then this one on top of it. Compared with the last full release, `2026.12.21-vk.2`, it fixes crashes with tessellation on and when the game closes. It also removes several causes of short freezes during play and uses less system memory, but more video memory. It adds the volumetric light that campfires, muzzle flashes, and explosions were missing. Changes in xray-monolith itself are listed in the release notes of [2026.12.26](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.26) and [2026.12.31](https://github.com/themrdemonized/xray-monolith/releases/tag/2026.12.31).
+Changes since the last full release, `2026.12.21-vk.2`:
 
-This release needs the same shader mod versions as xray-monolith itself. With grass shaders that were not updated for the grass instancing of xray-monolith, grass is missing. See "Grass shaders" below.
-
-### Grass shaders
-
-Grass shaders receive the blades from the engine in one of two formats. xray-monolith changed the format when it added grass instancing in 2026.12.19, and [its readme](https://github.com/themrdemonized/xray-monolith#readme) asks for updated grass shaders since then. The DX11 renderer supports only the newer format. The Vulkan renderer supported both until this release and now supports only the newer one. Grass with a shader for the older format is not drawn, and the log names the shader in a line that starts with `[DETAILS] grass shader`.
-
-- Affected: Enhanced Shaders, and Screen Space Shaders from 15 to 24 Hotfix 1, unless the optional `EX - Grass Instancing` folder of 24 is installed. Atmospherics 2.69 for Screen Space Shaders 24 without a hotfix is affected too.
-- Not affected: Screen Space Shaders 24 Hotfix 2, Atmospherics 2.69 with Hotfix 1 or 2, and stock Anomaly with the shaders that xray-monolith 2026.12.31 installs.
-
-If several of these mods are installed, the one that wins in the load order decides. GAMMA's own mod list, as of mid-December 2026, uses affected shaders, so its grass is not drawn until the shader mods are updated.
-
-New grass now appears at once instead of fading in, as on DX11.
-
-### Performance
-
-Frame rates may differ from the last release, because xray-monolith 2026.12.26 by default no longer avoids Intel's E-cores or keeps to the X3D cores on AMD processors. `-cpu_affinity` in `commandline.txt` restores the old behavior.
-
-Several events during play could hold up a single frame for about 10 to 100 ms. The times below were measured on one PC with an RX 6950 XT and an NVMe drive.
-
-- Textures: the renderer takes video memory from the driver in blocks. When the blocks for textures were full, it requested another 256 MB, and a frame could wait 10 to 15 ms for it. The renderer now requests 32 MB at a time, which takes about 2 to 3 ms but happens more often.
-- Item icons: the renderer opened the file of every new icon while the frame waited. With 16 to 35 new icons in one frame, for example in an inventory, this took 14 to 27 ms. An icon, like most interface pictures, is now drawn once it has loaded, which can be a few frames later.
-- New models: when a model was created during play, the game waited until its shader pipelines were built. The longest wait measured was 107 ms. The pipelines are now built in the background, and the game waits only if a model is drawn before they are ready.
-- Model textures: the textures of a model were moved to video memory in the frame that first showed it. A character with a weapon that has 4K textures took 31 to 40 ms in one frame and 16 to 20 ms in the next. For a model created after the level has loaded, this work is now done in the background when the model is created.
-- Scopes with a second view: with an upscaler and sharpening on, the first aim through such a scope made one frame take 57 ms longer. The shader pipeline that this frame needs is now built while the level loads.
-- Sounds: the game reads the file of a playing sound in small parts, and a frame could wait about 9 ms for a drive that had gone idle. The whole file is now read in the background when the sound starts.
-
-The first use of a sound can still hold up a frame. The launch parameter `-prefetch_sounds`, which is part of xray-monolith, avoids most of these waits. It reads the length and settings of all sounds at startup, which took about 1 s for the 36,000 sounds of a GAMMA install.
-
-Three other changes affect ordinary frames:
-
-- Detail with an upscaler: the renderer decides by size on the screen which grass and distant objects to draw, and how detailed they are. With FSR or DLSS, it used the output resolution, and now uses the resolution that the game renders at, as on DX11. Grass is slightly thinner, distant objects are simplified or dropped earlier, and surfaces change to their simpler shader closer to the camera. In one view of the Marsh at 2560x1440 with FSR at Quality, a frame took 7.1 ms instead of 7.6 ms. Nothing changes without an upscaler.
-- Grass: with `r2_mt` on (the default), new grass is unpacked while the game updates, so the frame rarely waits for it. This uses the camera position of the previous frame, so grass at the far edge, or all grass after a teleport, can appear one frame later. Sorting the grass is also faster. With the same amount of grass, a frame on the Marsh took 0.23 ms less on the render thread. Copying the grass for the graphics card took 0.8 ms of worker thread time per frame instead of 3.8 ms. This leaves more of the processor for the rest of the game.
-- Position pass: with Screen Space Shaders, a pass that prepares position and heat data for night vision, heat vision, and 3D scopes ran in every frame. It now runs only while something uses its result. Skipping it saves 0.31 ms of GPU time per frame at 2560x1440 on an RX 6950 XT.
-
-### Memory
-
-- Sky pictures: every sky that the weather files name was kept in system memory, which took 3.6 GB on the Marsh in GAMMA. A sky is now loaded when the weather first needs it, and the old sky stays until the new one is ready.
-- Model textures: the textures of a model created after the level has loaded now go to video memory when the model is created. In the same place on the Marsh, textures waiting in system memory fell from 8.4 GB to 3.3 GB together with the change for the sky. Video memory use rose from 3.5 GB to 6.1 GB. The early step stops while video memory use is above three quarters of what the renderer allows itself, and the remaining textures are moved at their first use, as before. `r__vk_prewarm_ms 0` turns it off. It also turns off the building of shader pipelines in advance, both for new models and while a level loads.
-- Grass blades that were rejected, for example on steep ground, stayed in memory until the level was unloaded, so memory use grew while the player moved. These blades are no longer created.
-- The renderer now reserves 384 MB of system memory at startup for uploads to the graphics card.
-
-### Tessellation
-
-Tessellation adds geometric detail to models on the GPU. In stock Anomaly, it is on the first time a new install is started and in the High and Extreme presets.
-
-With tessellation on, the game could crash to the desktop, for example when lamps came into view on entering Sidorovich's bunker in a new game. After drawing a tessellated model, the renderer left the tessellation shaders of that model active. A later pass then built an invalid shader pipeline with them, and AMD's driver crashed while compiling it. Such passes now switch those shaders off first. The crash was reported on an RX 9070 XT with AMD driver 26.12.1 and no longer occurs for that player.
-
-### Crashes when the game closes
-
-The game could crash while closing, after the settings had been saved. This happened after a session with a screen effect that uses a color map, such as a radiation field, or after the game had faded out a distant doorway. The renderer kept textures and a shader of these effects until the end of the process and then could not free them. It now frees them when it shuts down.
-
-### Lighting and shadows
-
-On Vulkan, campfires, muzzle flashes, and explosions had no volumetric light, which is the glow in the air around a light. They also lit nothing in a direction where no object cast a shadow. Both are fixed when `r2_volumetric_lights` is on and the first value of `ssfx_volumetric` is above 0, which is the default. The Minimum and Low presets switch `r2_volumetric_lights` off.
-
-- With the min/max shadow map on, sun shadows and sun shafts could be wrong in places, because they read a map that did not match them. With Screen Space Shaders, this affected the sun shadows near the player, and the shafts with `r2_sunshafts_mode` set to `volumetric` or `combined`. With `r2_sun_quality` at `st_opt_ultra` or `st_opt_extreme`, it affected the distant sun shadows. The default, `r3_minmax_sm autodetect`, can turn the map on with an AMD or NVIDIA card at `r2_sunshafts_quality` `st_opt_medium` or higher. With an AMD card, it can also do so at ultra or extreme sun quality.
-- A lamp hanging in a doorway, within about 10 cm of the opening, could lose the shadows cast from the room beyond. It now keeps them.
-- A distant doorway that the game fades out could get its tint twice. It now gets it once.
-- With `r2_lights_details` on (it is off by default), a lamp with volumetric light now casts grass shadows only if something else in its reach casts a shadow, as on DX11.
-
-### Scopes with a second view
-
-Some scopes render the scene a second time for the lens. In GAMMA, the most likely example is the AS VAL with a PKA sight. Most GAMMA scopes and all stock scopes do not work this way and are unaffected.
-
-- Main view: while the player aimed through such a scope, the renderer calculated motion in the main view from the scope's camera. TAA, FSR, DLSS, and the motion blur in Screen Space Shaders received wrong data, even when the player stood still. The renderer now uses the main view's own previous frame. DX11 still works the old way, so the two renderers can look different.
-- Blur in the lens: the change of zoom between the main view and the scope counted as motion, so the lens could be blurred while the player stood still. The lens is no longer motion blurred, neither by Screen Space Shaders nor by `r2_mblur_enabled`. DX11 still applies the Screen Space Shaders blur there. The main view keeps its motion blur while aiming.
-- Trembling: with TAA on and no upscaler, the picture in the lens no longer trembles by a fraction of a pixel.
-
-### Menus, save pictures, and screenshots
-
-- After the player left a level for the main menu, pictures that had not been shown before stayed empty until the next level was loaded. This was most visible on the settings pages of mods with their own banners. The main menu now loads them.
-- If a save's picture had been viewed in the Load menu and the save was then overwritten, the menu could go on showing the old picture. It now shows the new one.
-- `save <name>` typed in the console, with no menu open, no longer puts the console into the save picture.
-- At some screen sizes, including widths of 1920 and 3840, creating a save picture no longer writes a few bytes past the end of a memory block.
-- A screenshot file that cannot be opened is now logged as a failure. It was previously logged as saved.
-
-### Depth clipping
-
-`r3_depth_clip` controls whether surfaces very close to the camera are cut away. xray-monolith 2026.12.26 introduced it for the DX renderers, and it now works on Vulkan. The default, `1`, cuts them away. `0` draws them, which helps with the new camera collision modes (`g_actor_camera_collision_mode`). Changing the value can cause a short stutter.
-
-### Race conditions
-
-Four race conditions have been fixed. Two were between the frame being drawn and scripts, which can create or remove lights and take screenshots. The third was in the grass rebuild, when the window is resized after a change of grass density, height, or distance without `vid_restart`. Each of these three could crash the game. The fourth could leave a texture missing if it was requested while being freed.
-
-### Other fixes and changes
-
-- Distant helicopters, cars, and crows disappeared at half the view distance, or at 100 m if that is farther. This distance is set by `r4_full_detail_distance_scale`. They are now drawn beyond it.
-- A screen effect with a color map, such as radiation, could darken the picture for a moment while its map was loading. It now starts when the map is ready.
-- Grass and trees could stay bent where a character had stood after `ssfx_grass_interactive` was set to fewer characters. They now straighten.
-- xray-monolith 2026.12.31 lets the DX11 renderer draw on several threads. The Vulkan renderer does not use this yet, and the new `r2_mt_*` options do not appear in its menu. If a DX11 executable saved `user.ltx`, the Vulkan executables log `Unknown command` for these options and save the file without them.
-- `r__vk_spot_atlas_pack` and `r__vk_depth_ro` are removed. Both were switches for testing. If they are in `user.ltx`, the log shows `Unknown command` for them until the settings are saved again.
-- The picture no longer shakes when TAA cannot be set up, for example because of a mismatched shader mod.
-- With several mod setups sharing one `appdata` folder, the clean-up of old shaders could delete ones that another setup still used, and they had to be compiled again. The clean-up now counts a shader's age from its last use.
-- With Screen Space Shaders, night vision could show a wrong distance for the sky for about 20 frames after `vid_restart`. After a level load, it read position data that was mixed with data from the previous level. Both are fixed.
-- `r3_dynamic_wet_surfaces_sm_res` now takes effect without `vid_restart`.
-- The renderer notices sooner when another program takes video memory.
+* Updated to xray-monolith 2026.12.31
+* Grass uses the same instancing as DX11. Grass shaders without instancing support are no longer drawn
+* Performance:
+  * Fewer and shorter freezes when new textures, item icons, and models first appear
+  * Fixed a freeze at the first aim through a scope with a second view
+  * Sound files are read in the background when a sound starts
+  * With an upscaler, small and distant detail is culled at the render resolution, as on DX11
+  * Grass takes less CPU time
+  * The Screen Space Shaders position pass runs only while something uses it
+  * Sky textures are loaded on demand, which saves 3.6 GB of RAM in GAMMA
+  * Model textures are moved to video memory early, which uses more video memory
+* Crashes:
+  * Fixed a crash with tessellation on AMD cards, for example in Sidorovich's bunker
+  * Fixed a crash when closing the game
+  * Fixed rare crashes when scripts change lights or take screenshots
+* Lighting:
+  * Added the missing volumetric light of campfires, muzzle flashes, and explosions
+  * Fixed wrong sun shadows and sun shafts with `r3_minmax_sm` on
+  * Fixed missing shadows from lamps in doorways
+* Scopes with a second view: fixed blur and shaking in the lens, and wrong motion data in the main view
+* Fixed distant helicopters, cars, and crows disappearing
+* Fixed a dark flash when a radiation or similar screen effect starts
+* Fixed missing pictures in the main menu after leaving a level
+* Fixed old or wrong save pictures
+* Fixed night vision showing wrong distances after `vid_restart` and level loads
+* `r3_depth_clip` works on Vulkan
+* Removed `r__vk_spot_atlas_pack` and `r__vk_depth_ro`
+* Modding:
+  * `level.take_screenshot`: fixed colors in DXT5 and BC7 pictures. The file is written at the end of the frame
+  * `part_export` and `part_import` work only from the main menu, as on DX11
+  * `vid_restart` picks up edited shader headers
+  * Shader Bus: 3D scope lenses set their bit in the HUD mask
+* Profiled executables record more data. Do not compare new captures with older ones
 
 ### Known issues
 
-- The game can crash when the renderer rebuilds its render targets during play, for example when the window is resized. The crash depends on timing and has been seen once, with a wrongly installed shader mod.
-- "Grass instancing maximum buffer size" (`r2_detail_instancing_buffer_size`), an option added in xray-monolith 2026.12.26, has no effect on Vulkan. The launch parameters `-r4_texture_budget` and `-r4_stream_sky`, added in 2026.12.31, are for DX11 only. The Vulkan renderer loads sky pictures on demand without a parameter.
-- In one room, surfaces lit by a lamp were 1 to 4% darker than on DX11.
-- With ReShade 6.8 or newer and the compatibility add-on enabled, each active effect is compiled twice. No effects are shown during compilation, which happens after effects are loaded or reloaded, after `vid_restart` or a resolution change, and the first time another effect is switched on. Effects also cannot detect the screen's color space.
-- Some mod shaders are refused (no stock or GAMMA shader is). These are shaders with a texture array followed by a resource without its own `register`, which DX11 accepts, and shaders with a constant buffer over 64 KiB. An affected pixel shader draws nothing; other shader types can close the game.
-
-### Profiled executables
-
-The `_profiled` executables record more in a Tracy capture, including the main settings and the console commands entered. Command arguments are left out, except for `mark` and some renderer, thread, and field of view settings. File opens of 0.5 ms or more and slow script updates now name the file or game object. A new draw timer is off by default because it slows the code that it measures; `r__vk_draw_timer 1` turns it on. Some plots and zones have changed, so new captures should not be compared with older ones.
-
-A capture contains the Windows user name, the computer name, and source file paths, plus the names of other running programs if the game ran as administrator. Consider this before sharing one.
-
-### For mod authors
-
-- `level.take_screenshot` no longer loses the blue channel in DXT5 and BC7 pictures, and a side of 1 pixel no longer stops the game. DXT1, DXT5, and BC7 sizes are now rounded down to a multiple of 4, and a size that is too small logs an error. Pictures requested as BC7 are saved as DXT5. The file is now always written at the end of the frame, as on DX11, so it does not exist yet when the call returns. A screenshot that overwrites a file which the game has already shown now replaces the old picture in the game.
-- `part_export` and `part_import` now work only from the main menu, as on DX11. With a level loaded, they could crash the game. `part_import` no longer saves an empty `particles.xr` when there are no loose particle files.
-- `vid_restart` now picks up shader headers that were edited while the game was running.
-- With tessellation on, level meshes with detail levels and a tessellated material could cast wrong shadows, because their shadow pass read positions only. It now reads the full vertex data. This affects level mods that tessellate their materials.
-- Shader Bus: most object mask pipelines are now built while the level loads instead of at the first draw. A 3D scope lens now sets its bit in the HUD mask. Two compute passes that use one buffer as `RWBuffer<uint>` and `RWBuffer<uint4>` can no longer receive each other's view of it.
-- With Screen Space Shaders, the position pass now stops while nothing reads `$user$upscaled_pos` or `$user$upscaled_heat`. A mod shader that samples one of them starts it again, but can read an old picture for one frame.
-- In the Performance window and the `VK gpu:` log line, `vspot` now covers only the volumetric light cones of point lights and spotlights. Their blur is `vblur`, and the final combine is `vcomb`.
-- Grass vertex shaders must read their blades from `detail_buffer`, as in `deffer_detail_w_flat.vs` and `deffer_detail_s_flat.vs`. Shaders that do not declare `detail_buffer`, such as those that read the constant `array`, are skipped.
-- `USE_MINMAX_SM` is no longer defined for every shader, as on DX11. The shaders that need it define it themselves.
-- `stat_memory` and `stat_textures` no longer count textures that have been freed.
+* Resizing the window during play can crash the game in rare cases
+* `r2_detail_instancing_buffer_size` has no effect
 
 ### Needs testing
 
-Please try these and report the results. The first six matter most.
+* Cards with 8 GB of video memory or less
+* Tessellation, especially on AMD cards
+* NVIDIA cards with DLSS and Reflex
+* Sky during weather changes and emissions
+* Crashes when closing the game
 
-1. Tessellation: enter `r4_enable_tessellation on` in the console, quit through the main menu, and start the game again. Begin a new game and enter Sidorovich's bunker. Report any crash. If you use a level mod with tessellated materials, check its shadows too.
-2. Grass: check that it is drawn, and look at it near and far, in shadow, and while walking through it. If it is missing, report the names and versions of the shader mods and the line with `[DETAILS]` from the log.
-3. Closing the game: walk through a radiation field, then quit through the main menu. Then look for a new `.mdmp` file in `bin\logs`, or in `overwrite\bin\logs` of Mod Organizer, and report it. The log looks normal even if the game crashed while closing.
-4. Video memory: on a card with 8 GB or less, play for an hour over several levels. Report stutter, blurry or missing textures, and the frame rate at the start and at the end.
-5. Short freezes: play for 30 minutes with your usual settings. Enter areas that you have not visited in the session, and open the inventory, stashes, and traders with new items. Report each freeze, what happened at that moment, and whether the last release did the same.
-6. Pictures in menus: check the icons in the inventory, stashes, traders, and PDA. Then leave a level for the main menu and open the settings pages of your mods. Report pictures that are missing, have the wrong size, or appear late.
-7. Sky: watch several weather changes, an emission, and a psi-storm. Report a black or wrong sky, a visible jump, and a sky that stops changing.
-8. Fires and gunfire at night: compare campfires, muzzle flashes, and explosions with DX11. Look for a glow that flickers or is too strong. Note the frame rate with `r2_volumetric_lights` on and off.
-9. Sun shadows and shafts: with Screen Space Shaders, a low sun, and `r2_sunshafts_mode combined`, compare `r3_minmax_sm on` and `off` in the same place. Enter `vid_restart` after each change. Look at near shadows, far shadows, and the shafts. Report a difference. Then restore `r2_sunshafts_mode` and enter `r3_minmax_sm autodetect`.
-10. Save pictures: save, view the picture in the Load menu, go back, turn around, overwrite the save, and view it again. Then close the menu, enter `save test` in the console, and check that the console is not in the picture.
-11. A long session: play for an hour or more with many quicksaves and loads, several level changes, and some alt-tabbing. Watch the far edge of the grass while moving. Change the grass density, then resize or minimize the window and return. Report crashes, missing textures, and any difference in frame rate from the last release.
-12. Scopes: in GAMMA, aim through an AS VAL with a PKA sight. Stand still, turn, and walk, with TAA, with an upscaler, and with motion blur on and off. Report shimmer, smearing, or blur around the lens, blur or trembling inside it, and a freeze at the first look through it.
-13. Night vision and heat vision: with Screen Space Shaders, switch each on and off several times, also right after loading a save and after `vid_restart`. Report an old, smeared, or wrong picture.
-14. Sound: listen during a firefight and right after loading a save. Report crackling and sounds that are missing or cut off.
-15. Indoor lamps: look for missing shadows from lamps in doorways and in rooms with several lamps. Look for distant doorways that look too dark. Look for shadows of moving people and doors that are cut off or lag behind. With `r2_lights_details on`, check grass shadows near lamps. In a lamp-lit room, take a DX11 and a Vulkan screenshot from the same save with the upscaler off, and send both.
-16. Blood and bullet marks: check them on moving NPCs and corpses. xray-monolith 2026.12.26 changed how they are drawn.
-17. Camera near walls: set `g_actor_camera_collision_mode 2`, push the view into a wall, and compare `r3_depth_clip 0` with `1`.
-18. NVIDIA and OptiScaler: try DLSS and Reflex. If frames stutter or freeze, start with `-vksyncpresent` and report whether that helps. If you use OptiScaler, install it as `winmm.dll` and report whether it loads and works.
-19. Mods: if you use or make mods that call `level.take_screenshot` or use Shader Bus object masks, check that their pictures and highlights still work.
-
-With every report, include `appdata\logs\xray_<your user name>.log` from the run that showed the problem. The next start overwrites this file, so copy it first. State your graphics card, driver, upscaler and its setting, and whether you run GAMMA or stock Anomaly. Add a screenshot or video for a picture fault. For a crash, add the newest `.mdmp` file, if there is one. It is in the same folder, or in `bin\logs` if the game crashed while closing.
+Attach `appdata\logs\xray_<your user name>.log` to reports, and the newest `.mdmp` file from `appdata\logs` or `bin\logs` after a crash.
 
 ## 2026.12.21-vk.2
 
