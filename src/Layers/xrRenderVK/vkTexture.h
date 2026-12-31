@@ -379,7 +379,7 @@ private:
 		VkBuffer staging = VK_NULL_HANDLE;
 		VmaAllocation staging_alloc = VK_NULL_HANDLE;
 		u8* staging_mapped = nullptr;
-		u32 slice_bytes = 0;    // one staging slice
+		VkDeviceSize slice_bytes = 0; // one staging slice, aligned to max(nonCoherentAtomSize, 16)
 		BOOL is_video = FALSE;
 		BOOL dirty = FALSE;
 		u32 write_slice = 0;    // slice the decoder writes next; advances after each recorded copy

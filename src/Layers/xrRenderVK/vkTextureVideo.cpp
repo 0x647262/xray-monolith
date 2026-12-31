@@ -44,10 +44,15 @@ VkImage VK_TextureRegistry::CreateVideo(LPCSTR debug_name, u32 width, u32 height
 	xrCriticalSectionGuard guard(m_guard);
 	Record& rec = m_records[image];
 	rec.is_video = TRUE;
-	rec.slice_bytes = width * height * 4;
+	// Align the slice stride to max(nonCoherentAtomSize, 16) (the limit is a power of two) so flushing
+	// one slice stays inside its own atoms on a non-coherent heap and bufferOffset stays 16-byte aligned.
+	const VkDeviceSize atom = HWVK.physical_device_props.limits.nonCoherentAtomSize;
+	const VkDeviceSize align = (atom > 16) ? atom : 16;
+	const VkDeviceSize raw_slice_bytes = VkDeviceSize(width) * height * 4;
+	rec.slice_bytes = (raw_slice_bytes + align - 1) & ~(align - 1);
 
 	VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-	bci.size = VkDeviceSize(rec.slice_bytes) * k_video_staging_slices;
+	bci.size = rec.slice_bytes * k_video_staging_slices;
 	bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	VmaAllocationCreateInfo aci{};
 	aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST; // see Upload's staging note
@@ -68,8 +73,8 @@ VkImage VK_TextureRegistry::CreateVideo(LPCSTR debug_name, u32 width, u32 height
 		HWVK.SetObjectName(VK_OBJECT_TYPE_BUFFER, (u64)rec.staging, staging_name);
 	}
 
-	// Checked and logged, not gated: FlushVideoUploads flushes the dirty slice unconditionally below, so
-	// a non-coherent heap costs a log line here, not a correctness gap.
+	// Slice stride is aligned to nonCoherentAtomSize above, so flushing one slice never overlaps a
+	// neighbour on a non-coherent heap. Log when the heap is not HOST_COHERENT.
 	VkMemoryPropertyFlags staging_props = 0;
 	vmaGetAllocationMemoryProperties(HWVK.vma_allocator, rec.staging_alloc, &staging_props);
 	if (!(staging_props & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
@@ -131,11 +136,11 @@ void VK_TextureRegistry::FlushVideoUploads(VkCommandBuffer cmd)
 		// The decoder wrote this slice through VideoSlice()'s mapped pointer on a CPU thread this class
 		// does not control. AUTO_PREFER_HOST staging may be non-coherent on some devices; flushing a
 		// coherent heap is a no-op, so flush unconditionally (as Upload() does).
-		vmaFlushAllocation(HWVK.vma_allocator, rec.staging_alloc,
-		                   VkDeviceSize(rec.write_slice) * rec.slice_bytes, rec.slice_bytes);
+		const VkDeviceSize offset = VkDeviceSize(rec.write_slice) * rec.slice_bytes;
+		vmaFlushAllocation(HWVK.vma_allocator, rec.staging_alloc, offset, rec.slice_bytes);
 
 		VkBufferImageCopy region{};
-		region.bufferOffset = VkDeviceSize(rec.write_slice) * rec.slice_bytes;
+		region.bufferOffset = offset;
 		region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 		region.imageExtent = {rec.width, rec.height, 1};
 		vkCmdCopyBufferToImage(cmd, rec.staging, rec.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
