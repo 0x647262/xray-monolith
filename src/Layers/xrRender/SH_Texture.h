@@ -461,9 +461,12 @@ public:
     //	bind. Set by CResourceManager::_CreateTexture while the creating thread
     //	has hud_loading set; CTexture::Load then skips the RAM-first park.
     std::atomic<bool> m_vk_eager{false};
-    //	Something wants the image of this texture before it is loaded (a draw, the model warm-up): the loader
-    //	then makes its image too. Unload() clears it.
+    //	Something wants the image of this texture before it is loaded (a draw, the model warm-up, the sky): the
+    //	loader then makes its image too. Unload() clears it.
     std::atomic<bool> m_vk_draw_waits{false};
+    //	A texture loaded only when something asks for it (r5_texture_load_on_demand): 0 = an ordinary texture,
+    //	1 = Load() leaves the file alone, 2 = asked for. Unload() turns 2 back into 1.
+    std::atomic<u8> m_vk_on_demand{0};
     //	vk_ui_size's: when a draw first asked for the size during the running load (0 = not asked).
     u32 m_vk_ui_asked_ms = 0;
 #endif
