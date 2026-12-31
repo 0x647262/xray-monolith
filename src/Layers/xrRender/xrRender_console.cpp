@@ -2008,10 +2008,12 @@ void xrRender_initconsole()
     CMD3(CCC_Token, "r_screenshot_mode", &ps_r_screenshot_token, screenshot_mode_token);
 
     CMD3(CCC_Mask, "r2_mt", &ps_r2_ls_flags, R2FLAG_EXP_MT_CALC);
+#if RENDER != R_R5
     CMD4(CCC_Integer, "r2_mt_calculate", &ps_r2_mt_calculate, 0, 1);
     CMD4(CCC_Integer, "r2_mt_light_queries", &ps_r2_mt_light_queries, 0, 1);
     CMD4(CCC_Integer, "r2_mt_light_query_overlap", &ps_r2_mt_light_query_overlap, 0, 1);
     CMD4(CCC_Integer, "r2_mt_light_query_workers", &ps_r2_mt_light_query_workers, 1, 4);
+#endif
 #if RENDER == R_R4
     CMD4(CCC_Integer, "r2_mt_visibility_early", &ps_r2_mt_visibility_early, 0, 1);
     CMD4(CCC_Integer, "r2_mt_render_static_early", &ps_r2_mt_render_static_early, 0, 1);
