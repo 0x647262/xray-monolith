@@ -537,7 +537,7 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 			IRenderable* r = decor[i];
 			const u32 gen_before = RenderScopeVK.Generation();
 			RImplementation.set_Object(r);
-			r->renderable_Render(&RImplementation);
+			r->renderable_Render_safed(&RImplementation);
 			RImplementation.set_Object();
 			++draws;
 			if (RenderScopeVK.Generation() != gen_before)
@@ -583,7 +583,7 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 
 		const u32 gen_before = RenderScopeVK.Generation();
 		RImplementation.set_Object(r);
-		r->renderable_Render(&RImplementation);
+		r->renderable_Render_safed(&RImplementation);
 		RImplementation.set_Object();
 		++draws;
 		if (RenderScopeVK.Generation() != gen_before)

@@ -182,7 +182,7 @@ void CRender::render_scene_dynamic()
 		set_Object(r);
 		//	Particle objects are not in this query's mask; render_scene_particles draws them in the forward
 		//	section.
-		r->renderable_Render(this);
+		r->renderable_Render_safed(this);
 		set_Object();
 		++dyn_drawn;
 	}

@@ -842,7 +842,7 @@ void CRender::render_smap_dynamic(u32 cascade, u32& considered)
 		set_Object(r);
 		//	Add_Dynamic draws on the spot and is phase-aware: it returns SE_R2_SHADOW off PHASE_NORMAL
 		//	(rimp_select_sh_dynamic) and skips the scene-only bookkeeping while this phase is set.
-		r->renderable_Render(this);
+		r->renderable_Render_safed(this);
 		set_Object();
 		if (RenderScopeVK.Generation() != gen_before)
 		{
