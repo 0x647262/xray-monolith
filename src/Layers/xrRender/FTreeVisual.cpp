@@ -289,14 +289,11 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
     {
         const auto& benders = RImplementation.benders;
         if (benders.count)
-        {
             cmd_list.set_c(H.h_benders_setup, benders.setup);
 
-            // Grass benders data ( Player + Characters )
-            set_benders(cmd_list, c_c_BendersPos, c_c_PrevBendersPos);
-        }
-        clear_unused_benders(cmd_list, c_c_BendersPos);
-        clear_unused_benders(cmd_list, c_c_PrevBendersPos);
+        // Grass benders data ( Player + Characters )
+        upload_benders(cmd_list, c_c_BendersPos, benders.count, benders.pos, benders.dir);
+        upload_benders(cmd_list, c_c_PrevBendersPos, benders.count, benders.prev_pos, benders.prev_dir);
     }
 #elif RENDER == R_R4
     const auto& benders = RImplementation.benders;

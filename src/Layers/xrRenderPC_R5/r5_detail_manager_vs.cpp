@@ -383,90 +383,6 @@ void CDetailManager::hw_Render(light* L)
 	RCache.set_CullMode(CULL_CCW);
 }
 
-// Returns the vertex shader rows of a bender array and how many the shader declares
-static Fvector4* bender_rows(CBackend& cmd_list, shared_str& array, int& rows)
-{
-	R_constant* C = cmd_list.get_c(array);
-	rows = C ? int(C->vs.size / sizeof(Fvector4)) : 0;
-	if (!rows)
-		return nullptr;
-
-	void* data;
-	cmd_list.get_ConstantDirect(C, rows * sizeof(Fvector4), &data, 0, 0);
-	return static_cast<Fvector4*>(data);
-}
-
-void CRender::GrassBenders::capture()
-{
-	const auto& grass = g_pGamePersistent->grass_shader_data;
-	count = ps_ssfx_grass_interactive.y > 0 ? _min(16, int(ps_ssfx_grass_interactive.y) + 1) : 0;
-	setup = ps_ssfx_int_grass_params_1;
-	if (!count)
-		return;
-
-	pos[0].set(0.f, 0.f, 0.f, 0.f);
-	if (ps_ssfx_grass_interactive.x > 0)
-		pos[0].set(Device.vCameraPosition.x, Device.vCameraPosition.y, Device.vCameraPosition.z, -1.f);
-	dir[0].set(0.f, -99.f, 0.f, 1.f);
-	for (int i = 1; i < count; ++i)
-	{
-		pos[i].set(grass.pos[i].x, grass.pos[i].y, grass.pos[i].z, grass.radius_curr[i]);
-		dir[i].set(grass.dir[i].x, grass.dir[i].y, grass.dir[i].z, grass.str[i]);
-	}
-	for (int i = 0; i < count; ++i)
-	{
-		prev_pos[i] = grass.prev_pos[i];
-		prev_dir[i] = grass.prev_dir[i];
-	}
-}
-
-void set_benders(CBackend& cmd_list, shared_str& pos, shared_str& prev_pos)
-{
-	const auto& benders = RImplementation.benders;
-	const int count = benders.count;
-	int rows;
-
-	if (Fvector4* c_grass = bender_rows(cmd_list, pos, rows))
-	{
-		for (int Bend = 0; Bend < _min(count, rows); Bend++)
-			c_grass[Bend].set(benders.pos[Bend]);
-
-		for (int Bend = 0; Bend < _min(count, rows - 16); Bend++)
-			c_grass[Bend + 16].set(benders.dir[Bend]);
-	}
-
-	if (Fvector4* c_prev_grass = bender_rows(cmd_list, prev_pos, rows))
-	{
-		for (int Bend = 0; Bend < _min(count, rows); Bend++)
-			c_prev_grass[Bend].set(benders.prev_pos[Bend]);
-
-		for (int Bend = 0; Bend < _min(count, rows - 16); Bend++)
-			c_prev_grass[Bend + 16].set(benders.prev_dir[Bend]);
-	}
-}
-
-void clear_unused_benders(CBackend& cmd_list, shared_str& array)
-{
-	static int most = 0;
-	const int used = RImplementation.benders.count;
-	most = _max(most, used);
-	if (used == most)
-		return;
-
-	R_constant* C = cmd_list.get_c(array);
-	if (!C)
-		return;
-
-	// Old shaders declare 16 rows and have no directions
-	const bool has_directions = C->vs.size > 16 * sizeof(Fvector4);
-	for (int Bend = used; Bend < most; Bend++)
-	{
-		cmd_list.set_ca(C, Bend, 0.f, 0.f, 0.f, 0.f);
-		if (has_directions)
-			cmd_list.set_ca(C, Bend + 16, 0.f, 0.f, 0.f, 0.f);
-	}
-}
-
 //	Dedupe stamp: a (table, dump call) pair per table whose invariant set
 //	(dump parameters, xform, grass_align, benders) draw_detail_dump has already
 //	written during that call. Eight slots, round-robin; an evicted table only
@@ -1099,12 +1015,9 @@ void write_detail_pass_constants(const DetailDumpDraw& dump)
 
 		const auto& benders = RImplementation.benders;
 		if (benders.count)
-		{
 			RCache.set_c(names.benders_setup, benders.setup);
-			set_benders(RCache, names.benders_pos, names.benders_prevpos);
-		}
-		clear_unused_benders(RCache, names.benders_pos);
-		clear_unused_benders(RCache, names.benders_prevpos);
+		upload_benders(RCache, names.benders_pos, benders.count, benders.pos, benders.dir);
+		upload_benders(RCache, names.benders_prevpos, benders.count, benders.prev_pos, benders.prev_dir);
 	}
 }
 

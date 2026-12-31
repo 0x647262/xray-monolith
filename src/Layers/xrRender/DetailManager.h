@@ -535,12 +535,9 @@ public:
 extern bool details_reload_pending;
 void details_reload(CDetailManager*& D);
 
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX10) || defined(USE_DX11) || defined(USE_VK)
+// Writes the bender array `name` of the bound shader: positions from row 0, directions from row 16 where the shader
+// declares them, zeroes past `count`.
 void upload_benders(CBackend& cmd_list, shared_str& name, int count,
                     const Fvector4* positions, const Fvector4* directions);
-#elif defined(USE_VK)
-// Uploads the grass benders, positions from row 0 and directions from row 16
-void set_benders(CBackend& cmd_list, shared_str& pos, shared_str& prev_pos);
-// Zeroes the grass bender slots past the current count, which shaders compiled at a higher count still read
-void clear_unused_benders(CBackend& cmd_list, shared_str& array);
 #endif
