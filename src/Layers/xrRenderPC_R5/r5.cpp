@@ -1343,14 +1343,19 @@ float r_ssaGLOD_start = 0.f;
 float r_ssaGLOD_end = 0.f;
 
 //	Screen-area denominator, R4's global (R_calculate.cpp). R1 and R4 each define it in their own translation unit; R5
-//	compiles neither, so this is the only definition.
+//	compiles neither, so this is the only definition. It counts render pixels: below output resolution an upscaler
+//	draws fewer of them, and the thresholds grow to match.
 float g_fSCREEN;
+//	The same area in output pixels, for the texture demand (r5_vk_demand.cpp). An upscaler's automatic mip bias asks for
+//	mips at least as fine as those of the output size.
+float g_fSCREEN_output;
 
 void CRender::Calculate()
 {
-	IRender_Target* T = getTarget();
-	const float fov_factor = _sqr(90.f / Device.fFOV);
-	g_fSCREEN = float(T->get_width(RCache) * T->get_height(RCache)) * fov_factor * (EPS_S + ps_r__LOD);
+	const float area_factor = _sqr(90.f / Device.fFOV) * (EPS_S + ps_r__LOD);
+	//	Not Device.dwWidth and dwHeight, which hold the output size until render_frame_start().
+	g_fSCREEN = float(Device.Real_Width * Device.Real_Height) * area_factor;
+	g_fSCREEN_output = float(Device.Target_Width * Device.Target_Height) * area_factor;
 	r_ssaDISCARD = _sqr(ps_r__ssaDISCARD) / g_fSCREEN;
 	//	The LOD thresholds use R4's formula (R_calculate.cpp), so the substitution band scales with resolution as it does there.
 	r_ssaLOD_A = _sqr(ps_r2_ssaLOD_A / 3) / g_fSCREEN;

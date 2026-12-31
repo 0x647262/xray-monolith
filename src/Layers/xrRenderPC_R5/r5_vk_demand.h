@@ -42,8 +42,7 @@ enum class EVkDemandPath : u32
 // desc_enshure()/DescOf, never touches vk_residency.
 //
 // `ssa` is `sphere.R * sphere.R / distSQ`, as every collecting walk and stash entry carries it, converted to
-// a projected pixel diameter through g_fSCREEN so it lands in the pixel units of
-// r_ssaDISCARD/r_ssaGLOD_start/r_ssaGLOD_end.
+// a projected diameter in output pixels through g_fSCREEN_output.
 //
 // This records a fact about an admitted draw; deciding whether it is large enough to demote is the
 // controller's job. `path` is census-only and never reaches CTexture.
