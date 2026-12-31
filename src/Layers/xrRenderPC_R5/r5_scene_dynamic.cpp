@@ -253,7 +253,7 @@ void CRender::render_scene_particles()
 static bool r5_ssa_discard_dynamic(dxRender_Visual* V, float distSQ);
 
 //	r__hom_dynamic: the probe of the visual's world box that R4's r_dsgraph_insert_dynamic adds to the spatial one in
-//	the normal phase. Render thread; the frame's occluders are rasterized before the walks (render_frame_prepare).
+//	the normal phase. Render thread; the frame's occluders are rasterized before the walks (CRender::Render).
 static bool r5_hom_box_hidden(const dxRender_Visual* V, const Fmatrix& xform)
 {
 	if (!ps_r__common_flags.test(RFLAG_HOM_DYNAMIC))

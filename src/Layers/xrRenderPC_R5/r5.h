@@ -867,7 +867,7 @@ public:
 	//	makes skipping the rt_Distort clear safe.
 	bool m_distort_active = false;
 	u32 m_forward_count = 0;
-	//	Latched once per frame in CRender::Render(), where ViewBase is built off Device.mFullTransform (the transform
+	//	Latched once per frame in render_frame_latch(), where ViewBase is built off Device.mFullTransform (the transform
 	//	CCameraManager::ApplyDevice rewrites on an SVP frame before Render() runs). CRenderDeviceRenderR5::End() reads it through
 	//	RImplementation to decide the present-suppression diagnostic. It is a passthrough of
 	//	Device.m_SecondViewport.IsSVPFrame(), never an independent decision.
@@ -890,7 +890,7 @@ public:
 	//	describe the frame before, of either camera: render_frame_start replaces them with these after an SVP frame.
 	//	Captured at the end of CRender::Render() (CaptureFrameHistory) from this frame's Device.mView/mProject/mFullTransform/
 	//	vCameraPosition. MUST be skipped on an SVP frame (m_svp_frame; R4 guards its capture with the same test) and whenever the
-	//	scene block did not run (menu_only, or !b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
+	//	scene block did not run (a menu frame, or !b_loaded/!Target/!Target->Valid()): such a frame has nothing valid to remember.
 	Fmatrix m_prev_view = Fidentity, m_prev_full = Fidentity;
 	//	R4's Matrix_Prev_to_Cur: this frame's view * inverse(the last main-camera frame's view), the transform taking a
 	//	view-space point of the previous main frame into this frame's view space. Recomputed once per non-SVP frame, ahead of the
@@ -1423,8 +1423,9 @@ private:
 	void render_static_report_accounting(R5StaticFrame& ctx);
 	void render_static_report_census(R5StaticFrame& ctx);
 	//	Render's phases, in call order (r5_scene.cpp).
-	bool render_frame_gate(R5RenderFrame& ctx);
-	void render_frame_prepare(const R5RenderFrame& ctx);
+	void render_frame_latch();
+	bool render_frame_gate();
+	void render_frame_prepare();
 	void render_frame_start();
 	void render_sky_motion_vectors();
 	void render_gbuffer_geometry();
@@ -1440,8 +1441,12 @@ private:
 	void render_volumetrics_bloom();
 	void render_post_chain(const R5RenderFrame& ctx);
 	void render_combine_final();
+	void render_ppui();
+	void render_ui_handoff_check();
 	void render_frame_end(const R5RenderFrame& ctx);
 	void render_phase_census();
+	//	A whole frame with only the menu, for RenderMenu() and Render().
+	void render_menu_frame();
 
 	CRenderTargetR5 m_target;
 };

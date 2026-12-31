@@ -85,22 +85,20 @@ namespace
 }
 
 //	CRender::Render draws the scene at the render size and everything else at the output size
-//	(r5_upscaler.h). The output size is in force on entry and again on every way out of the function, the
-//	early returns included, because the UI, the console and the scissor rescale read Device.dwWidth after
-//	it returns.
+//	(r5_upscaler.h). In Render and RenderMenu the output size is in force on entry and again on every way out,
+//	the early returns included, because the UI, the console and the scissor rescale read Device.dwWidth after
+//	they return.
 struct R5FrameSizeGuard
 {
 	R5FrameSizeGuard() { r5_frame_size_use_output(); }
 	~R5FrameSizeGuard() { r5_frame_size_use_output(); }
 };
 
-//	State CRender::Render's phases share: the menu-only decision and the three flags a later phase reads
-//	back.
+//	State CRender::Render's phases share: three flags a later phase reads back.
 struct R5RenderFrame
 {
-	bool menu_only = false;
-	//	Set by the forward block's OnRenderPPUI_main call, read by the tail. The scene block is conditional
-	//	and the menu path skips it whole, so the tail has to know whether the UI already went out.
+	//	Set by the forward block's OnRenderPPUI_main call, read by the tail. The scene block is conditional,
+	//	so the tail has to know whether the UI already went out.
 	BOOL ppui_drawn = FALSE;
 	//	Set by the pre-HUD snapshot, read by the special-position draw after the HUD.
 	BOOL prehud_pos = FALSE;
@@ -108,8 +106,19 @@ struct R5RenderFrame
 	bool ssfx_prevpos_required = false;
 };
 
-//	Render: frame setup (view frustum, SVP latch, bus masks) and R4's early-outs; false when Render must return.
-bool CRender::render_frame_gate(R5RenderFrame& ctx)
+namespace
+{
+	//	R4's _menu_pp condition (r4_rendertarget_phase_combine.cpp): the post-processed menu is up, so its compositor
+	//	opaquely overwrites the frame and drawing a scene under it is pure cost. An SVP frame composites no menu; with
+	//	the menu up it ends at render_frame_gate's CanSkipSceneRendering() test instead.
+	bool r5_menu_only(bool svp_frame)
+	{
+		return g_pGamePersistent && g_pGamePersistent->OnRenderPPUI_query() && !svp_frame;
+	}
+}
+
+//	The start of every frame, the menu's included: capture annotation, view frustum, SVP latch and bus mask latch.
+void CRender::render_frame_latch()
 {
 	r5_annotate_frame();
 
@@ -135,71 +144,55 @@ bool CRender::render_frame_gate(R5RenderFrame& ctx)
 
 	//	Shader bus object masks: this Render's latch of the live bits (R4's top of Render()).
 	r5_bus_mask_frame(m_svp_frame);
+}
 
-	//	R4's _menu_pp branch (r4_R_render.cpp): R4 skips its ENTIRE scene pipeline whenever the PPUI overlay is up (pause
-	//	menu in-level, or the main menu) and draws only render_menu(); the tail's menu compositor opaquely overwrites
-	//	whatever the scene drew, so running the pipeline on a paused frame is pure cost. Implemented as a fall-through gate
-	//	on the scene work, not a second early return: the tail (menu compositor, retain cadence, phase census) is reached
-	//	unconditionally once the scene block is skipped (ppui_drawn stays FALSE, so the tail's OnRenderPPUI_PP branch runs).
-	//	Duplicating that branch here would give OnRenderPPUI_PP a second call site.
-	//	Excludes m_svp_frame, latched just above from Device.m_SecondViewport.IsSVPFrame() (IsSVPActive() is NOT cleared
-	//	when the pause menu opens, so an SVP frame can coincide with a paused OnRenderPPUI_query()). xrGame/Level.cpp
-	//	re-checks IsSVPFrame() after this function returns and calls RenderToTarget(rtSVP) itself, a call path this file
-	//	cannot gate, so the only safe contract is "never skip the scene on an SVP-latched frame". That slice (paused AND
-	//	SVP-latched) pays the full pipeline cost, which is narrower than R4's unconditional early-out but the only gate
-	//	provable without editing shared xrGame/xrEngine code.
-	ctx.menu_only = g_pGamePersistent && g_pGamePersistent->OnRenderPPUI_query() && !m_svp_frame;
-
+//	Render: R4's early-outs; false when Render must return.
+bool CRender::render_frame_gate()
+{
 	//	R4's second early-out (r4_R_render.cpp): `if (!(g_pGameLevel && g_hud) || bMenu) { u_setrt(...); return; }` with
-	//	bMenu = CanSkipSceneRendering() = IsActive() && !flGameSaveScreenshot, a strict subset of OnRenderPPUI_query's
-	//	condition (&& b_shniaganeed_pp): true whenever the main menu is up WITHOUT needing a post-processed game background
-	//	(the title screen, not an in-level ESC pause, which takes the menu_only path). Exclusive with menu_only as in R4's
-	//	chain, so nested under `!menu_only`. When it fires R4 draws NOTHING through Render(): CMainMenu::OnRender draws the
-	//	menu's 2D dialogs itself via DoRenderDialogs() after Render() returns, gated on the same !OnRenderPPUI_query() the
-	//	tail's ppui_drawn block relies on. R5 returns outright: Begin() (r5_device_render.cpp) has already opened and
-	//	cleared the swapchain scope, so there is nothing for this function to bind (R4's u_setrt has no VK equivalent).
-	//	Ahead of the sun gate/UpdateStaticLightFeed/HOM below, which R4 does not reach in this branch either.
-	if (!ctx.menu_only)
+	//	bMenu = CanSkipSceneRendering() = IsActive() && !flGameSaveScreenshot, true wherever OnRenderPPUI_query() is
+	//	(which also needs b_shniaganeed_pp). When it fires R4 draws NOTHING through Render(): CMainMenu::OnRender draws
+	//	the menu's 2D dialogs itself via DoRenderDialogs(). R5 returns outright: Begin() (r5_device_render.cpp) has
+	//	already opened and cleared the swapchain scope, so there is nothing for this function to bind (R4's u_setrt has no
+	//	VK equivalent). Ahead of the sun gate/UpdateStaticLightFeed/HOM, which R4 does not reach in this branch either.
+	IMainMenu* pMainMenu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
+	const bool bMenu = pMainMenu ? pMainMenu->CanSkipSceneRendering() : false;
+	//	No scene is drawn, so nothing is remembered: the first frame back must not reproject against a pre-menu capture.
+	if (!(g_pGameLevel && g_hud) || bMenu)
 	{
-		IMainMenu* pMainMenu = g_pGamePersistent ? g_pGamePersistent->m_pMainMenu : nullptr;
-		const bool bMenu = pMainMenu ? pMainMenu->CanSkipSceneRendering() : false;
-		//	No scene is drawn, so nothing is remembered: the first frame back must not reproject against a pre-menu capture.
-		if (!(g_pGameLevel && g_hud) || bMenu)
-		{
-			m_history_valid = false;
-			return false;
-		}
+		m_history_valid = false;
+		return false;
+	}
 
-		//	R4's THIRD early-out (r4_R_render.cpp), reached only once both branches above test false, at the
-		//	same relative position (right after its own g_pGameLevel/g_hud/bMenu check, ahead of everything
-		//	else). See m_bFirstFrameAfterReset in r5.h for the full mechanism.
-		if (m_bFirstFrameAfterReset)
-		{
-			for (CLight_R5* L : v_all_lights)
-				for (u8& f : L->m_static_caster_frames)
-					f = 0;
-			m_bFirstFrameAfterReset = false;
-			m_history_valid = false;
-			return false;
-		}
+	//	R4's early-out after a reset (r4_R_render.cpp), reached only once the test above is false, at the
+	//	same relative position (right after its own g_pGameLevel/g_hud/bMenu check, ahead of everything
+	//	else). See m_bFirstFrameAfterReset in r5.h for the full mechanism.
+	if (m_bFirstFrameAfterReset)
+	{
+		for (CLight_R5* L : v_all_lights)
+			for (u8& f : L->m_static_caster_frames)
+				f = 0;
+		m_bFirstFrameAfterReset = false;
+		m_history_valid = false;
+		return false;
+	}
 
-		//	R4's fourth gate in this chain (r4_R_render.cpp; menu_only/bMenu/m_bFirstFrameAfterReset all
-		//	tested false above, as R4's own three early-outs ahead of its call). EvictStalledTextures
-		//	(ResourceManager.cpp, shared) is itself gated on ps_r__tex_evict_enabled (default OFF,
-		//	xrRender_console.cpp), so this tick costs nothing beyond the modulo test until an operator turns
-		//	it on. DEV resolves to r5_resources() on this build (dxRenderDeviceRender.h), the same
-		//	CResourceManager r5_loader.cpp reaches through DEV for UnloadAllTexturesOnLevelUnload.
-		if ((Device.dwFrame % (u32)ps_r__tex_evict_interval) == 0)
-		{
-			DEV->EvictStalledTextures();
-		}
+	//	R4's fourth gate in this chain (r4_R_render.cpp; bMenu and m_bFirstFrameAfterReset tested false above,
+	//	as R4's own early-outs ahead of its call). EvictStalledTextures (ResourceManager.cpp, shared) is itself
+	//	gated on ps_r__tex_evict_enabled (default OFF, xrRender_console.cpp), so this tick costs nothing beyond
+	//	the modulo test until an operator turns it on. DEV resolves to r5_resources() on this build
+	//	(dxRenderDeviceRender.h), the same CResourceManager r5_loader.cpp reaches through DEV for
+	//	UnloadAllTexturesOnLevelUnload.
+	if ((Device.dwFrame % (u32)ps_r__tex_evict_interval) == 0)
+	{
+		DEV->EvictStalledTextures();
 	}
 
 	return true;
 }
 
-//	Render: the frame's sun decision, static-light feed and HOM raster.
-void CRender::render_frame_prepare(const R5RenderFrame& ctx)
+//	The frame's sun decision and light feed, for scene and menu frames.
+void CRender::render_frame_prepare()
 {
 	//	One sun enable decision for the whole frame, read by both the cascade walk (render_scene_smap) and
 	//	the composite's sun term (phase_composite). IsSun() carries R4's full three-term bSUN, -r4_dev
@@ -213,16 +206,6 @@ void CRender::render_frame_prepare(const R5RenderFrame& ctx)
 	//	After the feed, which creates lights, and before the frame's first loop over v_all_lights. A light created earlier in
 	//	this frame, a muzzle flash for one, still draws in it.
 	admit_new_lights();
-
-	//	Rasterize the occluders for this frame's camera, ahead of the walk that tests against them. R4 calls
-	//	it at the same point (r4_R_render.cpp); it is guarded internally and idempotent per frame, so calling
-	//	it here rather than off a worker only costs the time it takes. Skipped on menu_only: a menu-only
-	//	frame runs no visibility walk to feed.
-	if (!ctx.menu_only)
-	{
-		R5_PHASE(R5P_hom);
-		HOM.MT_RENDER();
-	}
 }
 
 //	Render: switch to the render size, previous-to-current matrix, upscaler step, frame-begin plumbing, bus 'frame'.
@@ -854,7 +837,7 @@ void CRender::render_forward_section(R5RenderFrame& ctx)
 		//	the same VkFormat in SDR (r5_d3dfmt_to_vk maps both to B8G8R8A8_UNORM; under HDR10 they differ, which the pipeline
 		//	cache absorbs because it keys on the bound colour format), and the extra depth attachment only costs one more
 		//	VK_PipelineKey permutation on first use.
-		//	OnRenderPPUI_PP is never called from this in-level path; the tail call site is the only place it runs. ppui_drawn,
+		//	OnRenderPPUI_PP is never called from this in-level path; render_ppui() is the only place it runs. ppui_drawn,
 		//	NOT an unconditional call: this block is inside `if (b_loaded && Target && Target->Valid())`, so in the main menu
 		//	(no level) it never runs, and a call placed only here would leave the menu undrawn. R4 has two call sites for this
 		//	reason (phase_combine in level, render_menu() for the menu); the tail call is R5's second. NOT while the pause menu
@@ -1111,25 +1094,17 @@ void CRender::render_combine_final()
 	//	slot before phase_pp, so the post chain grades and, under HDR10, PQ-encodes it with the scene.
 }
 
-//	Render: details cleanup, the menu path's post-process UI, history capture and the UI-handoff check.
-void CRender::render_frame_end(const R5RenderFrame& ctx)
+//	The post-process UI over a finished frame: the menu on a menu frame, the in-game PP-UI on a scene frame whose
+//	forward block did not draw it.
+void CRender::render_ppui()
 {
-	//	r4_R_render.cpp, after the composite. Drops the fade distance and, when grass shadows kept the
-	//	visible lists alive across the frame, frees them. Must run after the last pass that reads
-	//	m_visibles. The join ahead of it is for r__vk_detail_async: render_gbuffer_geometry always gets here.
-	//	Only on a frame that drew the scene: there Details->Render() has already waited for MT_CALC. On any
-	//	other frame the worker can still be filling the lists, and the next PrepareVisibility() clears them.
-	r5_detail_async_join();
-	if (Details && !ctx.menu_only && b_loaded && Target && Target->Valid())
-		Details->details_clear();
-
 	//	The main menu draws through the post-process UI path, not through CMainMenu::OnRender: OnRenderPPUI_query() is true
 	//	while the menu is up, which makes OnRender skip DoRenderDialogs and leaves the menu to OnRenderPPUI_main. The
-	//	in-level call is in the forward block above (graded with the scene). This call is the menu path and is not redundant
-	//	with it: that block sits under `if (b_loaded && Target && Target->Valid())`, FALSE in the main menu, so without
-	//	this call the menu would not render (black screen with only the cursor and the stats overlay, drawn by device.cpp
-	//	after seqRender). ppui_drawn keeps exactly one of the two firing per frame. Nothing is lost by being ungraded: the
-	//	composite never ran.
+	//	in-level call is in the forward block above (graded with the scene). This call is not redundant with it: that block
+	//	sits under `if (b_loaded && Target && Target->Valid())`, FALSE in the main menu, and a menu frame runs no scene
+	//	block at all, so without this call the menu would not render (black screen with only the cursor and the stats
+	//	overlay, drawn by device.cpp after seqRender). ppui_drawn keeps exactly one of the two firing per frame. Nothing is
+	//	lost by being ungraded: the composite never ran.
 	//	OnRenderPPUI_PP (the distortion mask pass) is called here. rt_Distort is the wrong channel for it (it carries
 	//	heat-shimmer UV offsets for phase_combine_final, and a menu mask would push garbage through the displacement read).
 	//	Instead: rt_menu_color ("$user$menu_color") and rt_menu_mask ("$user$menu_mask"), own targets, R4's clear value
@@ -1141,43 +1116,27 @@ void CRender::render_frame_end(const R5RenderFrame& ctx)
 	//	else branch handles that case. Layered degrade: a missing TARGET (menu_color_begin() returns FALSE) costs the whole
 	//	compositor and falls back to the direct OnRenderPPUI_main(); a missing SHADER (distort.ps absent or failing to
 	//	compile) is menu_distort_composite()'s problem and degrades to a raw copy of rt_menu_color, never to FALSE.
-	if (!ctx.ppui_drawn && g_pGamePersistent)
+	if (!g_pGamePersistent)
+		return;
+	R5_PHASE(R5P_ppui);
+	if (g_pGamePersistent->OnRenderPPUI_query() && Target && Target->menu_color_begin())
 	{
-		R5_PHASE(R5P_ppui);
-		if (g_pGamePersistent->OnRenderPPUI_query() && Target && Target->menu_color_begin())
-		{
-			g_pGamePersistent->OnRenderPPUI_main();
-			Target->menu_mask_begin();
-			g_pGamePersistent->OnRenderPPUI_PP();
-			Target->menu_distort_composite();
-		}
-		else
-			g_pGamePersistent->OnRenderPPUI_main();
-	}
-
-	//	See m_prev_view (r5.h) for the gating rationale. This runs only when THIS frame drew a real scene from the main
-	//	camera (the scene block's three-part gate plus !m_svp_frame, matching R4's !IsSVPFrame() guard on both its capture
-	//	sites). It makes m_prev_view/m_prev_full live, per-frame, correctly-gated values a screen-space
-	//	consumer can read; it does NOT by itself resolve the static/camera motion-vector arm (R4's G-buffer PS writes no
-	//	per-pixel static velocity into rt_ssfx_motion_vectors; see rt_MotionVectors in r5_rendertarget.h).
-	//	The ELSE matters as much as the IF: a menu_only frame or a not-yet-loaded/invalid Target frame is a gap a consumer
-	//	must not bridge with a multi-frame-stale reference (TAA-style velocity clamping assumes ~one frame of motion, and a
-	//	paused menu's seconds-old reference would explode the computed motion). Invalidating forces the first real frame
-	//	after the gap to treat itself as frame one.
-	//	An SVP frame is not such a gap: it draws the scope camera, captures nothing and touches no history target the main
-	//	camera reads, so clearing the flag there would drop TAA/mblur on every main frame that follows a scope frame.
-	if (!ctx.menu_only && b_loaded && Target && Target->Valid())
-	{
-		if (!m_svp_frame)
-			CaptureFrameHistory();
+		g_pGamePersistent->OnRenderPPUI_main();
+		Target->menu_mask_begin();
+		g_pGamePersistent->OnRenderPPUI_PP();
+		Target->menu_distort_composite();
 	}
 	else
-		m_history_valid = false;
+		g_pGamePersistent->OnRenderPPUI_main();
+}
 
-	//	The in-game console, the stats block and the dialog path draw after this returns, inheriting whatever scope is left
-	//	open here (device.cpp runs them between seqRender and End()). If it is not an open scope on the swapchain image,
-	//	their draws are recorded against nothing and the only symptom is missing UI, with no validation message. The menu
-	//	is unaffected (OnRenderPPUI_main above runs inside the scope). Wall-clock throttled like the other * VK instruments.
+//	Wall-clock-throttled check of the scope handed back to the engine.
+void CRender::render_ui_handoff_check()
+{
+	//	The in-game console, the stats block and the dialog path draw after the frame returns, inheriting whatever scope is
+	//	left open here (device.cpp runs them between seqRender and End()). If it is not an open scope on the swapchain
+	//	image, their draws are recorded against nothing and the only symptom is missing UI, with no validation message. The
+	//	menu is unaffected (OnRenderPPUI_main runs inside the scope).
 	static u32 s_ui_last = 0;
 	if (RenderDebug::Enabled() && RenderDebug::Throttled(s_ui_last, 10000))
 	{
@@ -1185,6 +1144,45 @@ void CRender::render_frame_end(const R5RenderFrame& ctx)
 		    RenderScopeVK.IsOpen() ? "open" : "CLOSED",
 		    RenderScopeVK.ColorFormat(0) == HWVK.swapchain_format ? "==" : "!=");
 	}
+}
+
+//	Render: details cleanup, the post-process UI, history capture and the UI-handoff check.
+void CRender::render_frame_end(const R5RenderFrame& ctx)
+{
+	//	The r__vk_detail_async workers may still be copying this frame's blades into the ring; that has to end
+	//	before the frame is submitted.
+	r5_detail_async_join();
+	//	r4_R_render.cpp, after the composite. Drops the fade distance and, when grass shadows kept the
+	//	visible lists alive across the frame, frees them. Must run after the last pass that reads
+	//	m_visibles, and only on a frame that drew the scene: there Details->Render() has already waited for
+	//	MT_CALC. On any other frame that worker can still be filling the lists, and the next
+	//	PrepareVisibility() clears them.
+	if (Details && b_loaded && Target && Target->Valid())
+		Details->details_clear();
+
+	if (!ctx.ppui_drawn)
+		render_ppui();
+
+	//	See m_prev_view (r5.h) for the gating rationale. This runs only when THIS frame drew a real scene from the main
+	//	camera (the scene block's gate plus !m_svp_frame, matching R4's !IsSVPFrame() guard on both its capture
+	//	sites). It makes m_prev_view/m_prev_full live, per-frame, correctly-gated values a screen-space
+	//	consumer can read; it does NOT by itself resolve the static/camera motion-vector arm (R4's G-buffer PS writes no
+	//	per-pixel static velocity into rt_ssfx_motion_vectors; see rt_MotionVectors in r5_rendertarget.h).
+	//	The ELSE matters as much as the IF: a menu frame or a not-yet-loaded/invalid Target frame is a gap a consumer
+	//	must not bridge with a multi-frame-stale reference (TAA-style velocity clamping assumes ~one frame of motion, and a
+	//	paused menu's seconds-old reference would explode the computed motion). Invalidating forces the first real frame
+	//	after the gap to treat itself as frame one.
+	//	An SVP frame is not such a gap: it draws the scope camera, captures nothing and touches no history target the main
+	//	camera reads, so clearing the flag there would drop TAA/mblur on every main frame that follows a scope frame.
+	if (b_loaded && Target && Target->Valid())
+	{
+		if (!m_svp_frame)
+			CaptureFrameHistory();
+	}
+	else
+		m_history_valid = false;
+
+	render_ui_handoff_check();
 }
 
 //	Render: the once-a-second -vkdebug phase census (GPU time per phase, smap and light-material counters).
@@ -1248,17 +1246,41 @@ void CRender::render_phase_census()
 	}
 }
 
+//	A frame with the post-processed menu up: no scene, only the light feed, the menu compositor and the frame's reports.
+void CRender::render_menu_frame()
+{
+	render_frame_prepare();
+	render_ppui();
+	m_history_valid = false;
+	render_ui_handoff_check();
+	render_phase_census();
+}
+
 void CRender::Render()
 {
 	const R5FrameSizeGuard frame_size_guard;
-
-	R5RenderFrame ctx;
-	if (!render_frame_gate(ctx))
+	render_frame_latch();
+	//	The menu draws through RenderMenu(), and CMainMenu takes the level off the render list while it is up. A level
+	//	that finishes loading under an open menu adds itself back (IGame_Level::Load), so this call can see the menu too.
+	if (r5_menu_only(m_svp_frame))
+	{
+		render_menu_frame();
+		return;
+	}
+	if (!render_frame_gate())
 		return;
 
-	render_frame_prepare(ctx);
+	render_frame_prepare();
+	//	Rasterize the occluders for this frame's camera, ahead of the walk that tests against them. R4 calls
+	//	it at the same point (r4_R_render.cpp); it is guarded internally and idempotent per frame, so calling
+	//	it here rather than off a worker only costs the time it takes.
+	{
+		R5_PHASE(R5P_hom);
+		HOM.MT_RENDER();
+	}
 
-	if (!ctx.menu_only && b_loaded && Target && Target->Valid())
+	R5RenderFrame ctx;
+	if (b_loaded && Target && Target->Valid())
 	{
 		phase = PHASE_NORMAL;
 		//	Whole scene block. The traversal, light and HUD timers below are slices of it: this renderer draws
@@ -1289,11 +1311,21 @@ void CRender::Render()
 extern bool use_reshade;
 extern void render_reshade_effects();
 
+//	CMainMenu::OnRender is the only caller. It runs while the menu is up and no save screenshot is pending, where
+//	CanSkipSceneRendering() holds, so no scene is ever drawn from here.
 void CRender::RenderMenu()
 {
 	if (g_pGameLevel)
 		Calculate();
 	if (use_reshade)
 		render_reshade_effects();
-	Render();
+
+	const R5FrameSizeGuard frame_size_guard;
+	render_frame_latch();
+	if (r5_menu_only(m_svp_frame))
+		render_menu_frame();
+	else
+		//	An SVP frame, or a menu without the post-processed background: CMainMenu::OnRender draws what there is of
+		//	it. As at the gate, nothing is remembered.
+		m_history_valid = false;
 }
