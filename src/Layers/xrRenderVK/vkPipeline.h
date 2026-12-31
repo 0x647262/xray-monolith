@@ -393,6 +393,25 @@ struct VK_PipelineBuildInfo
 	bool warm = false;
 };
 
+// Allocated-set fallback for the per-draw set. The "Set0" names mean the
+// per-draw set, which is set 1 of a graphics pipeline layout (set 0 holds the
+// canonical samplers) and set 0 of a compute one (vkConstantTable.h, R5_SET_*).
+// A shader whose per-draw descriptor count exceeds maxPushDescriptors cannot use a
+// push descriptor layout, so its set is a normal layout and each draw/dispatch
+// takes a set from the current frame slot's resettable pools
+// (VK_FrameLoop::AllocSet0). This is the per-layout description those pools are
+// sized from: the layout and how many descriptors of each type ONE set needs
+// (non-zero types only). Owned by the pipeline manager's layout cache; the
+// pointer in VK_PipelineManager::Entry is weak with the layout's lifetime. Never
+// built for a push layout.
+constexpr u32 R5_SET0_MAX_DESC_TYPES = 11; // VK_DESCRIPTOR_TYPE_SAMPLER..INPUT_ATTACHMENT
+struct VK_Set0Layout
+{
+	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+	VkDescriptorPoolSize per_set[R5_SET0_MAX_DESC_TYPES] = {};
+	u32 per_set_count = 0;
+};
+
 //	C4324: the counters below are cache-line aligned on purpose, which pads the class.
 #pragma warning(push)
 #pragma warning(disable : 4324)

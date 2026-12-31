@@ -2,6 +2,7 @@
 
 #include "stdafx.h"
 #include "vkDStreams.h"
+#include "vkFrameLoop.h"
 #include "vkLog.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/R_DStreams.h"

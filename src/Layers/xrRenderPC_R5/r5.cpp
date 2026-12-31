@@ -39,6 +39,8 @@
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkDraw.h"
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread - ScopeBegin/ScopeEnd
 #include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRender/dxRenderDeviceRender.h"

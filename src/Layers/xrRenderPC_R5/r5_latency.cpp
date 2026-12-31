@@ -6,6 +6,7 @@
 #include "r5_console.h" // r__vk_low_latency
 #include "../xrRender/xrRender_console.h"
 #include "../xrRenderVK/vkStreamline.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 
 namespace
 {

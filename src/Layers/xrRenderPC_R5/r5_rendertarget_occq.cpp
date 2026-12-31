@@ -6,7 +6,8 @@
 #include "r5_rendertarget.h"
 #include "r5_console.h"
 #include "../xrRenderVK/vkRenderTarget.h"
-#include "../xrRenderVK/vkDraw.h" // DrawStatsVK.draws, phase_occq's skipped-draw check
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkDraw.h" // vk_draws_submitted, phase_occq's skipped-draw check
 #include "r5_rendertarget_accum_internal.h"
 
 //	phase_occq's cheap rejects, phase_accumulate's own in its order: sector visibility, fog distance and the

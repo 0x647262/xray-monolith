@@ -7,6 +7,7 @@
 
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkDraw.h"
+#include "vkFrameLoop.h"
 //	The injected CResourceManager (VK_SetResourceManager) + FindTexture, for the name-driven
 //	unbound-slot resolution below.
 #include "../xrRender/ResourceManager.h"

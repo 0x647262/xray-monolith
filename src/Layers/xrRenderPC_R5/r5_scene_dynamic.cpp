@@ -23,6 +23,7 @@
 //	r5_report_once: the shared budget table the add_Dynamic diagnostic and the level-transition re-arm go
 //	through.
 #include "../xrRenderVK/vkDraw.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkLog.h"
 //	CROS_impl, the per-object light tracer, shared with R1/R2/R4 (r4.cpp includes it for ros_create and
 //	apply_object). xr_object.h for CObject, which render_scene_dynamic's view-entity pump dereferences.

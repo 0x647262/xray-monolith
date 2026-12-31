@@ -36,7 +36,8 @@
 #include "../xrRenderVK/vkBarrier.h"
 #include "../xrRenderVK/vkShaderCompiler.h"
 #include "../xrRenderVK/vkConstantTable.h"
-#include "../xrRenderVK/vkRenderTarget.h" // RenderScopeVK/RenderTargetsVK, HWVK/FrameLoopVK via vkHW.h
+#include "../xrRenderVK/vkRenderTarget.h" // RenderScopeVK/RenderTargetsVK, HWVK via vkHW.h
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkLog.h"
 #include "r5_create_shader.h" // r5_release_placed_vs (after vkHW.h: the traits header uses HWVK)

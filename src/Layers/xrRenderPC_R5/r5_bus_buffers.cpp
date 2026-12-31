@@ -15,7 +15,8 @@
 #include "r5_rt_ops.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK
+#include "../xrRenderVK/vkHW.h"               // HWVK
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkTexelBuffer.h"
 #include "../xrRenderVK/vkDraw.h"             // VK_TexelBufferBinding, vk_set_texel_buffer_resolver
 #include "../xrRenderVK/vkConstantTable.h"    // R5_VK_ELEM_*

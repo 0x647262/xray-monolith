@@ -33,6 +33,7 @@
 #include "../xrRender/GpuTimeline.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkTexture.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRender/FVF.h"
 #include "r5_debug_render.h"
 

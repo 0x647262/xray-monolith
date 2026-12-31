@@ -43,6 +43,7 @@
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkState.h" // vkState::z_enable/z_write/z_func (pass legality)
 #include "../xrRenderVK/vkLog.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "r5_internal.h"
 

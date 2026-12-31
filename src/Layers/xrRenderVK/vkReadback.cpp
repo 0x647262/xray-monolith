@@ -2,6 +2,7 @@
 
 #include "stdafx.h"
 #include "vkReadback.h"
+#include "vkFrameLoop.h"
 #include "vkBarrier.h"
 
 namespace

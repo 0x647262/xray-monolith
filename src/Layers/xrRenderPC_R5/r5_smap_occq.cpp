@@ -2,6 +2,8 @@
 
 #include "stdafx.h"
 #include "r5_smap_internal.h"
+#include "../xrRenderVK/vkFrameLoop.h"
+#include "../xrRenderVK/vkDraw.h" // vk_get_viewport_depth
 
 //	Pending table and harvest. Contract: r5.h (CRender::m_occq_pending); primitives: vkHW.h (VK_HW::Occq*). Render
 //	thread only.

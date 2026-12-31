@@ -4,6 +4,7 @@
 #include "stdafx.h"
 #include "../xrRenderVK/vkDebugGate.h"
 #include "vkDraw.h"
+#include "vkFrameLoop.h"
 #include "../xrRender/ResourceManager.h"
 #include "vkBarrier.h"
 #include "vkPipeline.h"

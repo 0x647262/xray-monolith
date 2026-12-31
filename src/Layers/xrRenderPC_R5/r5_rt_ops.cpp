@@ -3,7 +3,8 @@
 #include "stdafx.h"
 #include "r5_rt_ops.h"
 #include "../xrRender/SH_RT.h"
-#include "../xrRenderVK/vkRenderTarget.h" // RenderTargetsVK, RenderScopeVK, FrameLoopVK
+#include "../xrRenderVK/vkRenderTarget.h" // RenderTargetsVK, RenderScopeVK
+#include "../xrRenderVK/vkFrameLoop.h"
 
 BOOL r5_rt_close_scope()
 {

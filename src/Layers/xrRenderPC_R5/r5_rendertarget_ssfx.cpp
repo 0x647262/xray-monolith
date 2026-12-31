@@ -29,6 +29,7 @@
 #include "../xrRenderVK/vkShaderCache.h"
 #include "../xrRenderVK/vkConstantTable.h"
 #include "../xrRenderVK/vkRenderTarget.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkDraw.h"
 #include "../xrRenderVK/vkState.h"
 #include "../xrRenderVK/vkTexture.h"

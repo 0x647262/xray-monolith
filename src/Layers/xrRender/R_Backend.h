@@ -1251,6 +1251,8 @@ public:
 private:
     //	Both backends defer the attachment and topology switch to the next draw.
     void ApplyRTandZB();
+    //	Out-of-line slow path of ApplyRTandZB (xrRenderVK/vkR_Backend_Targets.cpp).
+    void ApplyRTandZB_VK();
     void ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology);
     bool m_bChangedRTorZB;
 

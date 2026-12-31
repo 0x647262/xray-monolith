@@ -93,6 +93,13 @@ void vk_submit_dispatch_indirect(VkShaderModule cs, const R_constant_table* ctab
                                  VK_ConstantBufferShadow* const* compute_constants,
                                  VkBuffer args_buf, VkDeviceSize args_offset);
 
+// Compute chain (defined in vkDispatch.cpp): between begin and end, consecutive dispatches of a
+// multi-run pass keep their storage images in GENERAL and are ordered by a compute-to-compute
+// barrier; end restores each image to shader-read once. Nothing but those dispatches may be
+// recorded between the two calls.
+void vk_compute_chain_begin();
+void vk_compute_chain_end();
+
 // ---------------------------------------------------------------------------
 // Live texel buffers behind Buffer<T> / RWBuffer<T> bindings.
 //

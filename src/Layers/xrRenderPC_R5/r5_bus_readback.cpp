@@ -17,7 +17,8 @@
 #include "r5_rt_ops.h"
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkHW.h"               // HWVK, FrameLoopVK
+#include "../xrRenderVK/vkHW.h"               // HWVK
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkReadback.h"
 #include "../xrRenderVK/vkRenderTarget.h"     // RenderTargetsVK, RenderScopeVK
 #include "../xrRenderVK/vkLog.h"

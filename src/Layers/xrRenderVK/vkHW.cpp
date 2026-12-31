@@ -17,6 +17,7 @@
 
 #include "stdafx.h"
 #include "vkHW.h"
+#include "vkFrameLoop.h"
 #include "vkBarrier.h"
 #include "vkRenderTarget.h" // RenderTargetsVK.Stats for HeapPressureSkip's log lines
 #include "vkLog.h"

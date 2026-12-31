@@ -8,7 +8,8 @@
 #include "../xrRender/SH_RT.h"
 #include "../xrRender/FVF.h"
 #include "../xrRender/dxRenderDeviceRender.h" // DEV
-#include "../xrRenderVK/vkRenderTarget.h"      // FrameLoopVK, RenderScopeVK, RenderTargetsVK
+#include "../xrRenderVK/vkRenderTarget.h"      // RenderScopeVK, RenderTargetsVK
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkLog.h"
 
 namespace

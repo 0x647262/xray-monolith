@@ -8,6 +8,7 @@
 #include "r5_engine_interface_internal.h"
 #include "../xrRenderVK/vkImageTransfer.h"
 #include "../xrRenderVK/vkReadback.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../xrRenderVK/vkEngineThread.h" // vk_on_engine_thread
 #include "../../xrEngine/CameraManager.h"
 #include "../../xrEngine/FDemoRecord.h"

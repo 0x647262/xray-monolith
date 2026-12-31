@@ -291,6 +291,9 @@
     <ClInclude Include="..\xrRenderVK\vkHW.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkFrameLoop.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkHW_internal.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
@@ -528,6 +531,9 @@
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkFrameLoop.cpp">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRenderVK\vkR_Backend_Targets.cpp">
       <Filter>Vulkan</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRenderVK\vkLog.cpp">

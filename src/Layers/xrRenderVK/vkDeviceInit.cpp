@@ -10,6 +10,7 @@
 
 #include "stdafx.h"
 #include "vkHW.h"
+#include "vkFrameLoop.h"
 #include "vkHW_internal.h"
 #include "vkGpuPhaseTimer.h" // GpuPhaseTimerVK.Destroy
 #include "vkGpuProfiler.h"

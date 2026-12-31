@@ -12,6 +12,7 @@
 
 #include "stdafx.h"
 #include "vkHW.h"
+#include "vkFrameLoop.h"
 #include "vkLog.h"
 #include "vkRenderTarget.h" // RenderScopeVK.PassName for the crash state
 #include "../xrRenderVK/vkDebugGate.h"

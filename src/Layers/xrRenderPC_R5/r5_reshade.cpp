@@ -7,6 +7,7 @@
 #include "r5_rt_ops.h"
 #include "../xrRenderVK/vkDraw.h" // vk_draw_state_invalidate
 #include "../xrRenderVK/vkReShade.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 #include "../../ReShadeCompat/reshade_compat.h"
 
 namespace

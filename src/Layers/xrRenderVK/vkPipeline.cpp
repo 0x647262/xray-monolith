@@ -3,6 +3,7 @@
 #include "stdafx.h"
 #include <algorithm>
 #include "vkPipeline.h"
+#include "vkFrameLoop.h"
 #include "vkFormatTraits.h"
 #include "vkHash.h"
 #include "vkState.h"

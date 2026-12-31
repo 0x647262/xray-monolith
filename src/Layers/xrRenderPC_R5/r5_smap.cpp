@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "r5_smap_internal.h"
+#include "../xrRenderVK/vkFrameLoop.h"
 
 
 //	One cascade's world->shadow-clip transform, ported from R4's anchor chain (R_sun.cpp, render_sun_cascade's
