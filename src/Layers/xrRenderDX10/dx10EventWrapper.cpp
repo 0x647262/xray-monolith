@@ -102,7 +102,7 @@ dxPixEventWrapper::dxPixEventWrapper(CBackend& cmd_list, LPCWSTR wszName, u32 co
 
 bool dx10_event_begin(LPCWSTR name)
 {
-    ID3DUserDefinedAnnotation* const listener = HW.pAnnotation;
+    ID3DUserDefinedAnnotation* const listener = RCache.pAnnotation;
     if (!listener || dx10_sink(listener) == dx10_sink_none)
         return false;
 
@@ -111,8 +111,8 @@ bool dx10_event_begin(LPCWSTR name)
 
 void dx10_event_end()
 {
-    if (HW.pAnnotation)
-        HW.pAnnotation->EndEvent();
+    if (RCache.pAnnotation)
+        RCache.pAnnotation->EndEvent();
 }
 
 dxPixEventWrapper::~dxPixEventWrapper()
