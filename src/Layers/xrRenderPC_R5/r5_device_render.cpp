@@ -707,7 +707,10 @@ private:
 		r5_output_grade_release_scratch();
 
 		if (g_ResourcesR5)
+		{
+			::Render->reset_begin();
 			g_ResourcesR5->reset_begin();
+		}
 
 		// Release old-epoch allocations before replacing their timeline. A failed idle wait does not authorize forced
 		// destruction.
@@ -1274,7 +1277,7 @@ public:
 		IndirectRingVK.OnFrameBegin(FrameLoopVK.frame_index);
 
 		// R4 parity: dxRenderDeviceRender::Begin's RCache.OnFrameBegin() invalidates every raw RT/ZB/texture binding
-		// identity, zeroes stat.r (the whole struct; the overlay's dips/verts would otherwise accumulate across
+		// identity, zeroes stat (the whole struct; the overlay's dips/verts would otherwise accumulate across
 		// frames and wrap negative), and under USE_VK grows/flushes the dynamic geometry rings. Same "after
 		// BeginFrame" requirement.
 		RCache.OnFrameBegin();
