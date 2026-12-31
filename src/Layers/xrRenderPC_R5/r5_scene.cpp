@@ -1113,8 +1113,10 @@ void CRender::render_frame_end(const R5RenderFrame& ctx)
 	//	r4_R_render.cpp, after the composite. Drops the fade distance and, when grass shadows kept the
 	//	visible lists alive across the frame, frees them. Must run after the last pass that reads
 	//	m_visibles. The join ahead of it is for r__vk_detail_async: render_gbuffer_geometry always gets here.
+	//	Only on a frame that drew the scene: there Details->Render() has already waited for MT_CALC. On any
+	//	other frame the worker can still be filling the lists, and the next PrepareVisibility() clears them.
 	r5_detail_async_join();
-	if (Details)
+	if (Details && !ctx.menu_only && b_loaded && Target && Target->Valid())
 		Details->details_clear();
 
 	//	The main menu draws through the post-process UI path, not through CMainMenu::OnRender: OnRenderPPUI_query() is true
