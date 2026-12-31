@@ -137,7 +137,8 @@ void CRender::render_scene_dynamic()
 			continue;
 
 		//	R4 runs this first in its per-item loop, ahead of the sector lookup.
-		if (r5_full_detail_reject_sphere(full_detail, s->spatial.sphere.P, s->spatial.sphere.R))
+		if (!(r->renderable.visual && r->renderable.visual->flags.test(IRenderVisualFlags::eIgnoreOptimization)) &&
+		    r5_full_detail_reject_sphere(full_detail, s->spatial.sphere.P, s->spatial.sphere.R))
 		{
 			++dyn_far;
 			continue;
@@ -369,7 +370,8 @@ void CRender::render_scene_particles_gbuffer()
 		if (!r)
 			continue;
 
-		if (r5_full_detail_reject_sphere(full_detail, s->spatial.sphere.P, s->spatial.sphere.R))
+		if (!(r->renderable.visual && r->renderable.visual->flags.test(IRenderVisualFlags::eIgnoreOptimization)) &&
+		    r5_full_detail_reject_sphere(full_detail, s->spatial.sphere.P, s->spatial.sphere.R))
 		{
 			++part_far;
 			continue;
