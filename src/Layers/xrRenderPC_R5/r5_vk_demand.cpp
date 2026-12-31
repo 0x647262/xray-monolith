@@ -16,10 +16,11 @@
 //
 // Pixel formula: the ssa shape used by render_scene_static (FlatDraw.ssa), add_Dynamic and everything
 // filed from them is sphere.R * sphere.R / distSQ, the squared angular radius of the visual's bounding
-// sphere. CRender::Calculate turns each pixel-valued cvar into an ssa threshold as
-// _sqr(pixels) / g_fSCREEN, so the inverse gives a projected pixel diameter of sqrt(ssa * g_fSCREEN),
-// reusing the per-frame g_fSCREEN. It is an approximation (a bounding sphere over-estimates the
-// silhouette); how large is "large enough" is the controller's decision, not made here.
+// sphere. CRender::Calculate turns each pixel-valued cvar into an ssa threshold as _sqr(pixels) / area,
+// so the inverse gives a projected pixel diameter of sqrt(ssa * area). The area here is g_fSCREEN_output,
+// not the render size of the thresholds: an upscaler's automatic mip bias samples mips at least as fine
+// as those of the output size. It is an approximation (a bounding sphere over-estimates the silhouette);
+// how large is "large enough" is the controller's decision, not made here.
 
 #include "stdafx.h"
 #include "r5_vk_demand.h"
@@ -30,7 +31,7 @@
 
 // Owned and recomputed every frame by CRender::Calculate (r5.cpp); same extern-per-TU pattern as
 // r_ssaDISCARD in r5_sectors.cpp.
-extern float g_fSCREEN;
+extern float g_fSCREEN_output;
 
 namespace
 {
@@ -121,7 +122,7 @@ void r5_vk_demand_touch_pass(SPass* pass, float ssa, u32 flags, EVkDemandPath pa
 	if (RenderDebug::Enabled())
 		census_note(path);
 
-	const float pixels = _sqrt((ssa > 0.f ? ssa : 0.f) * g_fSCREEN);
+	const float pixels = _sqrt((ssa > 0.f ? ssa : 0.f) * g_fSCREEN_output);
 
 	touch_pass_pixels(pass, pixels, flags);
 }
