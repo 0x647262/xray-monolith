@@ -297,6 +297,9 @@ void CBackend::Invalidate()
     state = NULL;
     ps = NULL;
 #if defined(USE_VK)
+    //	set_PS and set_VS skip an equal shader and leave the name alone, so it goes with the shader
+    ps_name = nullptr;
+    vs_name = nullptr;
     ps_compile_failed = false;
     //	A target change left pending across the invalidate would make the next draw
     //	apply a null target set and close the frame scope.

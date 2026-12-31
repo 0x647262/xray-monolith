@@ -288,10 +288,17 @@ private:
 #endif
 #endif //	USE_DX10
 #endif
-#if defined(USE_VK) && !defined(DEBUG)
+#if defined(USE_VK)
     //	The shader names feed diagnostics in release builds too.
-    LPCSTR ps_name;
-    LPCSTR vs_name;
+#ifndef DEBUG
+    LPCSTR ps_name = nullptr;
+    LPCSTR vs_name = nullptr;
+#else
+    LPCSTR gs_name = nullptr;
+    LPCSTR hs_name = nullptr;
+    LPCSTR ds_name = nullptr;
+    LPCSTR cs_name = nullptr;
+#endif
 #endif
     u32 stencil_enable;
     u32 stencil_func;
