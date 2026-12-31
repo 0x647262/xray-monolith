@@ -733,8 +733,8 @@ BOOL VK_FrameLoop::BeginFrame(float r, float g, float b, VkImageView offscreen_t
 		wait_timer.Start();
 
 	//	The stats Wait timer covers this slot wait, the early one in WaitNextSlot, the acquire below, the present call
-	//	when EndFrame makes it itself, and the device idle. The join with the present thread (CompleteAsyncPresent)
-	//	is not in it. Begin/End pairs never nest.
+	//	when EndFrame makes it itself, the wait for the present thread (CompleteAsyncPresent), and the device idle.
+	//	Begin/End pairs never nest.
 	Device.Statistic->RenderDUMP_Wait.Begin();
 	if (f.timeline_value)
 	{
