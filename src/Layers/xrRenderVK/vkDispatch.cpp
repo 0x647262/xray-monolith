@@ -210,6 +210,7 @@ struct R5_DispatchBindings
 	//	SHADER_READ_ONLY_OPTIMAL; graphics descriptors name its rest layout, so it goes back after the dispatch.
 	bool ro_rest_sampled = false;
 	//	FALSE: a binding or the descriptor set could not be had, so nothing is dispatched. The restores still run.
+	//	CollectImages and CollectBuffers only ever clear it.
 	BOOL set_ready = TRUE;
 
 	//	FALSE: the constant ring is full, the dispatch is abandoned.
@@ -373,6 +374,14 @@ void R5_DispatchBindings::CollectImages(VkCommandBuffer cmd, const VK_PipelineMa
 					                        : TexturesVK.FallbackViewFor(s.dim);
 				}
 
+				//	A view that could not be created (a stand-in that failed) is a null descriptor, which is only
+				//	valid with robustness2 nullDescriptor.
+				if (VK_NULL_HANDLE == img.imageView && !HWVK.has_null_descriptor)
+				{
+					r5_report_gap("compute image resource has no view - dispatch skipped");
+					set_ready = FALSE;
+				}
+
 				//	The same two silent-failure cases the draw path reports, deduped the same way (r5_slot_once), with no
 				//	shader name (see above). The class is named because u# and t# read different arrays: a u# miss and a
 				//	t# miss at the same slot are separate faults.
@@ -496,8 +505,8 @@ void R5_DispatchBindings::BindSetAndDispatch(VkCommandBuffer cmd, const VK_Pipel
 	//	dispatch never leaves a storage image in GENERAL.
 	if (!set_ready)
 	{
-		//	A buffer resource had no dummy: nothing is pushed (a write naming a null
-		//	handle is invalid) and the dispatch below is skipped.
+		//	A binding had no dummy buffer or view: nothing is pushed (a write naming a
+		//	null handle is invalid) and the dispatch below is skipped.
 	}
 	else if (pso.set0)
 	{
