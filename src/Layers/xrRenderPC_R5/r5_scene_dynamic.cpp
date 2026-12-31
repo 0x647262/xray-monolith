@@ -882,7 +882,7 @@ void CRender::draw_dynamic_leaf(const R5DynamicLeaf& leaf)
 				r5_vk_demand_touch_pass(E->passes[iPass]._get(), ssa,
 				    r5_vk_demand_flags_for(V, E) | (m_in_hud ? vkDemandHUD : 0),
 				    V->Type == MT_PARTICLE_EFFECT ? EVkDemandPath::Particles : EVkDemandPath::Dynamic);
-				V->Render(LOD);
+				V->Render(RCache, LOD, RImplementation.phase);
 			}
 			if (smap)
 				++m_smap_dyn_draws;
@@ -964,7 +964,7 @@ void CRender::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 	if (!V)
 		return;
 
-	//	Sun-shadow walk. R4 gives each cascade its own dsgraph (GMCascade in r_sun_cascades.h), so a shadow capture can
+	//	Sun-shadow walk. R4 gives each cascade its own dsgraph (ContextSunCascade0..2 in CDSGraphManagerPool), so a shadow capture can
 	//	never file into the scene's lists; R5 draws immediately into one shared set of side lists, and the phase separates
 	//	them. Everything the scene pass defers (distortion, self-illumination, the blended forward bucket) is scene-only:
 	//	those lists drain in passes that run long after this scope closes, so an entry filed now would draw a second time
@@ -1166,7 +1166,7 @@ void CRender::draw_ui3d_icon(const Ui3dIcon& icon)
 	apply_lmaterial();
 	ShaderElement* drawn = icon.material ? icon.material : visual->shader->E[0]._get();
 	r5_vk_demand_touch_element0(drawn, ssa, r5_vk_demand_flags_for(visual, drawn), EVkDemandPath::Dynamic);
-	visual->Render(icon.material ? calcLOD(ssa, visual->vis.sphere.R) : 0.f);
+	visual->Render(RCache, icon.material ? calcLOD(ssa, visual->vis.sphere.R) : 0.f, RImplementation.phase);
 }
 
 void CRender::RenderUI3DDirect()

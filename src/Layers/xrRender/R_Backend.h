@@ -1178,6 +1178,13 @@ public:
     //	carry none of them.
     D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
 
+    _VertexStream Vertex;
+    _IndexStream Index;
+    ID3DIndexBuffer* QuadIB;
+    ID3DIndexBuffer* old_QuadIB;
+    void RestoreQuadIBData();
+    void CreateQuadIB();
+
     //	Owns QuadIB's allocation; QuadIB above is its VkBuffer.
     VK_DynBuffer QuadIBvk;
 
@@ -1272,8 +1279,12 @@ private:
 };
 #pragma warning(pop)
 
+#if defined(USE_VK)
+extern ECORE_API CBackend RCache;
+#else
 ECORE_API CBackend& GetRCache();
 #define RCache GetRCache()
+#endif
 
 #ifndef _EDITOR
 #include "D3DUtils.h"

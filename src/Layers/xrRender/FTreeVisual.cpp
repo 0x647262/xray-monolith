@@ -264,8 +264,8 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
 
 #if defined(USE_VK)
     s *= 1.3333f;
-    RCache.set_c(H.h_c_scale, s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi);
-    RCache.set_c(H.h_c_bias, s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, s * c_bias.hemi);
+    cmd_list.set_c(H.h_c_scale, s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi);
+    cmd_list.set_c(H.h_c_bias, s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, s * c_bias.hemi);
 #elif RENDER != R_R1
     s *= 1.3333f;
     cmd_list.tree.set_c_scale(s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi); // scale
@@ -290,13 +290,13 @@ void FTreeVisual::Render(CBackend& cmd_list, float LOD, u32)
     {
         if (ps_ssfx_grass_interactive.y > 0)
         {
-            RCache.set_c(H.h_benders_setup, ps_ssfx_int_grass_params_1);
+            cmd_list.set_c(H.h_benders_setup, ps_ssfx_int_grass_params_1);
 
             // Grass benders data ( Player + Characters )
             set_benders(cmd_list, c_c_BendersPos, c_c_PrevBendersPos);
         }
-        clear_unused_benders(c_c_BendersPos);
-        clear_unused_benders(c_c_PrevBendersPos);
+        clear_unused_benders(cmd_list, c_c_BendersPos);
+        clear_unused_benders(cmd_list, c_c_PrevBendersPos);
     }
 #elif RENDER == R_R4
     const auto& benders = RImplementation.benders;

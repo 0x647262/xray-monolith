@@ -153,7 +153,7 @@ void CSkeletonX::_Render(CBackend& cmd_list, ref_geom& hGeom, u32 vCount, u32 iO
                 k_chunk_bones = 65
             };
             const u32 count = RMS_bonecount;
-            const bool send_prev = array_prev && RImplementation.phase == RImplementation.PHASE_NORMAL &&
+            const bool send_prev = array_prev && phase == CRender::PHASE_NORMAL &&
                                    RImplementation.o.ssfx_motionvectors;
             // The palettes may already sit in a ring slice of this frame, or go straight into one.
             // Decided once per draw (vkSkinBones.h); a kind without a bit takes the shadow path below.
@@ -161,7 +161,7 @@ void CSkeletonX::_Render(CBackend& cmd_list, ref_geom& hGeom, u32 vCount, u32 iO
             Fvector4* prev_slice = nullptr;
             u32 cur_from = 0, prev_from = 0;
             const u32 skin_bits = vk_skin_bones_begin(Parent, Parent->UCalc_Time, Parent->LL_GetBonesVisible(), count,
-                                                      RCache.get_ctable(), array, send_prev ? array_prev : nullptr, &cur_slice, &cur_from, &prev_slice, &prev_from);
+                                                      cmd_list.get_ctable(), array, send_prev ? array_prev : nullptr, &cur_slice, &cur_from, &prev_slice, &prev_from);
             const bool cur_legacy = 0 == (skin_bits & (VKSKIN_CUR_HIT | VKSKIN_CUR_FILL));
             const bool prev_legacy = 0 == (skin_bits & (VKSKIN_PREV_HIT | VKSKIN_PREV_FILL));
             Fvector4 chunk[k_chunk_bones * 3];
@@ -184,7 +184,7 @@ void CSkeletonX::_Render(CBackend& cmd_list, ref_geom& hGeom, u32 vCount, u32 iO
                     {
                         for (u32 i = 0; i < chunk_bones; i++)
                             r5_pack_bone_rows(chunk + i * 3, Parent->LL_GetTransform_R(u16(base + i)));
-                        RCache.set_ca_rows(array, base * 3, chunk, chunk_rows);
+                        cmd_list.set_ca_rows(array, base * 3, chunk, chunk_rows);
                     }
                 }
 
@@ -201,7 +201,7 @@ void CSkeletonX::_Render(CBackend& cmd_list, ref_geom& hGeom, u32 vCount, u32 iO
                     {
                         for (u32 i = 0; i < chunk_bones; i++)
                             r5_pack_bone_rows(chunk + i * 3, Parent->LL_GetBoneInstance(u16(base + i)).mRenderTransform_prev);
-                        RCache.set_ca_rows(array_prev, base * 3, chunk, chunk_rows);
+                        cmd_list.set_ca_rows(array_prev, base * 3, chunk, chunk_rows);
                     }
                 }
             }

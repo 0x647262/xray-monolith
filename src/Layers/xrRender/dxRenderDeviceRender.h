@@ -4,22 +4,22 @@
 
 #ifndef _EDITOR
 #if defined(USE_VK)
-//	R5's device render implements IRenderDeviceRender directly rather than
-//	deriving from dxRenderDeviceRender (whose method bodies are D3D and not in
-//	the R5 build), so the Instance() cast below would read a member offset that
-//	does not exist. The accessor returns the one CResourceManager R5 owns
-//	(r5_resources(), defined with CRenderDeviceRenderR5).
+class CBackend;
 class CResourceManager;
+extern ECORE_API CBackend RCache;
 CResourceManager* r5_resources();
 #define DEV r5_resources()
+// Stand-in for shared xrRender callers of dxRenderDeviceRender::Instance().{Vertex,Index,QuadIB,...}.
+// Safe: only xrRender_R5 defines USE_VK; no engine/game TU includes this header; no R5 caller touches .Resources.
+struct dxRenderDeviceRender
+{
+    static CBackend& Instance()
+    {
+        return RCache;
+    }
+};
 #else
 #define DEV dxRenderDeviceRender::Instance().Resources
-#endif
-#else
-#define DEV EDevice.Resources
-#endif
-
-#ifndef _EDITOR
 
 #include "..\..\Include\xrRender\RenderDeviceRender.h"
 #include "R_DStreams.h"
@@ -105,6 +105,9 @@ private:
     CGammaControl m_Gamma;
 };
 
+#endif // defined(USE_VK)
+#else
+#define DEV EDevice.Resources
 #endif //ifndef _EDITOR
 
 #endif //	RenderDeviceRender_included

@@ -349,7 +349,7 @@ void CRender::drain_smap_tsh(u32& draws)
 		//	Translucent local-light shadow caster: the same demand stamp the sun's tsh drain places, right before Render().
 		r5_vk_demand_touch_pass(t.e->passes[0]._get(), ssa,
 		    r5_vk_demand_flags_for(t.v, t.e), EVkDemandPath::SmapCasterTsh);
-		t.v->Render(LOD);
+		t.v->Render(RCache, LOD, RImplementation.phase);
 		//	Counted per draw, not per entry: render_spot_smap and render_point_smap turn this count into
 		//	out_any_casters (`draws > 0`), the admission gate: phase_accumulate drops a non-volumetric light, or a
 		//	single point face, whose casters came back clear. An entry whose pass is null must not admit a light that

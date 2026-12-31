@@ -1177,11 +1177,7 @@ static class ssfx_jitter : public R_constant_setup
         }
         else
         {
-#if defined(USE_VK)
             if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa && r5_taa_can_resolve())
-#else
-            if ((ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa))
-#endif
             {
                 static Fvector2 TAA_Offset[4] =
                     {

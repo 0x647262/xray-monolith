@@ -163,6 +163,7 @@ void CBackend::OnFrameBegin()
 
 void CBackend::SetupStates()
 {
+#if !defined(USE_VK)
     HW.Caps.Update();
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -212,6 +213,7 @@ void CBackend::SetupStates()
         CHK_DX(HW.pDevice->SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR));
     }
 #endif //	USE_DX10
+#endif //	!USE_VK
 }
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -592,7 +594,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:tex%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }
@@ -614,7 +616,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:tex%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }
@@ -635,7 +637,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:tex%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }
@@ -656,7 +658,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:tex%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }
@@ -677,7 +679,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:tex%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }
@@ -698,7 +700,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:tex%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }
@@ -728,7 +730,7 @@ void CBackend::set_Textures(STextureList* _T)
                 if (load_surf)
                 {
                     PGO(Msg("PGO:uav%d:%s", load_id, load_surf->cName.c_str()));
-                    load_surf->bind(load_id);
+                    load_surf->bind(*this, load_id);
                 }
             }
         }

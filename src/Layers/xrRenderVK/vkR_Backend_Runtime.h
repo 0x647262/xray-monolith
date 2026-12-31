@@ -527,7 +527,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 	// name. Same walk D3D11 runs at the end of its set_Constants, over the constants that have one, in order.
 	for (R_constant* Cs : plan->handlers)
 		if (Cs->handler)
-			Cs->handler->setup(Cs);
+			Cs->handler->setup(*this, Cs);
 }
 
 //	Descriptor sets are pushed from the textures_* / textures_uav arrays at draw and dispatch time, so

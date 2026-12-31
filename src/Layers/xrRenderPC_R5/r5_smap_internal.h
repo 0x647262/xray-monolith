@@ -179,8 +179,8 @@ struct R5MdiReplay
 		for (const VkDrawArgs& a : args)
 			sum_verts += a.countV;
 		RCache.RenderGroupVK(args.data(), n);
-		RCache.stat.r.s_static.verts += sum_verts;
-		RCache.stat.r.s_static.dips += n;
+		RCache.stat.shadow.s_static.verts += sum_verts;
+		RCache.stat.shadow.s_static.dips += n;
 		args.clear();
 	}
 	void finish() { flush(); }
@@ -258,7 +258,7 @@ inline void r5_replay_static_casters(CRender& R, const xr_vector<CachedStaticCas
 		{
 			run.bind_direct(D.E, D.iPass);
 			R.set_LOD(D.LOD);
-			D.V->Render(D.LOD);
+			D.V->Render(RCache, D.LOD, RImplementation.phase);
 		}
 		else
 			run.queued();

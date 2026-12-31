@@ -86,8 +86,8 @@ public:
 	virtual void set_color_base(u32 f) { r5_pp.color_base = f; }
 	virtual void set_color_gray(u32 f) { r5_pp.color_gray = f; }
 	virtual void set_color_add(const Fvector& f) { r5_pp.color_add = f; }
-	virtual u32 get_width();
-	virtual u32 get_height();
+	u32 get_width(CBackend&) override;
+	u32 get_height(CBackend&) override;
 	//	The colour-map arm (postprocess_cm.ps, s_grad0/s_grad1) is wired through;
 	//	the shipped .ppe set drives it (the anomaly/psy-effect set). State lives in
 	//	R5_PPParams above; the shader arm and texture binds live in

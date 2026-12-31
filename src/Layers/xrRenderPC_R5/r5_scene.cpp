@@ -114,7 +114,7 @@ bool CRender::render_frame_gate(R5RenderFrame& ctx)
 	//	carries zero planes, so testSphere_dirty returns TRUE for every sphere, the walk rejects nothing, offers every
 	//	visible-list entry to the backend each frame and starves the constant ring.
 	//	This is NOT a camera-frame split between scene and light rendering: Device.mView/mProject/mFullTransform are written
-	//	once per frame by CCameraManager::ApplyDevice, before device.cpp's "Matrices" block computes mFullTransform, and
+	//	once per frame by CCameraManager::ApplyDevice, before device.cpp's CommitCameraFrame() computes mFullTransform, and
 	//	nothing writes them again before or during CRender::Render(), so every read in this frame's render, cached or
 	//	direct, observes the same bytes. R4's light passes rebind mView/mProject at their own entry (R5's phase_accumulate
 	//	too); the rebind is redundant in both renderers. A cookie one-frame lag or campfire shadow wedge is therefore not
@@ -446,7 +446,7 @@ void CRender::render_gbuffer_hud_lods(R5RenderFrame& ctx)
 	{
 		R5_PHASE(R5P_hud);
 		const R5StatScope hud_scope(Device.Statistic->RenderDUMP_HUD);
-		CHudInitializer hud_xform(true);
+		CHudInitializer hud_xform(RCache, true);
 		rmNear();
 		m_in_hud = TRUE;
 		g_hud->Render_Last(this);
@@ -1288,4 +1288,20 @@ void CRender::Render()
 
 	render_frame_end(ctx);
 	render_phase_census();
+}
+
+extern bool use_reshade;
+extern void render_reshade_effects();
+
+void CRender::RenderMenu()
+{
+	// The world render below keeps its own top level scope
+	{
+		RENDER_SCOPE(ui_main_menu);
+		if (g_pGameLevel)
+			Calculate();
+		if (use_reshade)
+			render_reshade_effects();
+	}
+	Render();
 }

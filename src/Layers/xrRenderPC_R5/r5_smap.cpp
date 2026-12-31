@@ -128,7 +128,7 @@ void CRender::build_sun_xform(u32 cascade)
 	cull_xform_inv.invert(cull_xform);
 
 	//	R_sun.cpp: the fitted culling frustum (up to 9 planes: 4 light-cuboid sides, up to 4 view-ray edges, 1
-	//	near-clip), as R4's GMCascade.traverse culls against; testSphere_dirty handles an arbitrary plane count.
+	//	near-clip), as R4's cascade dsgraph.traverse culls against; testSphere_dirty handles an arbitrary plane count.
 	m_sun_frustum[cascade]._clear();
 	for (Fplane& p : cull_planes)
 		m_sun_frustum[cascade]._add(p);
@@ -254,7 +254,7 @@ void CRender::sun_cascade_collect(u32 c, R5CascadeWork& W) const
 	W.trav = SectorTraverseStats{};
 	W.frustums.reset(m_sectors.size());
 
-	//	Per-cascade sector traversal from pOutdoorSector with clipped frustums (R_sun.cpp's GMCascade.traverse),
+	//	Per-cascade sector traversal from pOutdoorSector with clipped frustums (R_sun.cpp's dsgraph.traverse),
 	//	options 0; see collect_sun_cascade's comment above its call for the vBase/xform choice.
 	struct VisitCount
 	{
@@ -378,7 +378,7 @@ struct SunSmapStats
 	u32 static_lod_hist[4] = {};
 	//	Sun-cascade flora census (report in report_sun_smap), separate from render_scene_static's own flora_*
 	//	counters: this walk is a different admission path (m_sun_castable) that also calls V->Render(LOD) on every
-	//	admitted MT_TREE_ST/MT_TREE_PM caster, incrementing the same RCache.stat.r.s_flora accumulator the rs_stats
+	//	admitted MT_TREE_ST/MT_TREE_PM caster, incrementing the same RCache.stat.shadow.s_flora accumulator the rs_stats
 	//	FLORA line reads, once per sun cascade a tree is admitted into. Summed across all cascades one call runs,
 	//	not reset per cascade, so the printed totals are this frame's whole-sun-pass flora contribution.
 	u32 flora_considered = 0;
@@ -434,10 +434,10 @@ void begin_sun_cascade(CRender& R, u32 c)
 const R5CascadeWork& collect_sun_cascade(CRender& R, u32 c, const Fvector& sun_cull_cop, SunSmapStats& S)
 {
 	//	Per-cascade portal traversal from pOutdoorSector with clipped frustums (R_sun.cpp's
-	//	`cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform)`) plus
+	//	`dsgraph.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform)`) plus
 	//	the static caster cull and resolve: all of it is sun_cascade_collect, pure CPU. vBase/mFullXFORM are
 	//	sun_cull_cop (not GetSunPosition(); see render_scene_smap)/m_sun_xform[c], R4's cull_COP/cull_xform counterparts;
-	//	options=0 as GMCascade is constructed: no HOM/SSA/FADE for the sun walk. A sector reached by the camera's
+	//	options=0 as the sun cascade graph is constructed: no HOM/SSA/FADE for the sun walk. A sector reached by the camera's
 	//	portal walk is not necessarily reached by the sun's (different seed, different frustum), so each cascade
 	//	carries its own R5_SectorFrustums. Either a worker already produced W (spawned at render_scene_static,
 	//	joined at the top of render_scene_smap) or it runs inline right here: the same function, so both modes produce
@@ -499,7 +499,7 @@ void draw_sun_cascade_static(CRender& R, const R5CascadeWork& W, SunSmapStats& S
 		{
 			run.bind_direct(D.E, D.iPass);
 			R.set_LOD(D.LOD);
-			D.V->Render(D.LOD);
+			D.V->Render(RCache, D.LOD, RImplementation.phase);
 		}
 		else
 			run.queued();
@@ -546,7 +546,7 @@ void draw_sun_cascade_translucent(CRender& R, u32& tsh_draws)
 			//	right before Render() below.
 			r5_vk_demand_touch_pass(t.e->passes[0]._get(), ssa,
 			    r5_vk_demand_flags_for(t.v, t.e), EVkDemandPath::SmapCasterTsh);
-			t.v->Render(LOD);
+			t.v->Render(RCache, LOD, RImplementation.phase);
 			++tsh_draws;
 		}
 	}
@@ -632,7 +632,7 @@ void report_sun_smap(const CRender& R, CTimer& smap_t, const SunSmapStats& S)
 		    R.Target->SmapCascadeSize(2));
 		//	Sun-cascade flora census, distinct from render_scene_static's 'VK flora:' line: this is one of three
 		//	admission paths (the camera walk, the sun cascades, the spot/point/rain walk) that feed the same
-		//	RCache.stat.r.s_flora accumulator the rs_stats FLORA line reads (V->Render(LOD), shared FTreeVisual.cpp),
+		//	s_flora accumulator the rs_stats FLORA line reads (V->Render(LOD), shared FTreeVisual.cpp),
 		//	so none is the flora total alone. All cascades this frame are summed into one line.
 		RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK flora sun-smap: %u considered, %u admitted | rejected - %u "
 		    "ssa-discard, %u no-element (summed over %u cascades)",
@@ -640,7 +640,7 @@ void report_sun_smap(const CRender& R, CTimer& smap_t, const SunSmapStats& S)
 		    S.flora_rej_no_element, (u32)R5_SMAP_CASCADES);
 		//	Same static population census as render_scene_static's 'VK static census:' line (r5_ssa_bucket, same bucket
 		//	edges and lod quartiles), for the other of the two independently implemented static-admission paths that
-		//	feed rs_stats' STATIC counter (RCache.stat.r.s_static): draw_sun_cascade_static's loop, gated by
+		//	feed rs_stats' STATIC counter (RCache.stat.shadow.s_static): draw_sun_cascade_static's loop, gated by
 		//	its own per-cascade frustum+SSA-fade test (r_dsgraph_insert_static), never the G-buffer walk's HOM/portal
 		//	machinery. Two separately ported admission tests feeding one counter is the leading candidate for a VK-only
 		//	population-mix shift; comparing this line's bucket shape with the G-buffer line's, frame to frame, confirms or
@@ -695,7 +695,7 @@ void CRender::render_scene_smap()
 	const u32 saved = phase;
 	phase = PHASE_SMAP;
 
-	//	R4's per-cascade portal walk (R_sun.cpp's `cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum,
+	//	R4's per-cascade portal walk (R_sun.cpp's `dsgraph.traverse(pOutdoorSector, cascade.cull_frustum,
 	//	cascade.cull_COP, cascade.cull_xform)`) seeds vBase with `cull_COP` = `cull_COP.mad(Device.vCameraPosition,
 	//	fuckingsun->direction, -tweak_COP_initial_offs)`, tweak_COP_initial_offs = 1200.f: a quantity built for this
 	//	cull test alone, computed fresh every render_forward call. It is not GetSunPosition()/L_pos
@@ -737,7 +737,7 @@ void CRender::render_scene_smap()
 
 		//	Actor, NPCs, mutants, physics props. R4 collects them into the same cascade graph the statics go into
 		//	(r__dsgraph_render.cpp r_dsgraph_capture_dynamic, called by R_sun.cpp render_sun_cascade's
-		//	`GMCascade.r_dsgraph_capture(false, true)`), so this runs inside the cascade's open scope under the
+		//	`dsgraph.r_dsgraph_capture(false, true)`), so this runs inside the cascade's open scope under the
 		//	cascade's own matrices, as the static walk above does.
 		const u32 dyn_draws_before = m_smap_dyn_draws;
 		//	Armed only for this call; see r5.h's m_smap_tsh_collect declaration for why spot/point smap must not inherit it.
@@ -786,12 +786,12 @@ void CRender::render_scene_smap()
 
 //	The dynamic half of the sun walk: actor, NPCs, mutants, physics props. R4's shape where R5 has the same part:
 //	the caster set is a spatial frustum query with the same type mask R4's cascade graph carries (r_sun_cascades.h
-//	builds GMCascade with doptions `STYPE_RENDERABLE + STYPE_RENDERABLESHADOW`, and r_dsgraph_capture_dynamic feeds
+//	builds the sun cascade graph with doptions `STYPE_RENDERABLE + STYPE_RENDERABLESHADOW`, and r_dsgraph_capture_dynamic feeds
 //	that as `i_doptions` into `g_SpatialSpace->q_frustum`); the class gate is R4's (r_dsgraph_capture_dynamic wraps
 //	the query in `if (psDeviceFlags.test(rsDrawDynamic))`); the per-object test is the cascade frustum against the
 //	spatial sphere, R4's `frustum.testSphere_dirty(spatial->spatial.sphere.P,...R)`; the draw goes through
 //	renderable_Render, not a private walk, because that call is where the game decides what a dynamic object
-//	contributes to a shadow pass. CActor::renderable_Render branches on `::Render->active_phase() == 0` and takes
+//	contributes to a shadow pass. CActor::renderable_Render branches on `DM->get_phase() == IRender_interface::PHASE_NORMAL` and takes
 //	the AllowActorShadow arm otherwise, which puts the first-person player's body, active item and attachments in
 //	the map; its own gate is `ps_actor_shadow_flags.test(1)` (the `r__actor_shadow` cvar) plus `get_generation()
 //	== GENERATION_R2`, and R5 reports R2 and a non-9.0 dx level, so the arm fires here with no renderer-side flag.

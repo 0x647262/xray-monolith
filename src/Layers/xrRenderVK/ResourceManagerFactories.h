@@ -61,7 +61,7 @@ Item* CreateRegistered(Registry& registry, xrCriticalSection& creationGuard, LPC
 	{
 		Item* item = xr_new<Item>();
 		item->dwFlags |= xr_resource_flagged::RF_REGISTERED;
-		item->dwReference.store(1, std::memory_order_relaxed);
+		item->ref_count.store(1, std::memory_order_relaxed);
 		registry.insert(mk_pair(item->set_name(Name), item));
 		return item;
 	}
@@ -143,7 +143,7 @@ List* FindOrRegisterList(xr_vector<List*>& lists, List& L)
 
 	List* lst = xr_new<List>(L);
 	lst->dwFlags |= xr_resource_flagged::RF_REGISTERED;
-	lst->dwReference.store(1, std::memory_order_relaxed);
+	lst->ref_count.store(1, std::memory_order_relaxed);
 	lists.push_back(lst);
 	return lst;
 }

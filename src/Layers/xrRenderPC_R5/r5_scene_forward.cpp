@@ -29,7 +29,7 @@ static void r5_draw_stashed(dxRender_Visual* v, ShaderElement* e, const Fmatrix&
 	RImplementation.apply_object(robj);
 	RImplementation.apply_lmaterial();
 	r5_vk_demand_touch_element0(e, ssa, r5_vk_demand_flags_for(v, e) | demand_flags, path);
-	v->Render(calcLOD(ssa, v->vis.sphere.R));
+	v->Render(RCache, calcLOD(ssa, v->vis.sphere.R), RImplementation.phase);
 }
 
 void CRender::render_scene_distort()
@@ -83,7 +83,7 @@ void CRender::render_scene_distort()
 			std::sort(s_distort_phase.begin(), s_distort_phase.end(), by_distSQ_desc);
 
 		const bool hud_phase = phase == 2;
-		CHudInitializer hud_xform(hud_phase);
+		CHudInitializer hud_xform(RCache, hud_phase);
 		if (hud_phase)
 			rmNear();
 		for (const DistortEntry* d : s_distort_phase)
@@ -175,7 +175,7 @@ void CRender::render_scene_water(bool ice)
 		//	replaces.
 		const float ssa = w.v->vis.sphere.R * w.v->vis.sphere.R / (w.distSQ + EPS);
 		r5_vk_demand_touch_element0(e, ssa, r5_vk_demand_flags_for(w.v, e), EVkDemandPath::Water);
-		w.v->Render(calcLOD(ssa, w.v->vis.sphere.R));
+		w.v->Render(RCache, calcLOD(ssa, w.v->vis.sphere.R), RImplementation.phase);
 	}
 	//	R4's drain ends with mapWater.clear(): after the Part-0 ice draw nothing is left for the water SSR,
 	//	the water blur/waves passes or the forward water slot.
@@ -240,7 +240,7 @@ void CRender::render_scene_emissive()
 			if (!any)
 				continue;
 
-			CHudInitializer hud_xform(hud_pass != 0);
+			CHudInitializer hud_xform(RCache, hud_pass != 0);
 			if (hud_pass)
 				rmNear();
 			for (const EmissiveEntry& em : m_emissive)
@@ -299,7 +299,7 @@ void CRender::render_scene_emissive()
 		if (!any)
 			continue;
 
-		CHudInitializer hud_xform(hud_pass != 0);
+		CHudInitializer hud_xform(RCache, hud_pass != 0);
 		if (hud_pass)
 			rmNear();
 		for (const EmissiveEntry& em : m_emissive)
@@ -339,18 +339,18 @@ static void r5_render_hud_ui3d()
 	R5_PHASE(R5P_ui3d);
 	if (g_hud->RenderActiveItemUIQuery())
 	{
-		CHudInitializer hud_xform(true);
+		CHudInitializer hud_xform(RCache, true);
 		RImplementation.rmNear();
 		g_hud->RenderActiveItemUI();
 		RImplementation.rmNormal();
 	}
 
 	//	The int overload, not the bool one: its switch maps 1 to SetHudMode and 2 to SetCamMode
-	//	(CHudInitializer::CHudInitializer(int)), and cam-attached UI needs mViewCam/mProjectCam. `2` is an
+	//	(CHudInitializer::CHudInitializer(CBackend&, int)), and cam-attached UI needs mViewCam/mProjectCam. `2` is an
 	//	exact match for int, so the bool ctor does not steal the call.
 	if (g_hud->RenderCamAttachedUIQuery())
 	{
-		CHudInitializer cam_xform(2);
+		CHudInitializer cam_xform(RCache, 2);
 		RImplementation.rmNear();
 		g_hud->RenderCamAttachedUI();
 		RImplementation.rmNormal();
@@ -405,7 +405,7 @@ static void r5_draw_forward_cam(const xr_vector<CRender::ForwardEntry>& forward)
 		if (f.cam) { any_cam = true; break; }
 	if (any_cam)
 	{
-		CHudInitializer cam_xform(2);
+		CHudInitializer cam_xform(RCache, 2);
 		RImplementation.rmNear();
 		for (const CRender::ForwardEntry& f : forward)
 		{
@@ -506,7 +506,7 @@ static void r5_replay_forward_bus_mask(const xr_vector<CRender::ForwardEntry>& f
 			}
 		if (hud_any)
 		{
-			CHudInitializer hud_xform(true);
+			CHudInitializer hud_xform(RCache, true);
 			RImplementation.rmNear();
 			r5_bus_mask_replay_forward_hud();
 			RImplementation.rmNormal();
@@ -589,7 +589,7 @@ void CRender::render_scene_forward()
 			}
 			continue;
 		}
-		CHudInitializer hud_xform(hud_pass != 0);
+		CHudInitializer hud_xform(RCache, hud_pass != 0);
 		if (hud_pass)
 			rmNear();
 		//	R4's render_forward slot: r_dsgraph_render_dynamic(1) (non-strict sub-loop), then fade_render(), then
@@ -658,7 +658,7 @@ void r5_render_cam_deferred()
 		          b.xform.transform_tiny(cb, b.v->vis.sphere.P);
 		          return ca.distance_to_sqr(Device.vCameraPosition) < cb.distance_to_sqr(Device.vCameraPosition);
 	          });
-	CHudInitializer cam_xform(2);
+	CHudInitializer cam_xform(RCache, 2);
 	RImplementation.rmNear();
 	for (const CRender::ForwardEntry& f : g_r5_cam_deferred)
 	{
@@ -748,7 +748,7 @@ void CRender::render_scope_hud()
 				//	touched per pass like the dynamic immediate site.
 				r5_vk_demand_touch_pass(s.e->passes[iPass]._get(), s.ssa,
 				    r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::ScopeHud);
-				s.v->Render(LOD);
+				s.v->Render(RCache, LOD, RImplementation.phase);
 			}
 		}
 		//	The HUD mask redraw tests EQUAL against the depth this list left, and the zwrite lens below puts world depth in
@@ -792,7 +792,7 @@ void CRender::render_ScopeSorted()
 	std::sort(m_scope_reticle.begin(), m_scope_reticle.end(),
 	          [](const ScopeLenseEntry& a, const ScopeLenseEntry& b) { return a.key > b.key; });
 
-	CHudInitializer initializer(true);
+	CHudInitializer initializer(RCache, true);
 	rmNear();
 	for (const ScopeLenseEntry& s : m_scope_reticle)
 	{
@@ -816,7 +816,7 @@ void CRender::render_hudfull(bool scope_fix)
 	{
 		std::sort(m_hud_mask.begin(), m_hud_mask.end(),
 		          [](const ScopeLenseEntry& a, const ScopeLenseEntry& b) { return a.key < b.key; });
-		CHudInitializer hud_xform(true);
+		CHudInitializer hud_xform(RCache, true);
 		rmNear();
 		for (const ScopeLenseEntry& s : m_hud_mask)
 		{
@@ -826,7 +826,7 @@ void CRender::render_hudfull(bool scope_fix)
 			apply_lmaterial();
 			//	No jitter here: R4's own override.
 			RCache.set_c("ssfx_jitter", 0.f, 0.f, 0.f, 0.f);
-			s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+			s.v->Render(RCache, calcLOD(s.ssa, s.v->vis.sphere.R), RImplementation.phase);
 		}
 		rmNormal();
 		RCache.set_xform_world(Fidentity);
@@ -851,7 +851,7 @@ void CRender::render_scope_fix(int phase)
 		return;
 	ShaderElement* e = &*shader->E[0];
 
-	CHudInitializer hud_xform(true);
+	CHudInitializer hud_xform(RCache, true);
 	rmNear();
 	for (const ScopeLenseEntry& s : m_scope_reticle)
 	{
@@ -868,7 +868,7 @@ void CRender::render_scope_fix(int phase)
 		apply_object(s.robj);
 		apply_lmaterial();
 		RCache.set_c("m_center", center.x, center.y, center.z, scale);
-		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+		s.v->Render(RCache, calcLOD(s.ssa, s.v->vis.sphere.R), RImplementation.phase);
 	}
 	rmNormal();
 	RCache.set_xform_world(Fidentity);
@@ -881,7 +881,7 @@ void CRender::render_afterupscaling()
 {
 	if (m_after_upscaling.empty())
 		return;
-	CHudInitializer hud_xform(true);
+	CHudInitializer hud_xform(RCache, true);
 	rmNear();
 	for (const ScopeLenseEntry& s : m_after_upscaling)
 	{
@@ -891,7 +891,7 @@ void CRender::render_afterupscaling()
 		apply_lmaterial();
 		RCache.set_c("ssfx_jitter", 0.f, 0.f, 0.f, 0.f);
 		r5_vk_demand_touch_element0(s.e, s.ssa, r5_vk_demand_flags_for(s.v, s.e) | vkDemandHUD, EVkDemandPath::Forward);
-		s.v->Render(calcLOD(s.ssa, s.v->vis.sphere.R));
+		s.v->Render(RCache, calcLOD(s.ssa, s.v->vis.sphere.R), RImplementation.phase);
 	}
 	rmNormal();
 	RCache.set_xform_world(Fidentity);

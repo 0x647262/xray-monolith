@@ -34,7 +34,7 @@ extern float r_dtex_range;
 //	(<=7) loop of multiplies and compares. Bucket 0 sits at the discard edge; each higher bucket
 //	doubles the screen-space area of the one below, so bucket 7 is >=128x the discard threshold (a big,
 //	close object). Shared by render_scene_static's G-buffer walk and render_scene_smap's sun-cascade
-//	static-caster loop (the two static-admission paths that both feed RCache.stat.r.s_static), so
+//	static-caster loop (the two static-admission paths that both feed RCache.stat.scene.s_static), so
 //	their census lines use identical edges and stay comparable.
 static inline u32 r5_ssa_bucket(float ssa, float ssaDiscard)
 {

@@ -166,7 +166,7 @@ void CRender::render_scene_lods()
 					    0, EVkDemandPath::Lods);
 					RCache.Render(D3DPT_TRIANGLELIST, vCurOffset, 0, 4 * p_count, 0, 2 * p_count);
 				}
-				RCache.stat.r.s_flora_lods.add(4 * p_count);
+				RCache.stat.scene.s_flora_lods.add(4 * p_count);
 				current += p_count;
 				vCurOffset += 4 * p_count;
 			}
@@ -883,7 +883,7 @@ void CRender::render_static_admit(R5StaticFrame& ctx)
 		//	draws). See the draw phase below.
 		u32 pass_issues = 0;
 		//	Bucket indices computed once (ssa/R do not vary per pass) and applied per push_back below (see r5_ssa_bucket),
-		//	because the census counts one push_back per real Render() call, matching RCache.stat.r.s_static.add. Only the
+		//	because the census counts one push_back per real Render() call, matching RCache.stat.scene.s_static.add. Only the
 		//	-dxdebug census reads them, so the computations are skipped otherwise; flora is not part of it.
 		const bool hist_on = !is_flora && RenderDebug::Enabled();
 		u32 hist_ssa_b = 0, hist_lod_b = 0;
@@ -1029,7 +1029,7 @@ void CRender::render_static_draw(R5StaticFrame& ctx)
 			//	flushed per run (flush_demand).
 			run_max_ssa = _max(run_max_ssa, d.ssa);
 			run_flags |= r5_vk_demand_flags_for(d.v, d.e);
-			d.v->Render(LOD);
+			d.v->Render(RCache, LOD, RImplementation.phase);
 		}
 		if (RenderDebug::Enabled())
 			ctx.t_render += ctx.prof.GetElapsed_ms_f();
@@ -1224,7 +1224,7 @@ void CRender::render_static_report_census(R5StaticFrame& ctx)
 		    ctx.flora_drawn, ctx.flora_rej_no_shader, ctx.flora_rej_ssa, ctx.flora_rej_no_element);
 		//	Static population census (VK-vs-DX vert/dip comparison): one increment per real Render() this walk's draw loop will
 		//	issue for an admitted static visual (the r5_ssa_bucket call site at m_flat_draws.push_back, the granularity
-		//	RCache.stat.r.s_static.add fires at), not per visual. r_ssaDISCARD and calcLOD's [0,1] output are R4-verbatim. A shift
+		//	RCache.stat.scene.s_static.add fires at), not per visual. r_ssaDISCARD and calcLOD's [0,1] output are R4-verbatim. A shift
 		//	toward the high-ssa/high-lod end between paired captures, with rs_stats STATIC verts/dip rising to match, is the
 		//	population-mix signature this census catches. DX has no per-object admission trace, so compare this histogram's
 		//	shape across VK runs, not byte-for-byte.

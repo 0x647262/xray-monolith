@@ -2733,7 +2733,7 @@ BOOL CRenderTarget::phase_ssfx_water_ssr()
 				RCache.set_c("m_previous", m_previous_wssr);
 			}
 			const float R = N.v->vis.sphere.R;
-			N.v->Render(calcLOD(R * R / (N.distSQ + EPS), R));
+			N.v->Render(RCache, calcLOD(R * R / (N.distSQ + EPS), R), RImplementation.phase);
 		}
 		RCache.reset_ViewportSizeOverride();
 	}

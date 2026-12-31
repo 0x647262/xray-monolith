@@ -463,9 +463,9 @@ void R5DebugRender::Render()
 		// HUD projection swap only: HUD lines share the camera view (as in dxDebugRender.cpp's Render()); only
 		// the projection changes.
 		RCache.set_xform_project(Device.mProjectHud);
-		::Render->rmNear();
+		::Render->rmNear(RCache);
 		FlushBatch(m_hud);
-		::Render->rmNormal();
+		::Render->rmNormal(RCache);
 		RCache.set_xform_project(Device.mProject);
 	}
 

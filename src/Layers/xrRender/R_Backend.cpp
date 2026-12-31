@@ -5,13 +5,18 @@
 #include "xrRender_console.h"
 #include "../../xrEngine/IRenderable.h"
 
+#if defined(USE_VK)
+ECORE_API CBackend RCache;
+#else
 CBackend& GetRCache()
 {
     return RImplementation.get_imm_command_list();
 }
+#endif
 
 void CBackend::apply_lmaterial()
 {
+#if !defined(USE_VK)
     bus_object.apply_static();
     // Only the material immediately following this object's setup keeps its
     // own hotness on surfaces that do not have a hot texture.
@@ -56,6 +61,7 @@ void CBackend::apply_lmaterial()
     hemi.set_neg_faces(o_hemi_cube[CROS_impl::CUBE_FACE_NEG_X],
                        o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Y],
                        o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Z]);
+#endif
 #endif
 }
 
@@ -120,6 +126,14 @@ void CBackend::OnDeviceCreate()
 {
 #if defined(USE_DX10) || defined(USE_DX11)
     const u32 current_context_id = context_id;
+#endif
+
+#if defined(USE_VK)
+    CreateQuadIB();
+
+    // streams
+    Vertex.Create();
+    Index.Create();
 #endif
 
 #ifdef USE_DX11

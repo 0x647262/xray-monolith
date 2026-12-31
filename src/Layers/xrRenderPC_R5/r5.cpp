@@ -56,8 +56,8 @@ R5_ShaderOptions& r5_o = RImplementation.o;
 //	stub_notransform_t.vs). Under borderless render-scale the swapchain is the monitor while Device is the vid_mode, so
 //	answering from the swapchain would lay the menu out in monitor pixels at twice the NDC it should occupy. R4 answers the same:
 //	its dwWidth/dwHeight is the bound RT (u_setrt), which at menu time is Device.dwWidth.
-u32 CRenderTargetR5::get_width() { return Device.dwWidth; }
-u32 CRenderTargetR5::get_height() { return Device.dwHeight; }
+u32 CRenderTargetR5::get_width(CBackend&) { return Device.dwWidth; }
+u32 CRenderTargetR5::get_height(CBackend&) { return Device.dwHeight; }
 
 //	The actor/camera post-process state: written by CCameraManager::ApplyDevice through CRenderTargetR5's setters (r5.h),
 //	read by CRenderTarget::phase_pp.
@@ -160,10 +160,10 @@ float r_dtex_range = 50.f;
 
 static class cl_parallax : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
 		float h = ps_r2_df_parallax_h;
-		RCache.set_c(C, h, -h / 2.f, 1.f / r_dtex_range, 1.f / r_dtex_range);
+		cmd_list.set_c(C, h, -h / 2.f, 1.f / r_dtex_range, 1.f / r_dtex_range);
 	}
 } binder_parallax;
 
@@ -174,7 +174,7 @@ static class cl_parallax : public R_constant_setup
 //	the backend (RCache.lod_constant) so set_Constants drops it with the table it belongs to, as R4's LOD.unmap() does.
 static class cl_LOD : public R_constant_setup
 {
-	virtual void setup(R_constant* C) { RCache.lod_constant = C; }
+	virtual void setup(CBackend& cmd_list, R_constant* C) { cmd_list.lod_constant = C; }
 } binder_LOD;
 
 //	R4's R_LOD::set_LOD(float) (R_Backend_LOD.cpp, same curve). Every walk that draws a leaf visual calls this immediately
@@ -192,42 +192,42 @@ void CRender::set_LOD(float LOD)
 
 static class cl_pos_decompress_params : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
 		float VertTan = -1.0f * tanf(deg2rad(Device.fFOV / 2.0f));
 		float HorzTan = - VertTan / Device.fASPECT;
 
-		RCache.set_c(C, HorzTan, VertTan, (2.0f * HorzTan) / (float)Device.dwWidth,
-		             (2.0f * VertTan) / (float)Device.dwHeight);
+		cmd_list.set_c(C, HorzTan, VertTan, (2.0f * HorzTan) / (float)Device.dwWidth,
+		               (2.0f * VertTan) / (float)Device.dwHeight);
 	}
 } binder_pos_decompress_params;
 
 static class cl_pos_decompress_params2 : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
-		RCache.set_c(C, (float)Device.dwWidth, (float)Device.dwHeight, 1.0f / (float)Device.dwWidth,
-		             1.0f / (float)Device.dwHeight);
+		cmd_list.set_c(C, (float)Device.dwWidth, (float)Device.dwHeight, 1.0f / (float)Device.dwWidth,
+		               1.0f / (float)Device.dwHeight);
 	}
 } binder_pos_decompress_params2;
 
 static class cl_water_intensity : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
 		CEnvDescriptor& E = *g_pGamePersistent->Environment().CurrentEnv;
 		float fValue = E.m_fWaterIntensity;
-		RCache.set_c(C, fValue, fValue, fValue, 0);
+		cmd_list.set_c(C, fValue, fValue, fValue, 0);
 	}
 } binder_water_intensity;
 
 static class cl_sun_shafts_intensity : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
 		CEnvDescriptor& E = *g_pGamePersistent->Environment().CurrentEnv;
 		float fValue = E.m_fSunShaftsIntensity;
-		RCache.set_c(C, fValue, fValue, fValue, 0);
+		cmd_list.set_c(C, fValue, fValue, fValue, 0);
 	}
 } binder_sun_shafts_intensity;
 
@@ -237,22 +237,22 @@ static class cl_alpha_ref : public R_constant_setup
 	//	R5's state decoder records the same token (tss_def.cpp's D3DRS_ALPHAREF case fills vkState::alpha_ref and set_States
 	//	seeds CBackend::alpha_ref from it on every applied state), so RCache.get_AlphaRef() is the live per-pass value. A constant
 	//	0.0f would make clip(res - 0) never discard, passing every low-alpha texel R4 discards.
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
-		RCache.set_c(C, float(RCache.get_AlphaRef()) / 255.0f);
+		cmd_list.set_c(C, float(cmd_list.get_AlphaRef()) / 255.0f);
 	}
 } binder_alpha_ref;
 
 static class cl_meatchunks_stuff : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
+	virtual void setup(CBackend& cmd_list, R_constant* C)
 	{
 		CEnvDescriptor& E = *g_pGamePersistent->Environment().CurrentEnv;
 		float fValue1 = E.m_fHemiVibrance;
 		float fValue2 = E.m_fHemiContrast;
 		float fValue3 = E.m_fWetSurfaces;
 
-		RCache.set_c(C, fValue1, fValue2, fValue3, 0);
+		cmd_list.set_c(C, fValue1, fValue2, fValue3, 0);
 	}
 } binder_meatchunks_stuff;
 
@@ -1249,7 +1249,7 @@ void CRender::Calculate()
 {
 	IRender_Target* T = getTarget();
 	const float fov_factor = _sqr(90.f / Device.fFOV);
-	g_fSCREEN = float(T->get_width() * T->get_height()) * fov_factor * (EPS_S + ps_r__LOD);
+	g_fSCREEN = float(T->get_width(RCache) * T->get_height(RCache)) * fov_factor * (EPS_S + ps_r__LOD);
 	r_ssaDISCARD = _sqr(ps_r__ssaDISCARD) / g_fSCREEN;
 	//	The LOD thresholds use R4's formula (R_calculate.cpp), so the substitution band scales with resolution as it does there.
 	r_ssaLOD_A = _sqr(ps_r2_ssaLOD_A / 3) / g_fSCREEN;

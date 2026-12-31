@@ -20,6 +20,7 @@
 #include "../xrRender/Shader.h"
 #include "../xrRender/R_Backend.h"
 #include "../xrRender/R_Backend_Runtime.h"
+#include "../xrRender/dxRenderDeviceRender.h"
 
 // g_dedicated_server, which the shared backend tests before touching the device
 #include "../../xrEngine/IGame_Persistent.h"
@@ -33,9 +34,6 @@
 #include "../xrRender/blenders/Blender.h"
 #include "../xrRender/blenders/Blender_CLSID.h"
 #include "../xrRender/xrRender_console.h"
-// r2-era constants (SE_R2_*, JITTER, named $user$ textures) the blenders and recorders reference;
-// API-free, so taken from R4's layer.
-#include "../xrRenderPC_R4/r2_types.h"
 // CModelPool, which the console dump commands name through RImplementation.
 // psystem.h first for the PS:: names its interface mentions (R4 stdafx.h).
 #include "../../xrParticles/psystem.h"
@@ -44,12 +42,15 @@
 // IRender_DetailModel, which the shared rain and thunderbolt renderers name without including it.
 #include "../xrRender/IRenderDetailModel.h"
 
-#define		R_R1	1
-#define		R_R2	2
-#define		R_R3	3
-#define		R_R4	4
-#define		R_R5	5
-#define		RENDER	R_R5
+#define R_R1 1
+#define R_R2 2
+#define R_R3 3
+#define R_R4 4
+#define R_R5 5
+#define RENDER R_R4
+#include "../xrRender/r2_types.h"
+#undef RENDER
+#define RENDER R_R5
 
 #include "../xrRenderVK/vkHW.h"
 

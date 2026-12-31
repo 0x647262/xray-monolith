@@ -21,7 +21,7 @@
 // the shared xrRender CSector/CPortal).
 #include "r5_sectors.h"
 
-//	The shared sun ray without r_sun_cascades.h, whose sun::cascade embeds R4's dsgraph manager.
+//	The shared sun ray without r_sun_cascades.h, which includes r__dsgraph_types.h and r__sector.h.
 #include "../xrRender/r_sun_ray.h"
 #include "../xrRender/R_sun_support.h"
 
@@ -1431,6 +1431,7 @@ public:
 
 	virtual void Calculate();
 	virtual void Render();
+	void RenderMenu() override;
 	// the level walk behind Render(); see the note on the definition
 	void render_scene_static();
 	//	Drains m_faded_portals (filled by render_scene_static's TraverseSectors call) into one back-to-front triangle-fan draw,
@@ -1544,10 +1545,15 @@ public:
 	//	Viewport depth-range modes, R4's fixed-viewport job done through the dynamic viewport (r5_vp_depth_* is read at every
 	//	draw). Near compresses the HUD into the front slice so the weapon cannot clip into world geometry; far pushes the skybox
 	//	behind everything.
-	virtual void rmNear();
-	virtual void rmFar();
-	virtual void rmNormal();
-	virtual u32 active_phase() { return phase; }
+	void rmNear();
+	void rmFar();
+	void rmNormal();
+	void rmNear(CBackend&) override { rmNear(); }
+	void rmFar(CBackend&) override { rmFar(); }
+	void rmNormal(CBackend&) override { rmNormal(); }
+	u32 phase = PHASE_NORMAL;
+	u32 get_phase() const override { return phase; }
+	CBackend& get_imm_command_list() override { return RCache; }
 	//	Captures the backbuffer into a named $user$ target. rtPDA is honoured unconditionally (the 3D PDA screen: CLevel::OnRender
 	//	draws it onto the backbuffer before the scene and samples it back as "$user$ui"). rtSVP is honoured because
 	//	CCameraManager::ApplyDevice overwrites Device.mProject/mFullTransform on an SVP frame before CRender::Render() builds its

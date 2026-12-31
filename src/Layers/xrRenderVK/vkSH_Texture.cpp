@@ -629,7 +629,7 @@ void CTexture::PostLoad()
 // stays legal. Once the queued Load() finishes, the first bind after it calls PostLoad(), which re-points
 // `bind` at the real apply_* handler and subsequent applies stop landing here (the same handoff as
 // CTexture::PostLoad in dx10SH_Texture.cpp).
-void CTexture::apply_load(u32 dwStage)
+void CTexture::apply_load(CBackend& cmd_list, u32 dwStage)
 {
 	if (!flags.bLoaded.load(std::memory_order_acquire))
 	{
@@ -651,11 +651,11 @@ void CTexture::apply_load(u32 dwStage)
 	{
 		// Not expected: Load()/PostLoad() always re-point bind away from apply_load once bLoaded is true.
 		// Same defensive fallback as the DX apply_load path.
-		apply_normal(dwStage);
+		apply_normal(cmd_list, dwStage);
 	}
 	else
 	{
-		bind(dwStage);
+		bind(cmd_list, dwStage);
 	}
 }
 
@@ -664,21 +664,21 @@ void CTexture::apply_load(u32 dwStage)
 //	recorded the binding before any apply_* delegate runs), so the stamp is at the top of each handler,
 //	ahead of every early return, so CResourceManager::EvictStalledTextures' age test (shared
 //	ResourceManager.cpp) reads "still bound this frame" the same way on both renderers.
-void CTexture::apply_normal(u32 dwStage)
+void CTexture::apply_normal(CBackend& cmd_list, u32 dwStage)
 {
 	//	bLoaded can clear after this delegate was installed: the reload arm of surface_get_for_bind_impl
 	//	clears it off the render thread and leaves `bind` alone. A texture with no load behind it goes
 	//	through apply_load, which owns the admission and retry gate.
 	if (!flags.bLoaded.load(std::memory_order_acquire))
 	{
-		apply_load(dwStage);
+		apply_load(cmd_list, dwStage);
 		return;
 	}
 	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 	(void)surface_get_for_bind();
 }
 
-void CTexture::apply_theora(u32)
+void CTexture::apply_theora(CBackend&, u32)
 {
 	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
@@ -708,7 +708,7 @@ void CTexture::apply_theora(u32)
 //	R4's CTexture::apply_avi (dx10SH_Texture.cpp) maps the DYNAMIC texture and memcpy's the decoded frame
 //	into it. R5 cannot map an image, so the frame goes into the same per-frame staging slice the theora
 //	path uses and the frame loop issues the copy at the next frame begin (see apply_theora).
-void CTexture::apply_avi(u32)
+void CTexture::apply_avi(CBackend&, u32)
 {
 	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
@@ -737,7 +737,7 @@ void CTexture::apply_avi(u32)
 //	(and the SRV). R5 needs no per-frame view: vkDraw.cpp resolves one from the VkImage when it writes the
 //	descriptor, so moving pSurface IS the rebind. Both renderers rely on set_Textures calling bind() only
 //	when the bound list changes: the UI and HUD alternate lists constantly, which drives the animation.
-void CTexture::apply_seq(u32)
+void CTexture::apply_seq(CBackend&, u32)
 {
 	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 
@@ -758,7 +758,7 @@ void CTexture::apply_seq(u32)
 	pSurface = seqDATA[frame_id];
 }
 
-void CTexture::apply_gif(u32)
+void CTexture::apply_gif(CBackend&, u32)
 {
 	dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
 

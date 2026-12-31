@@ -674,7 +674,7 @@ void run_walk(const xr_vector<R5BusMaskDraw>& list, list_style style, walk_kind 
 				continue;
 			RCache.bus_object.apply(d.obj);
 			RImplementation.set_LOD(d.lod);
-			d.v->Render(d.lod);
+			d.v->Render(RCache, d.lod, RImplementation.phase);
 			++draws;
 		}
 	}
@@ -876,7 +876,7 @@ void hidden_depth_pass(walk_kind walk, u32 layer)
 		RCache.set_States(derived_state(*P, mk_plain, dm_write));
 		RCache.bus_object.apply(d.obj);
 		RImplementation.set_LOD(d.lod);
-		d.v->Render(d.lod);
+		d.v->Render(RCache, d.lod, RImplementation.phase);
 		++draws;
 	}
 	g.stat_hidden += draws;
@@ -910,7 +910,7 @@ void hidden_redraw(walk_kind walk, u32 layer, CRT* target)
 			continue;
 		RCache.bus_object.apply(d.obj);
 		RImplementation.set_LOD(d.lod);
-		d.v->Render(d.lod);
+		d.v->Render(RCache, d.lod, RImplementation.phase);
 		++g.stat_hidden;
 	}
 }

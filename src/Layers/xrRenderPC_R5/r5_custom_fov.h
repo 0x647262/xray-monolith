@@ -13,7 +13,6 @@ class CCustomFOVInitializer
 	bool enabled;
 	bool near_depth;
 	Fmatrix saved_project;
-	Fmatrix saved_full;
 
 public:
 	explicit CCustomFOVInitializer(float fov, bool adjust_depth = false)
@@ -21,12 +20,10 @@ public:
 	{
 		if (!enabled) return;
 		saved_project = RCache.get_xform_project();
-		saved_full = Device.mFullTransform;
 		Fmatrix project;
 		project.build_projection(deg2rad(fov), Device.fASPECT, R_VIEWPORT_NEAR,
 			g_pGamePersistent->Environment().CurrentEnv->far_plane);
 		if (near_depth) RImplementation.rmNear();
-		Device.mFullTransform.mul(project, Device.mView);
 		RCache.set_xform_project(project);
 	}
 
@@ -34,7 +31,6 @@ public:
 	{
 		if (!enabled) return;
 		if (near_depth) RImplementation.rmNormal();
-		Device.mFullTransform = saved_full;
 		RCache.set_xform_project(saved_project);
 	}
 

@@ -93,6 +93,7 @@ CRT::CRT()
 	dwWidth = 0;
 	dwHeight = 0;
 	fmt = D3DFMT_UNKNOWN;
+	sampleCount = 1;
 	m_sample_count = 1;
 	m_use_uav = false;
 	m_mip_chain = false;
@@ -134,6 +135,7 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool u
 	fmt = f;
 	//	Remembered for reset_end(). The image is single-sampled (MSAA targets are not implemented), so SampleCount
 	//	is carried, not used. As in D3D11, only a single-sample target gets a mip chain.
+	sampleCount = SampleCount;
 	m_sample_count = SampleCount;
 	m_use_uav = useUAV;
 	m_mip_chain = mips && SampleCount <= 1;

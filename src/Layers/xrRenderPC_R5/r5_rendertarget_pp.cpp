@@ -1514,7 +1514,7 @@ static void r5_phase_fakescope(const ref_rt& dst, u32 chain, float w, float h)
 	//	eye_velocity mul(m_VP, ...) pair). The standard binders (Blender_Recorder_StandartBinding.cpp) upload the same
 	//	values: binder_screen_res (dwWidth, dwHeight, 1/dwWidth, 1/dwHeight);
 	//	binder_vp xforms.m_vp = mul(m_p, m_v), the same value as Device.mFullTransform (xrEngine/device.cpp:
-	//	mul(mProject, mView); CHudInitializer.cpp keeps mFullTransform synced to the active view/proj pair), the
+	//	mul(mProject, mView)), the
 	//	set_c("m_VP", Device.mFullTransform) idiom phase_sunshafts's set_common lambda uses.
 	RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);
 	RCache.set_c("m_VP", Device.mFullTransform);

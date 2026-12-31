@@ -2623,7 +2623,7 @@ void CRenderTarget::phase_wallmarks_level()
 			RCache.set_xform_world(w->xform);
 			RCache.set_Element(w->e);
 			const float R = w->v->vis.sphere.R;
-			w->v->Render(calcLOD(R * R / (w->distSQ + EPS), R));
+			w->v->Render(RCache, calcLOD(R * R / (w->distSQ + EPS), R), RImplementation.phase);
 		}
 	}
 	RCache.set_xform_world(Fidentity);
