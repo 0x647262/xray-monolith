@@ -49,7 +49,7 @@
 #include "../xrRenderVK/vkRenderTarget.h"
 #include "../xrRenderVK/vkLog.h"
 #include "../xrRenderVK/vkShaderCache.h" // VK_ShaderCache::StopRecipeWarm
-#include "r5_corpus_shader.h" // r5_shader_recipes_start_background
+#include "r5_corpus_shader.h" // r5_shader_recipes_run_for_load, r5_shader_recipes_start_background
 #include "r5_rendertarget.h"
 #include "r5_bus_mask.h"
 #include "r5_ui3d_atlas.h"
@@ -1838,6 +1838,10 @@ void CRender::level_Load(IReader* fs)
 	// Shaders. The names are "<shader>/<texture list>" pairs; entry 0 is
 	// reserved and left empty.
 	g_pGamePersistent->LoadTitle();
+	//	What earlier sessions compiled and the cache no longer holds (a renderer update, edited shader mods), rebuilt on
+	//	several threads before the load asks for it one shader at a time.
+	if (!g_dedicated_server)
+		r5_shader_recipes_run_for_load();
 	{
 		PROF_EVENT("R5::LevelShaders", PROF_CAT(Streaming));
 		IReader* chunk = fs->open_chunk(fsL_SHADERS);
@@ -1989,9 +1993,10 @@ void CRender::level_Load(IReader* fs)
 		//	every pipeline came from the cache file.
 		PipelineManagerVK.SaveDiskCache();
 		//	With the level's own shaders built, let the background thread compile
-		//	the ones earlier runs asked for that this compiler key has not got yet,
-		//	so their first use in play is a cache hit instead of a DXC compile on
-		//	the main thread. Stopped by level_Unload (and by compiler teardown).
+		//	the ones the load's own pass left out (define sets of the sessions
+		//	before last), so their first use in play is a cache hit instead of a
+		//	DXC compile on the main thread, and prune the cache directory.
+		//	Stopped by level_Unload (and by compiler teardown).
 		r5_shader_recipes_start_background();
 		//	From here a model created in play is warmed as it is created
 		//	(r5_prewarm_model, called by model_Create).

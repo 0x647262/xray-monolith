@@ -222,6 +222,11 @@ public:
     // rollback). One DedicatedOnly line reports what went.
     static void StartRecipeWarm(VK_RecipeCompileFn compile);
 
+    // The same rebuild run to the end before it returns, on the calling thread and up to `workers - 1` pool threads,
+    // for a level load. Only the define sets asked for in this session or the last one, and no prune. The background
+    // pass must not be running.
+    static void RunRecipeWarm(VK_RecipeCompileFn compile, u32 workers);
+
     // TRUE on the recipe thread, FALSE everywhere else. The compiler asks it to
     // tell a background replay from a request the game made.
     static bool OnRecipeThread();

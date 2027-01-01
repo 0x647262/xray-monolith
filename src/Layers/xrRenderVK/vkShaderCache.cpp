@@ -1103,7 +1103,7 @@ bool VK_ShaderCache::RecordRecipe(
 struct R5RecipeSelection
 {
     u32 known = 0;        // recipes in the store when the pass began
-    u32 staleSkipped = 0; // define set not asked for in the last R5_RECIPE_ACTIVE_SESSIONS: kept, not replayed
+    u32 staleSkipped = 0; // define set not asked for recently enough for this pass: kept, not replayed
     u32 expired = 0;      // define set not asked for in the last R5_RECIPE_EXPIRE_SESSIONS: dropped now
     u32 session = 0;
 };
@@ -1111,7 +1111,7 @@ struct R5RecipeSelection
 // Copy of the store, most recently asked-for first: those are the shaders the
 // game is likeliest to want next. Recipes of a define set the game has not asked
 // for lately are left out, and those of a long-abandoned one are dropped here.
-static void r5_recipes_snapshot(xr_vector<VK_ShaderRecipe>& out, R5RecipeSelection& selection)
+static void r5_recipes_snapshot(xr_vector<VK_ShaderRecipe>& out, u32 activeSessions, R5RecipeSelection& selection)
 {
     xr_vector<std::pair<u64, VK_ShaderRecipe>> ordered;
     {
@@ -1140,7 +1140,7 @@ static void r5_recipes_snapshot(xr_vector<VK_ShaderRecipe>& out, R5RecipeSelecti
             const u32 age = cached->second;
             if (age >= R5_RECIPE_EXPIRE_SESSIONS)
                 expired.push_back(kv.first);
-            else if (age >= R5_RECIPE_ACTIVE_SESSIONS)
+            else if (age >= activeSessions)
                 ++selection.staleSkipped;
             else
                 ordered.emplace_back(kv.second.seq, kv.second.recipe);
@@ -1431,64 +1431,102 @@ static void r5_prune_spv_cache()
 #endif
 }
 
-static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
+namespace
+{
+    // What one pass over the recipes did, shared by the threads that run it.
+    struct R5RecipeTally
+    {
+        std::atomic<u32> next{0}, visited{0}, cached{0}, compiled{0}, failed{0}, skipped{0}, transient{0}, unsupported{0};
+        std::atomic<u32> transientRun{0};
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> unusable{false}; // stopped by a run of Transient results
+    };
+}
+
+// Takes recipes off `list` until it ends, `cancel` is raised or the compiler proves unusable. Several threads may run
+// it on one list and tally. The calling thread counts as a recipe thread for as long as it is in here.
+static void r5_recipes_run(const xr_vector<VK_ShaderRecipe>& list, VK_RecipeCompileFn compile,
+    const std::atomic<bool>* cancel, R5RecipeTally& tally)
+{
+    // A compiler that cannot be used (no DXC instance for this thread, out of memory) fails
+    // every recipe the same way, and each attempt logs: stop after a short run of them.
+    // Unsupported results do not count: a compiler that declines one shader still compiles the rest.
+    static const u32 R5_RECIPE_TRANSIENT_RUN_LIMIT = 8;
+    const bool wasRecipeThread = s_onRecipeThread;
+    s_onRecipeThread = true;
+    while (!tally.cancelled.load(std::memory_order_relaxed) && !tally.unusable.load(std::memory_order_relaxed))
+    {
+        if (cancel && cancel->load(std::memory_order_acquire))
+        {
+            tally.cancelled.store(true, std::memory_order_relaxed);
+            break;
+        }
+        const u32 i = tally.next.fetch_add(1, std::memory_order_relaxed);
+        if (i >= list.size())
+            break;
+        const VK_RecipeResult result = compile(list[i]);
+        if (VK_RecipeResult::Aborted == result)
+        {
+            tally.cancelled.store(true, std::memory_order_relaxed);
+            break;
+        }
+        ++tally.visited;
+        switch (result)
+        {
+        case VK_RecipeResult::Cached: ++tally.cached; break;
+        case VK_RecipeResult::Compiled: ++tally.compiled; VK_ShaderCache::FlushManifestBatched(true); break;
+        case VK_RecipeResult::Failed: ++tally.failed; r5_recipes_drop(list[i].id); break;
+        case VK_RecipeResult::Transient: ++tally.transient; break;
+        case VK_RecipeResult::Unsupported: ++tally.unsupported; break;
+        default: ++tally.skipped; break;
+        }
+        if (VK_RecipeResult::Transient != result)
+            tally.transientRun.store(0, std::memory_order_relaxed);
+        else if (tally.transientRun.fetch_add(1, std::memory_order_relaxed) + 1 >= R5_RECIPE_TRANSIENT_RUN_LIMIT)
+            tally.unusable.store(true, std::memory_order_relaxed);
+    }
+    s_onRecipeThread = wasRecipeThread;
+}
+
+// One pass over the define sets asked for in the last `activeSessions` sessions, on the calling thread and up to
+// `workers - 1` pool threads. Returns FALSE when it stopped before the end of the list.
+static bool r5_recipe_pass(VK_RecipeCompileFn compile, u32 workers, u32 activeSessions, const std::atomic<bool>* cancel)
 {
     PROF_EVENT("VK::RecipePass", PROF_CAT(Rendering));
     CTimer wall;
     wall.Start();
     xr_vector<VK_ShaderRecipe> list;
     R5RecipeSelection selection;
-    r5_recipes_snapshot(list, selection);
+    r5_recipes_snapshot(list, activeSessions, selection);
 
-    u32 cached = 0, compiled = 0, failed = 0, skipped = 0, transient = 0, unsupported = 0, visited = 0;
-    bool cancelled = false;
-    bool abortedOnTransient = false;
-    // A compiler that cannot be used (no DXC instance for this thread, out of memory) fails
-    // every recipe the same way, and each attempt logs: stop after a short run of them.
-    // Unsupported results do not count: a compiler that declines one shader still compiles the rest.
-    u32 transientRun = 0;
-    static const u32 R5_RECIPE_TRANSIENT_RUN_LIMIT = 8;
-    for (const VK_ShaderRecipe& recipe : list)
+    R5RecipeTally tally;
+    const auto run = [&]() { r5_recipes_run(list, compile, cancel, tally); };
+    const u32 threads = std::max<u32>(1u, std::min<u32>(workers, u32(list.size())));
+    if (threads > 1)
     {
-        if (s_warm.cancel.load(std::memory_order_acquire))
-        {
-            cancelled = true;
-            break;
-        }
-        const VK_RecipeResult result = compile(recipe);
-        if (VK_RecipeResult::Aborted == result)
-        {
-            cancelled = true;
-            break;
-        }
-        ++visited;
-        transientRun = (VK_RecipeResult::Transient == result) ? transientRun + 1 : 0;
-        switch (result)
-        {
-        case VK_RecipeResult::Cached: ++cached; break;
-        case VK_RecipeResult::Compiled: ++compiled; VK_ShaderCache::FlushManifestBatched(true); break;
-        case VK_RecipeResult::Failed: ++failed; r5_recipes_drop(recipe.id); break;
-        case VK_RecipeResult::Transient: ++transient; break;
-        case VK_RecipeResult::Unsupported: ++unsupported; break;
-        default: ++skipped; break;
-        }
-        if (transientRun >= R5_RECIPE_TRANSIENT_RUN_LIMIT)
-        {
-            abortedOnTransient = true;
-            break;
-        }
+        xr_task_group group;
+        for (u32 w = 1; w < threads; ++w)
+            group.run(run);
+        run();
+        group.wait();
     }
+    else
+        run();
     VK_ShaderCache::FlushManifest(); // also writes the recipe file when drops or the session stamps changed it
 
+    const u32 cached = tally.cached, compiled = tally.compiled, failed = tally.failed, skipped = tally.skipped,
+        transient = tally.transient, unsupported = tally.unsupported, visited = tally.visited;
+    const bool cancelled = tally.cancelled;
+    const bool abortedOnTransient = tally.unusable;
     const bool partial = cancelled || abortedOnTransient;
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
         "VK recipes: session %u, %u known, %u skipped (define set not asked for in the last %u sessions), "
         "%u expired (not asked for in %u sessions, dropped); of the rest: %u already cached, %u compiled, "
         "%u failed (dropped), %u kept after a compiler or I/O failure, %u kept unsupported by this dxcompiler.dll "
-        "(needs DXC 1.9), %u skipped (source missing) in %.0f ms%s",
-        selection.session, selection.known, selection.staleSkipped, R5_RECIPE_ACTIVE_SESSIONS, selection.expired,
+        "(needs DXC 1.9), %u skipped (source missing) in %.0f ms on %u threads%s",
+        selection.session, selection.known, selection.staleSkipped, activeSessions, selection.expired,
         R5_RECIPE_EXPIRE_SESSIONS, cached, compiled, failed, transient, unsupported, skipped, wall.GetElapsed_ms_f(),
-        cancelled ? " (CANCELLED)" : (abortedOnTransient ? " (STOPPED: compiler unusable)" : ""));
+        threads, cancelled ? " (CANCELLED)" : (abortedOnTransient ? " (STOPPED: compiler unusable)" : ""));
     if (partial)
         RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
             "VK recipes: %s after %u of %u", cancelled ? "cancelled" : "stopped", visited, u32(list.size()));
@@ -1508,8 +1546,7 @@ static void r5_recipe_warm_pass(VK_RecipeCompileFn compile)
         unsupported, cancelled ? ", cancelled" : (abortedOnTransient ? ", stopped (compiler unusable)" : ""));
     PROF_MSG_C(buf, (transient || unsupported) ? 0xFFA500 : 0x66CC66);
 #endif
-    if (!partial)
-        r5_prune_spv_cache();
+    return !partial;
 }
 
 static void r5_recipe_worker(void*)
@@ -1530,7 +1567,8 @@ static void r5_recipe_worker(void*)
             s_warm.running = true;
             compile = s_warm.compile;
         }
-        r5_recipe_warm_pass(compile);
+        if (r5_recipe_pass(compile, 1, R5_RECIPE_ACTIVE_SESSIONS, &s_warm.cancel))
+            r5_prune_spv_cache();
         {
             std::lock_guard<std::mutex> lock(s_warm.m);
             s_warm.running = false;
@@ -1565,6 +1603,12 @@ void VK_ShaderCache::StartRecipeWarm(VK_RecipeCompileFn compile)
         s_warm.wantRun = true;
     }
     s_warm.cv.notify_all();
+}
+
+void VK_ShaderCache::RunRecipeWarm(VK_RecipeCompileFn compile, u32 workers)
+{
+    // This session's sets and the last one's: after a settings change, older variants can wait for the background pass.
+    r5_recipe_pass(compile, workers, 2, nullptr);
 }
 
 void VK_ShaderCache::StopRecipeWarm()

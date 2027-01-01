@@ -97,6 +97,10 @@ bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
 // VK_ShaderCache::StopRecipeWarm() before level teardown; compiler teardown stops it itself.
 void r5_shader_recipes_start_background();
 
+// The same replay for a level load: run to the end on up to 8 threads before it returns, and only the define sets
+// of this session and the last one. Call before the level asks for its shaders. A no-op without a loaded compiler.
+void r5_shader_recipes_run_for_load();
+
 // Attaches the engine's standard constant binders (CBlender_Compile::ApplyStandardMapping:
 // the static registry plus the per-renderer list registered through
 // CResourceManager::RegisterConstantSetup) to a table built by REFLECTION rather than

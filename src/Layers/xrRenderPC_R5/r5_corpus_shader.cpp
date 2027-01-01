@@ -293,6 +293,14 @@ static VK_RecipeResult r5_recipe_compile(const VK_ShaderRecipe& recipe)
 	return VK_RecipeResult::Failed;
 }
 
+void r5_shader_recipes_run_for_load()
+{
+	if (!ShaderCompilerVK.IsLoaded())
+		return;
+	VK_ShaderCache::RunRecipeWarm(&r5_recipe_compile, std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)));
+}
+
+
 void r5_shader_recipes_start_background()
 {
 	//	Never initialises the compiler: a level load that got here without one has
