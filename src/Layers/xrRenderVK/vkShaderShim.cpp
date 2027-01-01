@@ -1225,8 +1225,7 @@ static bool apply_strip_ps_target_at(R5_ShimSource& ss, size_t entryAt, size_t e
             return false;
         if (!r5_expr_is_pure(src, code, end, semi))
         {
-            static volatile LONG s_reported_impure_return = 0;
-            if (0 == ::InterlockedExchange(&s_reported_impure_return, 1))
+            if (R5_FIRST_TIME())
                 VK_SHIM_LOG(Error, MainAndDedicated, "VK Shim [%s]: depth-only caster PS return expression has a call/assignment/comment, "
                     "SV_Target left in place (compiling untouched)",
                     shaderName);
@@ -1415,8 +1414,7 @@ static bool apply_skin_bone_cbuffers(R5_ShimSource& ss, LPCSTR shaderName)
     // silently falls back to the per-draw path. Say so once.
     if (nested_seen && edits.empty())
     {
-        static volatile LONG s_reported_skin_depth = 0;
-        if (0 == ::InterlockedExchange(&s_reported_skin_depth, 1))
+        if (R5_FIRST_TIME())
             VK_SHIM_LOG(Info, MainAndDedicated, "VK Shim [%s]: sbones_array seen at non-zero brace depth - not wrapped as a cbuffer (silent fallback)", shaderName);
     }
 

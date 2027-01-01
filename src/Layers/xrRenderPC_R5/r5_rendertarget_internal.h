@@ -150,6 +150,10 @@ void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
 void r5_set_accum_recon_constants(const Fmatrix& inv_view);
 void r5_set_sampler(SimulatorStates& code, u32 slot, u32 filter,
 	u32 addr = D3DTADDRESS_CLAMP);
+//	One named sampler of a pass's bank: the filter for min and mag, the mip filter, the address mode of U and V.
+struct R5SampSpec { LPCSTR name; u32 min_mag; u32 mip; u32 addr; };
+//	Programs each sampler of `bank` that `table` reflects, at its reflected slot. Returns how many it programmed.
+u32 r5_prog_sampler_bank(const R_constant_table& table, SimulatorStates& code, const R5SampSpec* bank, u32 count);
 VkShaderModule r5_comp_compile(LPCSTR src, LPCSTR target, u32 stage,
 	VK_StageReflection& out, R_constant_table& table,
 	LPCSTR debug_name,

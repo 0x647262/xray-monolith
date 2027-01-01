@@ -89,7 +89,6 @@ struct D3D_TEXTURE2D_DESC
 	u32 Width = 0;
 	u32 Height = 0;
 	u32 MipLevels = 0;
-	u32 ArraySize = 0;
 };
 
 // --- primitive topology -----------------------------------------------------

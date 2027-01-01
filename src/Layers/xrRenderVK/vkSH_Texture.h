@@ -50,7 +50,7 @@ void r5_texture_tasks_stop_and_wait();
 // True while `t` has a load/reload task admitted (r5_texture_task_admit_load) that has not yet FINISHED,
 // covering both the window before a worker dequeues it and the window while a worker is inside Load().
 // CTexture::flags.bLoading alone misses the first half: Load() sets it only once a worker reaches it
-// (the entry guard of CTexture::Load in vkSH_Texture.cpp), not at admission. CTexture::Unload spins on
+// (the entry guard of CTexture::Load in vkSH_Texture.cpp), not at admission. CTexture::Unload waits on
 // this as it does on bLoading, so an Unload() landing anywhere in a task's admitted-but-not-finished
 // window (the per-frame stale-texture eviction sweep calls Unload() directly, with no stop/resume
 // bracket) cannot race the worker's Load() over pSurface/flags/pTheora/pAVI/gifPlayer/seqDATA.
@@ -66,6 +66,26 @@ bool r5_texture_task_pending(CTexture* t);
 // inside state that Load() itself updates.
 void r5_texture_wait_loading(CTexture* t, bool allow_inline_load = true);
 
+// A thread waiting for a load or a residency build sleeps through these instead of spinning. r5_texture_idle_signal is
+// called by every release of flags.bLoading, every load task admitted or released and every finished residency
+// build; anything else that can end such a wait must call it too.
+LONG r5_texture_idle_ticket();
+void r5_texture_idle_wait(LONG ticket); // returns at once if a signal came after `ticket` was read
+void r5_texture_idle_signal();
+
+template <class Done>
+inline void r5_texture_sleep_until(Done&& done)
+{
+	for (;;)
+	{
+		// Read before the check, so a signal that lands after the check is not lost.
+		const LONG ticket = r5_texture_idle_ticket();
+		if (done())
+			return;
+		r5_texture_idle_wait(ticket);
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Textures loaded on request (the sky cubes). Load(), also the level's bulk DeferredUpload pass, leaves the file
 // alone until a bind (apply_load), surface_get() or r5_texture_request_image asks for it. After an Unload() the
@@ -76,7 +96,8 @@ enum class R5TexImage : u8
 {
 	Ready,   // it has an image
 	Loading, // none yet; a load is under way or will be asked for again
-	Failed,  // the last load or image creation failed; it is retried after the backoff
+	Failed,  // the last load or image creation failed (retried after the backoff), or a loaded video or GIF has
+	         // no image (not retried)
 };
 // For an owner that shows something else until the image is there: call each frame while not Ready. Does not wait
 // for a loader thread. The loader reads the file and makes the image; a payload parked by another load is made into
@@ -151,7 +172,7 @@ ref_texture r5_bus_alias_texture(LPCSTR hlsl_name);
 // (missing file, malformed DDS, allocation failure); out_mem_usage is then left at 0.
 ID3DBaseTexture* r5_load_dds_explicit_skip(LPCSTR name, u32 skip, u32& out_mem_usage);
 
-// Residency status (vkResidency.cpp): the ORIGINAL top-level mip count `name`'s supported payload
+// Residency admission (vkResidency.cpp): the ORIGINAL top-level mip count `name`'s supported payload
 // declares, resolved by the same fallback rules as r5_load_dds and read by
 // VK_TextureRegistry::PeekDDSMips with no image creation. A content-sniffed PNG returns one;
 // missing/unreadable/mipless input also floors at one, matching CreateFromDDS's "nothing smaller to

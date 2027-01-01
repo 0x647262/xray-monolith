@@ -206,6 +206,17 @@ public:
 		m_open = FALSE;
 		m_zb_read = FALSE;
 		m_ro_denied_view = VK_NULL_HANDLE;
+		//	The targets may be destroyed next, and the allocator may hand their handle values out again.
+		for (u32 i = 0; i < 4; ++i)
+		{
+			m_rt[i] = VK_NULL_HANDLE;
+			m_color_formats[i] = VK_FORMAT_UNDEFINED;
+		}
+		m_zb = VK_NULL_HANDLE;
+		m_depth_format = VK_FORMAT_UNDEFINED;
+		for (VkImage& image : m_bound)
+			image = VK_NULL_HANDLE;
+		m_color_count = 0;
 		++m_generation;
 		m_label_open = FALSE;
 		m_run_count = 0;

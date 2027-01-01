@@ -18,10 +18,34 @@
 #include <mutex>
 #include <unordered_map>
 
+//	Calls fn(word_index, opcode, instr_words) for each instruction after the 5-word header until fn returns false. Every
+//	instruction handed to fn lies wholly inside the stream. False when one does not, or claims no words: the stream is
+//	malformed and nothing past that point is read.
+template <class Fn>
+static bool r5_spv_walk(const void* spv, size_t spv_size, Fn&& fn)
+{
+	// Header is 5 words (20 bytes); anything shorter cannot hold one instruction.
+	if (!spv || spv_size < 20)
+		return true;
+	const u32* words = (const u32*)spv;
+	const size_t total = spv_size / 4;
+	size_t i = 5;   // skip magic, version, generator, bound, schema
+	while (i < total)
+	{
+		const u32 instr_words = words[i] >> 16;
+		if (0 == instr_words || instr_words > total - i)
+			return false;
+		if (!fn(i, words[i] & 0xFFFFu, instr_words))
+			break;
+		i += instr_words;
+	}
+	return true;
+}
+
 // ---------------------------------------------------------------------------
 // Raw SPIR-V word-stream scan for OpKill/OpTerminateInvocation/OpDemoteToHelperInvocation(EXT) plus a
-// BuiltIn FragDepth decoration: can this module ever discard a fragment or write its depth? Not a general
-// SPIR-V walker: only the header layout and the opcode/decoration forms this decision needs.
+// BuiltIn FragDepth decoration: can this module ever discard a fragment or write its depth? Not a SPIR-V
+// parser: only the opcode/decoration forms this decision needs.
 //
 // A depth-only smap scope binds zero colour attachments, so a pixel shader that never discards and never
 // writes depth has no observable effect there and its stage can be dropped (the "return 0" shadow
@@ -33,32 +57,18 @@
 // in vkPipeline.cpp and asks the omit-or-keep question.
 static bool r5_spirv_has_discard(const void* spv, size_t spv_size)
 {
-	// Header is 5 words (20 bytes); anything shorter cannot hold one instruction.
-	if (!spv || spv_size < 20)
-		return false;
-
 	const u32* words = (const u32*)spv;
-	const size_t word_count_total = spv_size / 4;
-	size_t i = 5;   // skip magic, version, generator, bound, schema
-	while (i < word_count_total)
-	{
-		const u32 op_word = words[i];
-		const u32 opcode = op_word & 0xFFFFu;
-		const u32 instr_words = op_word >> 16;
-		if (0 == instr_words)
-			break;   // malformed stream - stop rather than loop forever
-		if (252 == opcode ||    // SpvOpKill
-		    4416 == opcode ||   // SpvOpTerminateInvocation
-		    5380 == opcode)     // SpvOpDemoteToHelperInvocation(EXT)
-			return true;
+	bool found = false;
+	r5_spv_walk(spv, spv_size, [&](size_t i, u32 opcode, u32 instr_words) {
 		// SpvOpDecorate <target> BuiltIn FragDepth: words are [op|count, target, decoration, builtin].
 		// Decoration 11 = BuiltIn, built-in 22 = FragDepth.
-		if (71 == opcode && instr_words >= 4 && i + 3 < word_count_total &&
-		    11 == words[i + 2] && 22 == words[i + 3])
-			return true;
-		i += instr_words;
-	}
-	return false;
+		found = 252 == opcode ||    // SpvOpKill
+		    4416 == opcode ||       // SpvOpTerminateInvocation
+		    5380 == opcode ||       // SpvOpDemoteToHelperInvocation(EXT)
+		    (71 == opcode && instr_words >= 4 && 11 == words[i + 2] && 22 == words[i + 3]);
+		return !found;
+	});
+	return found;
 }
 
 // What a module does with per-primitive shading rate. `declares` is true when it needs the
@@ -78,73 +88,51 @@ static R5ShadingRateUse r5_spirv_shading_rate_use(const void* spv, size_t spv_si
 	constexpr u32 k_builtin_shading_rate = 4444;
 
 	R5ShadingRateUse use;
-	if (!spv || spv_size < 20)
-		return use;
-
 	const u32* words = (const u32*)spv;
-	const size_t word_count_total = spv_size / 4;
-	size_t i = 5;   // past the header
-	while (i < word_count_total)
-	{
-		const u32 opcode = words[i] & 0xFFFFu;
-		const u32 instr_words = words[i] >> 16;
-		if (0 == instr_words)
-			break;
+	r5_spv_walk(spv, spv_size, [&](size_t i, u32 opcode, u32 instr_words) {
 		// SpvOpCapability <capability>.
-		if (17 == opcode && instr_words >= 2 && i + 1 < word_count_total &&
-		    k_capability_fragment_shading_rate == words[i + 1])
+		if (17 == opcode && instr_words >= 2 && k_capability_fragment_shading_rate == words[i + 1])
 			use.declares = true;
-		const u32 builtin = r5_spirv_decorated_builtin(words + i, word_count_total - i);
+		const u32 builtin = r5_spirv_decorated_builtin(words + i, instr_words);
 		if (k_builtin_primitive_shading_rate == builtin)
 			use.declares = use.writes = true;
 		else if (k_builtin_shading_rate == builtin)
 			use.declares = true;
-		i += instr_words;
-	}
+		return true;
+	});
 	return use;
 }
 
 // The stage this module declares, read out of its own OpEntryPoint. Read from the words rather than passed
 // in because CreateShaderModule is the single funnel every stage arrives through and its callers (the
 // shared shader traits, R5's create_shader_vk family, the fluid/output-grade/render-target embedded
-// shaders) share no parameter that could carry it. Same walk shape and non-general-walker caveat as
+// shaders) share no parameter that could carry it. Same non-general-walker caveat as
 // r5_spirv_has_discard.
 // "n/a" when no OpEntryPoint is reachable: a truncated or malformed stream, which is what
 // VUID-VkShaderModuleCreateInfo-pCode-08740 reports, so the absence is the finding and must not read as a
 // stage.
 static LPCSTR r5_spirv_stage_name(const void* spv, size_t spv_size)
 {
-	if (!spv || spv_size < 20)
-		return "n/a";
-
 	const u32* words = (const u32*)spv;
-	const size_t word_count_total = spv_size / 4;
-	size_t i = 5;   // skip magic, version, generator, bound, schema
-	while (i < word_count_total)
-	{
-		const u32 op_word = words[i];
-		const u32 opcode = op_word & 0xFFFFu;
-		const u32 instr_words = op_word >> 16;
-		if (0 == instr_words)
-			break;   // malformed stream: stop rather than loop forever
+	LPCSTR stage = "n/a";
+	r5_spv_walk(spv, spv_size, [&](size_t i, u32 opcode, u32 instr_words) {
 		// SpvOpEntryPoint. Word 1 is the execution model; entry points are declared before any function
 		// body, so the first one found is this module's stage.
-		if (15 == opcode && instr_words >= 2 && i + 1 < word_count_total)
+		if (15 != opcode || instr_words < 2)
+			return true;
+		switch (words[i + 1])
 		{
-			switch (words[i + 1])
-			{
-			case 0: return "vertex";
-			case 1: return "tess_control";
-			case 2: return "tess_eval";
-			case 3: return "geometry";
-			case 4: return "fragment";
-			case 5: return "compute";
-			default: return "other";
-			}
+		case 0: stage = "vertex"; break;
+		case 1: stage = "tess_control"; break;
+		case 2: stage = "tess_eval"; break;
+		case 3: stage = "geometry"; break;
+		case 4: stage = "fragment"; break;
+		case 5: stage = "compute"; break;
+		default: stage = "other"; break;
 		}
-		i += instr_words;
-	}
-	return "n/a";
+		return false;
+	});
+	return stage;
 }
 
 // Colour output locations a fragment module writes, from its own words: bit L set = an Output-class
@@ -158,26 +146,8 @@ static LPCSTR r5_spirv_stage_name(const void* spv, size_t spv_size)
 static u32 r5_spirv_fragment_outputs(const void* spv, size_t spv_size)
 {
 	constexpr u32 k_unknown = ~0u;
-	if (!spv || spv_size < 20)
-		return k_unknown;
 	const u32* words = (const u32*)spv;
-	const size_t total = spv_size / 4;
-
-	// Walks every instruction; fn(index, opcode, instr_words) returns false to stop.
-	auto walk = [&](auto&& fn) -> bool
-	{
-		size_t i = 5;
-		while (i < total)
-		{
-			const u32 instr_words = words[i] >> 16;
-			if (0 == instr_words || instr_words > total - i)
-				return false; // malformed
-			if (!fn(i, words[i] & 0xFFFFu, instr_words))
-				return true;
-			i += instr_words;
-		}
-		return true;
-	};
+	auto walk = [&](auto&& fn) { return r5_spv_walk(spv, spv_size, fn); };
 
 	// Execution model of the first entry point: 4 = Fragment.
 	u32 exec_model = ~0u;
@@ -699,8 +669,7 @@ void VK_HW::NoteShaderOrigin(const void* spv, size_t spv_size, LPCSTR name, cons
 		return;
 	if (!r5_fxc_available())
 	{
-		static volatile LONG s_reported_no_fxc = 0;
-		if (0 == ::InterlockedExchange(&s_reported_no_fxc, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 				"VK FXC link: d3dcompiler_47.dll is not available - pixel inputs keep DXC's declaration-order "
 				"Locations (D3D11 links by register, so a few particle and tree pairs differ). Reported once");
@@ -1294,8 +1263,7 @@ VkShaderModule VK_HW::CreatePatchedFragment(VkShaderModule producer, VkShaderMod
 	if (VK_SUCCESS != res)
 	{
 		//	The pipeline builds with the unpatched module instead: say so once, not per pipeline.
-		static volatile LONG s_reported_patch_failed = 0;
-		if (0 == ::InterlockedExchange(&s_reported_patch_failed, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 				"VK fragment patch: vkCreateShaderModule refused the patched fragment module "
 				"(VkResult %d, fill mask 0x%X, padded %d, colour outputs stripped %d) - building with the "

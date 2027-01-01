@@ -104,6 +104,8 @@ namespace
 	bool g_pipeline_tried = false, g_pipeline_ready = false;
 
 	ref_rt g_rt_scratch;
+	//	The size the scratch could not be created at, 0 when none: that size is not tried or reported again.
+	u32 g_scratch_failed_w = 0, g_scratch_failed_h = 0;
 	STextureList g_tex_list;
 
 	// One-shot lazy compile: on any failure grading stays dropped for the process's life, not retried per frame.
@@ -279,6 +281,8 @@ void r5_output_grade_apply()
 	// Destroy+recreate on a size mismatch: name-keyed render-target creation alone returns the stale entry.
 	if (!g_rt_scratch || !g_rt_scratch->pRT || g_rt_scratch->dwWidth != w || g_rt_scratch->dwHeight != h)
 	{
+		if (w == g_scratch_failed_w && h == g_scratch_failed_h)
+			return;
 		g_rt_scratch.destroy();
 		//	The $user$ prefix is load-bearing: the texture loader skips the disk path only for $user$/"$null" names;
 		//		any other name reaches the file loader, fails, and CTexture substitutes its not-existing-texture stand-in,
@@ -286,9 +290,12 @@ void r5_output_grade_apply()
 		g_rt_scratch.create("$user$output_grade_scratch", w, h, D3DFMT_A8R8G8B8);
 		if (!g_rt_scratch || !g_rt_scratch->pRT)
 		{
-			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK output grade: scratch target unavailable, post-UI gamma grading dropped this frame");
+			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK output grade: scratch target unavailable, post-UI gamma grading off until the output size changes");
+			g_scratch_failed_w = w;
+			g_scratch_failed_h = h;
 			return;
 		}
+		g_scratch_failed_w = g_scratch_failed_h = 0;
 	}
 	VkImage scratch = RenderTargetsVK.ImageOf((VkImageView)g_rt_scratch->pRT);
 	if (VK_NULL_HANDLE == scratch)
@@ -363,6 +370,7 @@ void r5_output_grade_release_scratch()
 {
 	g_tex_list.clear();
 	g_rt_scratch.destroy();
+	g_scratch_failed_w = g_scratch_failed_h = 0;
 }
 
 void r5_output_grade_shutdown()

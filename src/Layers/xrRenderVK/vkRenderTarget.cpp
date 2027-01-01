@@ -89,8 +89,7 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	if (0 == width || 0 == height || VK_FORMAT_UNDEFINED == format)
 	{
 		r5_note_hard_failure("VK RT: bad create params");
-		static volatile LONG s_reported_bad_params = 0;
-		if (0 == ::InterlockedExchange(&s_reported_bad_params, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: bad create params for '%s' (%ux%u fmt %u)", debug_name, width, height, format);
 		return VK_NULL_HANDLE;
@@ -159,8 +158,7 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	if (VK_SUCCESS != vmaCreateImage(HWVK.vma_allocator, &ici, &aci, &rec.image, &rec.alloc, nullptr))
 	{
 		r5_note_hard_failure("VK RT: vmaCreateImage");
-		static volatile LONG s_reported_vma_image = 0;
-		if (0 == ::InterlockedExchange(&s_reported_vma_image, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: vmaCreateImage failed for '%s' (%ux%u fmt %u)", debug_name, width, height, format);
 		return VK_NULL_HANDLE;
@@ -178,8 +176,7 @@ VkImageView VK_RenderTargets::Create(LPCSTR debug_name, u32 width, u32 height, V
 	if (VK_SUCCESS != vkCreateImageView(HWVK.device, &vci, nullptr, &rec.view))
 	{
 		r5_note_hard_failure("VK RT: vkCreateImageView");
-		static volatile LONG s_reported_image_view = 0;
-		if (0 == ::InterlockedExchange(&s_reported_image_view, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: vkCreateImageView failed for '%s'", debug_name);
 		vmaDestroyImage(HWVK.vma_allocator, rec.image, rec.alloc);
@@ -352,8 +349,7 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 	if (VK_SUCCESS != vmaCreateImage(HWVK.vma_allocator, &ici, &aci, &rec.image, &rec.alloc, nullptr))
 	{
 		r5_note_hard_failure("VK RT: vmaCreateImage (3D)");
-		static volatile LONG s_reported_vma_image_3d = 0;
-		if (0 == ::InterlockedExchange(&s_reported_vma_image_3d, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: vmaCreateImage failed for 3D '%s' (%ux%ux%u fmt %u)",
 			    debug_name, width, height, depth, format);
@@ -376,8 +372,7 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 	if (VK_SUCCESS != vkCreateImageView(HWVK.device, &vci, nullptr, &rec.view))
 	{
 		r5_note_hard_failure("VK RT: vkCreateImageView (3D attachment)");
-		static volatile LONG s_reported_layered_view = 0;
-		if (0 == ::InterlockedExchange(&s_reported_layered_view, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: layered attachment view failed for '%s'", debug_name);
 		vmaDestroyImage(HWVK.vma_allocator, rec.image, rec.alloc);
@@ -392,8 +387,7 @@ VkImageView VK_RenderTargets::Create3D(LPCSTR debug_name, u32 width, u32 height,
 	if (VK_SUCCESS != vkCreateImageView(HWVK.device, &sci, nullptr, &rec.sampled_view))
 	{
 		r5_note_hard_failure("VK RT: vkCreateImageView (3D sample)");
-		static volatile LONG s_reported_volume_view = 0;
-		if (0 == ::InterlockedExchange(&s_reported_volume_view, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: volume sample view failed for '%s'", debug_name);
 		vkDestroyImageView(HWVK.device, rec.view, nullptr);
@@ -478,8 +472,7 @@ void VK_RenderTargets::InitialTransition(VkImage image, VkFormat format, VkImage
 	else
 	{
 		r5_note_hard_failure("VK RT: upload submit (initial transition)");
-		static volatile LONG s_reported_transition_submit = 0;
-		if (0 == ::InterlockedExchange(&s_reported_transition_submit, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK RT: initial transition submit failed for image %p fmt %u - initial transition skipped",
 			    (void*)image, format);
@@ -573,22 +566,9 @@ void VK_RenderTargets::CollectGarbage(BOOL force)
 	vk_reap_retired(m_retired, VK_RetireGate(false), [](Retired& r) { FreeRetired(r); });
 }
 
-void VK_RenderTargets::Stats(u32& live, u64& live_bytes, u32& retired, u64& retired_bytes) const
-{
-	xrCriticalSectionGuard guard(m_guard);
-	live = u32(m_records.size());
-	live_bytes = 0;
-	for (const auto& kv : m_records)
-		live_bytes += kv.second.alloc_bytes;
-	retired = u32(m_retired.size());
-	retired_bytes = 0;
-	for (const Retired& r : m_retired)
-		retired_bytes += r.alloc_bytes;
-}
-
 // Retirement snapshot for the reset-memory record: retire_min/retire_max are the smallest/largest
 // Retired::stamp.frame observed, not a byte size; see the declaration (vkRenderTarget.h) for the
-// zero-vs-no-retiree contract. One m_guard scope covers both walks, the same population Stats() sums.
+// zero-vs-no-retiree contract. One m_guard scope covers both walks.
 VK_RenderTargets::MemorySnapshot VK_RenderTargets::SnapshotMemory() const
 {
 	MemorySnapshot snap;
@@ -764,12 +744,11 @@ BOOL VK_RenderTargets::EnableDepthReadRest(VkImageView view)
 	if (!refused)
 	{
 		VK_UploadBatchScope span;
-		VkImageLayout moved = layout;
 		if (span.valid())
 		{
 			VkImageMemoryBarrier2 b;
 			if (r5_transition_barrier(b, image, format, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL,
-			                          moved, read_stages, mips))
+			                          layout, read_stages, mips))
 				r5_record_barriers(span.cmd(), &b, 1);
 			if (!span.SubmitAsync(nullptr))
 				refused = "the layout move could not be submitted";

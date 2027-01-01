@@ -91,6 +91,35 @@ bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u3
 	return result != 0;
 }
 
+//	R4's per-item admission in r__dsgraph_render.cpp, after its broad-phase q_frustum. R4 runs HOM first; here the four
+//	gates are ordered cheap-first (sector-null, the O(1) reached-sector hash lookup, the per-sector frustum loop) with the
+//	HOM probe last, since it is the only one that is not a hash lookup or a few plane tests. Admission is still the AND of
+//	the same four conditions, so the admitted set is identical; hom_dynamic_visible() also caches the survivors' verdicts
+//	across frames.
+CRender::SpatialAdmit CRender::spatial_admit(ISpatial* spatial, u32& hom_tests, u32& hom_rasters)
+{
+	CSector_R5* sector = static_cast<CSector_R5*>(spatial->spatial.sector);
+	if (!sector)
+		return SpatialAdmit::NoSector;
+	const xr_vector<CFrustum>* reached = m_camera_sector_frustums.frustums_of(sector);
+	if (!reached)
+		return SpatialAdmit::Unreached;
+	bool in_frustum = false;
+	for (const CFrustum& fr : *reached)
+	{
+		if (fr.testSphere_dirty(spatial->spatial.sphere.P, spatial->spatial.sphere.R))
+		{
+			in_frustum = true;
+			break;
+		}
+	}
+	if (!in_frustum)
+		return SpatialAdmit::Frustum;
+	return hom_dynamic_visible(spatial, spatial->spatial.sphere, hom_tests, hom_rasters)
+		       ? SpatialAdmit::Admitted
+		       : SpatialAdmit::Occluded;
+}
+
 void CRender::render_scene_dynamic()
 {
 	if (!g_SpatialSpace || !psDeviceFlags.test(rsDrawDynamic))
@@ -122,13 +151,9 @@ void CRender::render_scene_dynamic()
 			if (CROS_impl* R = (CROS_impl*)next->renderable_ROS())
 				R->update(next);
 
-	//	Sector-presence + camera-visible-sector + per-sector-frustum + HOM admission refinement, as R4's per-item loop in
-	//	r__dsgraph_render.cpp (after its broad-phase q_frustum). render_scene_dynamic only runs in the normal phase
-	//	(shadow casters use render_smap_dynamic), so R4's `i_mask[fl_normal]` HOM gate is always true here. R4 runs HOM
-	//	first; here the four gates are reordered cheap-first (sector-null, the O(1) reached-sector hash lookup, the
-	//	per-sector frustum loop) with the HOM probe last, since it is the only one that is not a hash lookup or a few
-	//	plane tests. Admission is still the AND of the same four conditions, so the admitted set is identical;
-	//	hom_dynamic_visible() also caches the survivors' verdicts across frames.
+	//	Sector-presence + camera-visible-sector + per-sector-frustum + HOM admission (spatial_admit).
+	//	render_scene_dynamic only runs in the normal phase (shadow casters use render_smap_dynamic), so R4's
+	//	`i_mask[fl_normal]` HOM gate is always true here.
 	u32 dyn_no_sector = 0, dyn_unreached = 0, dyn_occluded = 0, dyn_frustum = 0, dyn_drawn = 0, dyn_far = 0;
 	u32 dyn_hom_tests = 0, dyn_hom_rasters = 0;
 	const R5FullDetail full_detail = r5_full_detail_latch();
@@ -146,39 +171,26 @@ void CRender::render_scene_dynamic()
 			continue;
 		}
 
-		CSector_R5* sector = static_cast<CSector_R5*>(s->spatial.sector);
-		if (!sector)
+		switch (spatial_admit(s.get(), dyn_hom_tests, dyn_hom_rasters))
 		{
+		case SpatialAdmit::NoSector:
 			++dyn_no_sector;
 			continue;
-		}
-		const xr_vector<CFrustum>* reached = m_camera_sector_frustums.frustums_of(sector);
-		if (!reached)
-		{
+		case SpatialAdmit::Unreached:
 			++dyn_unreached;
 			continue;
-		}
-		bool admitted = false;
-		for (const CFrustum& fr : *reached)
-		{
-			if (fr.testSphere_dirty(s->spatial.sphere.P, s->spatial.sphere.R))
-			{
-				admitted = true;
-				break;
-			}
-		}
-		if (!admitted)
-		{
+		case SpatialAdmit::Frustum:
 			++dyn_frustum;
 			continue;
-		}
-		//	An object on a mask layer draws into the layer target with no depth test, so occlusion culling
-		//	must not drop it (R4's HOM exemption, r_dsgraph_insert_dynamic).
-		if (!hom_dynamic_visible(s.get(), s->spatial.sphere, dyn_hom_tests, dyn_hom_rasters) &&
-		    !r5_bus_mask_layer_bypass(r))
-		{
+		case SpatialAdmit::Occluded:
+			//	An object on a mask layer draws into the layer target with no depth test, so occlusion culling
+			//	must not drop it (R4's HOM exemption, r_dsgraph_insert_dynamic).
+			if (r5_bus_mask_layer_bypass(r))
+				break;
 			++dyn_occluded;
 			continue;
+		case SpatialAdmit::Admitted:
+			break;
 		}
 
 		set_Object(r);
@@ -357,12 +369,11 @@ void CRender::render_scene_particles_gbuffer()
 	//	reference, survives across frames.
 	g_SpatialSpace->q_frustum(m_scene_particles_scratch, ISpatial_DB::O_ORDERED, STYPE_PARTICLE, ViewBase);
 
-	//	Same admission refinement as render_scene_dynamic, applied once here before routing (r5_route_particle_item) so both
-	//	the immediate scene-phase draw and the forward stash only see admitted particles. R4 files STYPE_PARTICLE through the
-	//	same r__dsgraph_render.cpp per-item loop as STYPE_RENDERABLE. One spatial entry per particle EFFECT object (this
-	//	loop's `s`), never per individual particle. Same cheap-first order (sector-null, reached-sector lookup, frustum
-	//	loop, then the cached HOM probe): a rain/water-splash burst can put thousands of STYPE_PARTICLE spatials through
-	//	the query in one frame, so most of the HOM-probe saving lands here.
+	//	Same admission as render_scene_dynamic (spatial_admit), applied once here before routing (r5_route_particle_item) so
+	//	both the immediate scene-phase draw and the forward stash only see admitted particles. R4 files STYPE_PARTICLE through
+	//	the same r__dsgraph_render.cpp per-item loop as STYPE_RENDERABLE. One spatial entry per particle EFFECT object (this
+	//	loop's `s`), never per individual particle. The cheap-first order pays here: a rain/water-splash burst can put
+	//	thousands of STYPE_PARTICLE spatials through the query in one frame, so most of the HOM-probe saving lands here.
 	u32 part_no_sector = 0, part_unreached = 0, part_occluded = 0, part_frustum = 0, part_routed = 0, part_far = 0;
 	u32 part_hom_tests = 0, part_hom_rasters = 0;
 	const R5FullDetail full_detail = r5_full_detail_latch();
@@ -383,36 +394,22 @@ void CRender::render_scene_particles_gbuffer()
 		if (!V)
 			continue;
 
-		CSector_R5* sector = static_cast<CSector_R5*>(s->spatial.sector);
-		if (!sector)
+		switch (spatial_admit(s.get(), part_hom_tests, part_hom_rasters))
 		{
+		case SpatialAdmit::NoSector:
 			++part_no_sector;
 			continue;
-		}
-		const xr_vector<CFrustum>* reached = m_camera_sector_frustums.frustums_of(sector);
-		if (!reached)
-		{
+		case SpatialAdmit::Unreached:
 			++part_unreached;
 			continue;
-		}
-		bool admitted = false;
-		for (const CFrustum& fr : *reached)
-		{
-			if (fr.testSphere_dirty(s->spatial.sphere.P, s->spatial.sphere.R))
-			{
-				admitted = true;
-				break;
-			}
-		}
-		if (!admitted)
-		{
+		case SpatialAdmit::Frustum:
 			++part_frustum;
 			continue;
-		}
-		if (!hom_dynamic_visible(s.get(), s->spatial.sphere, part_hom_tests, part_hom_rasters))
-		{
+		case SpatialAdmit::Occluded:
 			++part_occluded;
 			continue;
+		case SpatialAdmit::Admitted:
+			break;
 		}
 
 		++part_routed;

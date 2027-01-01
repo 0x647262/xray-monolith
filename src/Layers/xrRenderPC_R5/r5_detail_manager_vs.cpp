@@ -71,12 +71,12 @@ constexpr size_t kSlotSortMinSlots = 16;
 //	reads only the list's own records, never the blades. The buckets span the farthest finite slot actually listed rather
 //	than a fixed radius, so any r__detail_radius gets the full spread. NaN or non-positive distances land in bucket 0;
 //	non-finite large distances clamp to the farthest bucket.
-static void r5_bucket_sort_slots_front_to_back(const VisibleSlotList& vis, xr_vector<VisibleSlot>& out)
+static void r5_bucket_sort_slots_front_to_back(const VisibleSlotList& vis, xr_vector<VisibleSlot>& out,
+                                               xr_vector<float>& dist)
 {
 	const xr_vector<VisibleSlotList::Listed>& listed = vis.listed();
 
 	//	One square root per slot, used by both passes below.
-	static xr_vector<float> dist;
 	dist.clear();
 	float max_d = 1.f;
 	for (const VisibleSlotList::Listed& slot : listed)
@@ -164,18 +164,6 @@ void CDetailManager::hw_Load_Shaders()
 
 	R_constant_table* T0 = detail_ctable(S, 0);
 	R_constant_table* T1 = detail_ctable(S, 1);
-	if (T0)
-	{
-		hwc_consts = T0->get("consts");
-		hwc_wave = T0->get("wave");
-		hwc_wind = T0->get("dir2D");
-	}
-	if (T1)
-	{
-		hwc_s_consts = T1->get("consts");
-		hwc_s_xform = T1->get("xform");
-	}
-
 		// Checked at load rather than first draw: if details\set reflects none of these, no detail
 		// object's shader will either, and the log says so before missing grass is blamed on the
 		// geometry.
@@ -187,11 +175,12 @@ void CDetailManager::hw_Load_Shaders()
 		    T0 ? "still (E[1])" : "wave (E[0])");
 	}
 	if (RenderDebug::Enabled())
+	{
+		auto state = [](R_constant_table* T, LPCSTR name) { return T && T->get(name) ? "ok" : "MISSING"; };
 		RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 			"[DETAILS] details\\set constants - wave(consts %s, wave %s, dir2D %s), still(consts %s, xform %s)",
-		    hwc_consts ? "ok" : "MISSING", hwc_wave ? "ok" : "MISSING",
-		    hwc_wind ? "ok" : "MISSING",
-		    hwc_s_consts ? "ok" : "MISSING", hwc_s_xform ? "ok" : "MISSING");
+		    state(T0, "consts"), state(T0, "wave"), state(T0, "dir2D"), state(T1, "consts"), state(T1, "xform"));
+	}
 
 	//	The blades reach a detail shader through `detail_buffer` alone: draw_detail_object draws no pass that does not
 	//	declare it, so the vertex shader of each such pass is named here, once.
@@ -335,6 +324,8 @@ void CDetailManager::hw_Render(light* L)
 	params[1] = {consts, wave.div(PI_MUL_2), dir2, prev_wave.div(PI_MUL_2), m_detail_prev_dir2, 2, 0};
 
 	// Still
+	//	wave and prev_wave are Wave1's, already divided by PI_MUL_2; div works in place, so they are divided a second
+	//	time here. Deliberate: the dx10 twin does the same, and the sway has to match.
 	consts.set(scale, scale, scale, 1.f);
 	params[2] = {consts, wave.div(PI_MUL_2), dir2, prev_wave.div(PI_MUL_2), m_detail_prev_dir2, 0, 1};
 
@@ -443,7 +434,6 @@ DetailDumpNames& detail_dump_names()
 struct DetailDumpProbe
 {
 	float t_dump = 0.f; // milliseconds in the dumps, preparation included
-	u32 dump_batches = 0;
 	u32 last_report_ms = 0;
 	u64 submit_ticks = 0;
 	u32 items = 0;
@@ -483,16 +473,17 @@ ICF bool detail_blade_visible(const DetailBladeCull& cull, const Fvector& pos, f
 }
 
 //	Texture demand of the blades of one listed slot. See prepare_detail_dump for when the stamp is taken.
-float detail_slot_ssa(const CDetail& Object, float distance, float max_scale)
+float detail_slot_ssa(const CDetail& Object, float dist_sq, float max_scale)
 {
-	if (distance <= 0.f)
+	if (dist_sq <= 0.f)
 		return 0.f;
 	const float r = Object.bv_sphere.R * max_scale;
-	return (r * r) / distance;
+	return (r * r) / dist_sq;
 }
 
 //	Stamps the demand of every listed object, from the slot records alone.
-void stamp_detail_demand(const CDetailManager::DetailVec& objects, const CDetailManager::vis_list& list, u32 lod_id)
+void stamp_detail_demand(const CDetailManager::DetailVec& objects, const CDetailManager::vis_list& list, u32 lod_id,
+                         const shared_str& detail_buffer)
 {
 	for (u32 O = 0; O < objects.size(); ++O)
 	{
@@ -502,13 +493,18 @@ void stamp_detail_demand(const CDetailManager::DetailVec& objects, const CDetail
 		if (!E || vis.empty())
 			continue;
 		float max_ssa = 0.f;
-		size_t i = 0;
-		for (const VisibleSlot& slot : vis)
-			max_ssa = _max(max_ssa, detail_slot_ssa(*Object, slot.distance, vis.listed()[i++].max_scale));
+		for (const VisibleSlotList::Listed& slot : vis.listed())
+			max_ssa = _max(max_ssa, detail_slot_ssa(*Object, slot.dist_sq, slot.max_scale));
 		if (max_ssa <= 0.f)
 			continue;
 		for (u32 iPass = 0; iPass < E->passes.size(); ++iPass)
-			r5_vk_demand_touch_pass(E->passes[iPass]._get(), max_ssa, 0, EVkDemandPath::Details);
+		{
+			SPass* const pass = E->passes[iPass]._get();
+			R_constant_table* T = pass->constants._get();
+			//	draw_detail_object draws no other pass.
+			if (T && T->get(detail_buffer))
+				r5_vk_demand_touch_pass(pass, max_ssa, 0, EVkDemandPath::Details);
+		}
 	}
 }
 
@@ -520,7 +516,7 @@ struct InstanceRun
 struct GatherChunk
 {
 	u32 object;
-	u32 slot_begin, slot_end; // indices into sorted_slots, inside the object's own stretch of it
+	u32 slot_begin, slot_end; // indices into gather_slots, inside the object's own stretch of it
 	u32 out_offset; // first element of this chunk's slice of the output
 	u32 blades; // blades of its slots: the size of the slice
 	u32 written; // result of a shadow pass: the blades it kept, from out_offset
@@ -544,7 +540,8 @@ struct DetailGatherScratch
 	xr_vector<GatherChunk> chunks;
 	//	Every instanced object's visible slots, one stretch per object, in the order its blades are gathered: nearest first
 	//	in the scene pass, the listing order in a shadow pass. Filled before any worker starts and only read by them.
-	xr_vector<VisibleSlot> sorted_slots;
+	xr_vector<VisibleSlot> gather_slots;
+	xr_vector<float> slot_dist; // the front-to-back sort's eye distance per slot
 };
 
 //	Where a shadow pass stages its blades before they are copied to the ring. One for every dump: each is done with it
@@ -562,7 +559,7 @@ void cut_detail_chunks(DetailGatherScratch& scratch, u32 object, u32 slot_begin,
 	u32 blades = 0;
 	for (u32 slot_index = slot_begin; slot_index < slot_end;)
 	{
-		blades += scratch.sorted_slots[slot_index].count;
+		blades += scratch.gather_slots[slot_index].count;
 		++slot_index;
 		if (blades >= k_gather_chunk_blades || slot_index == slot_end)
 		{
@@ -576,13 +573,13 @@ void cut_detail_chunks(DetailGatherScratch& scratch, u32 object, u32 slot_begin,
 
 //	Lists every instanced object's visible slots and cuts them into chunks. Returns the blades listed.
 u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager::vis_list& list, u32 lod_id,
-                       bool smap_phase, shared_str& detail_buffer, DetailGatherScratch& scratch)
+                       bool sort_by_distance, shared_str& detail_buffer, DetailGatherScratch& scratch)
 {
-	xr_vector<VisibleSlot>& sorted_slots = scratch.sorted_slots;
+	xr_vector<VisibleSlot>& gather_slots = scratch.gather_slots;
 
 	scratch.runs.assign(objects.size(), InstanceRun{0, 0});
 	scratch.chunks.clear();
-	sorted_slots.clear();
+	gather_slots.clear();
 
 	u32 total_blades = 0;
 	for (u32 O = 0; O < objects.size(); ++O)
@@ -601,13 +598,13 @@ u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager:
 		if (!instanced)
 			continue;
 
-		const u32 slot_begin = u32(sorted_slots.size());
+		const u32 slot_begin = u32(gather_slots.size());
 		//	Only the scene pass orders by distance: a shadow pass has no early-z to feed, and its blades are the same set.
-		if (!smap_phase && size_t(vis.end() - vis.begin()) >= kSlotSortMinSlots)
-			r5_bucket_sort_slots_front_to_back(vis, sorted_slots);
+		if (sort_by_distance && size_t(vis.end() - vis.begin()) >= kSlotSortMinSlots)
+			r5_bucket_sort_slots_front_to_back(vis, gather_slots, scratch.slot_dist);
 		else
-			sorted_slots.insert(sorted_slots.end(), vis.begin(), vis.end());
-		cut_detail_chunks(scratch, O, slot_begin, u32(sorted_slots.size()), total_blades);
+			gather_slots.insert(gather_slots.end(), vis.begin(), vis.end());
+		cut_detail_chunks(scratch, O, slot_begin, u32(gather_slots.size()), total_blades);
 	}
 	return total_blades;
 }
@@ -615,7 +612,7 @@ u32 plan_detail_gather(const CDetailManager::DetailVec& objects, CDetailManager:
 //	What a chunk is gathered from and into; read-only while workers run.
 struct DetailGatherJob
 {
-	const VisibleSlot* sorted_slots = nullptr;
+	const VisibleSlot* gather_slots = nullptr;
 	InstanceData* out = nullptr;
 	DetailBladeCull cull{}; // shadow passes only
 };
@@ -626,7 +623,7 @@ void copy_detail_chunk(const DetailGatherJob& job, GatherChunk& c)
 	InstanceData* out = job.out + c.out_offset;
 	for (u32 s = c.slot_begin; s < c.slot_end; ++s)
 	{
-		const VisibleSlot& slot = job.sorted_slots[s];
+		const VisibleSlot& slot = job.gather_slots[s];
 		memcpy(out, slot.data, size_t(slot.count) * sizeof(InstanceData));
 		out += slot.count;
 	}
@@ -641,7 +638,7 @@ void filter_detail_chunk(const DetailGatherJob& job, GatherChunk& c)
 	InstanceData* out = first;
 	for (u32 s = c.slot_begin; s < c.slot_end; ++s)
 	{
-		const VisibleSlot& slot = job.sorted_slots[s];
+		const VisibleSlot& slot = job.gather_slots[s];
 		for (u32 i = 0; i < slot.count; ++i)
 		{
 			const InstanceData& blade = slot.data[i];
@@ -775,7 +772,7 @@ void filter_detail_instances(const CDetailManager::DetailVec& objects, CDetailMa
                              const DetailBladeCull& cull, DetailDumpNames& names, DetailGatherScratch& scratch,
                              DetailInstanceBlock& block)
 {
-	const u32 total_blades = plan_detail_gather(objects, list, lod_id, true, names.detail_buffer, scratch);
+	const u32 total_blades = plan_detail_gather(objects, list, lod_id, false, names.detail_buffer, scratch);
 
 	static DetailStaging staging;
 	if (total_blades > staging.capacity)
@@ -784,7 +781,7 @@ void filter_detail_instances(const CDetailManager::DetailVec& objects, CDetailMa
 		staging.blades.reset(new InstanceData[staging.capacity]);
 	}
 
-	const DetailGatherJob job{scratch.sorted_slots.data(), staging.blades.get(), cull};
+	const DetailGatherJob job{scratch.gather_slots.data(), staging.blades.get(), cull};
 	run_detail_gather(job, scratch.chunks, total_blades, filter_detail_chunk);
 
 	u32 total_written = 0;
@@ -881,7 +878,7 @@ DetailAsyncFill& detail_async_fill()
 void copy_detail_instances(const CDetailManager::DetailVec& objects, CDetailManager::vis_list& list, u32 lod_id,
                            DetailDumpNames& names, DetailGatherScratch& scratch, DetailInstanceBlock& block, bool async)
 {
-	const u32 total_blades = plan_detail_gather(objects, list, lod_id, false, names.detail_buffer, scratch);
+	const u32 total_blades = plan_detail_gather(objects, list, lod_id, true, names.detail_buffer, scratch);
 	if (!total_blades)
 		return;
 	void* rows = ConstantRingVK.Alloc(VkDeviceSize(total_blades) * sizeof(InstanceData), block.offset, block.buffer);
@@ -899,7 +896,7 @@ void copy_detail_instances(const CDetailManager::DetailVec& objects, CDetailMana
 		run.count += c.blades;
 	}
 
-	const DetailGatherJob job{scratch.sorted_slots.data(), (InstanceData*)rows};
+	const DetailGatherJob job{scratch.gather_slots.data(), (InstanceData*)rows};
 	if (async && block.buffer == ConstantRingVK.buffer)
 		detail_async_fill().add(job, scratch, total_blades);
 	else
@@ -945,7 +942,6 @@ ICF void submit_detail_draw(DetailDumpDraw& dump, u32 blades, u32 verts_per_blad
 		const u32 cp = dump.smap_phase ? 1u : 0u;
 		s_detail_census.instances[cp][dump.var_id] += blades;
 		++s_detail_census.batches[cp];
-		++dump.probe.dump_batches;
 		dump.probe.items += blades;
 		++dump.probe.batches;
 	}
@@ -1101,8 +1097,8 @@ void report_detail_dump(const CDetailManager& dm, DetailDumpProbe& probe)
 {
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
 	    "VK details: %u batches in %.2f ms, %.1f us per batch | validation %s",
-	    probe.dump_batches, probe.t_dump,
-	    probe.dump_batches ? probe.t_dump * 1000.f / float(probe.dump_batches) : 0.f,
+	    probe.batches, probe.t_dump,
+	    probe.batches ? probe.t_dump * 1000.f / float(probe.batches) : 0.f,
 	    RenderDebug::ValidationEnabled() ? "ON - figures are void" : "off");
 
 			//	The gather/submit/fill split. 'gather' is the shared UpdateVisibleM+cache_Update walk
@@ -1128,7 +1124,6 @@ void report_detail_dump(const CDetailManager& dm, DetailDumpProbe& probe)
 	report_detail_pool(dm);
 
 	probe.t_dump = 0.f;
-	probe.dump_batches = 0;
 	probe.submit_ticks = 0;
 	probe.items = 0;
 	probe.batches = 0;
@@ -1180,13 +1175,13 @@ void prepare_detail_dump(CDetailManager& dm, DetailDump& dump, bool async)
 		//	here: before clear_detail_dump drops the visible list when grass shadows are off, which the
 		//	scene pass would otherwise find empty. The three dumps of a frame (wave0, wave1, still)
 		//	each see their own (var_id, lod_id) element and list, so every blade is stamped once. The
-		//	shadow passes draw the same blades and add no demand. VisibleSlot::distance is already
-		//	squared, so the size proxy has the `radius^2 / distSQ` shape of every other demand site.
+		//	shadow passes draw the same blades and add no demand. Listed::dist_sq is this frame's
+		//	squared distance, so the size proxy has the `radius^2 / distSQ` shape of every other demand site.
 		//	The size is taken from every listed blade, drawn or not. The blades of one listed slot share
 		//	the distance and (R * s)^2 / d is monotonic in |s|, so the slot's largest |scale|, recorded
 		//	with the list, gives the maximum of its blades.
 	if (RImplementation.phase == CRender::PHASE_NORMAL && RImplementation.has_details() && psDeviceFlags.is(rsDetails))
-		stamp_detail_demand(dm.objects, list, lod_id);
+		stamp_detail_demand(dm.objects, list, lod_id, detail_dump_names().detail_buffer);
 
 	static DetailGatherScratch s_scratch[3];
 	dump.scratch = &s_scratch[var_id];
@@ -1227,10 +1222,11 @@ void draw_detail_dump(CDetailManager& dm, const DetailDump& dump)
 //	Empties the dump's visible lists after its last draw. The gather keeps its own copy of the slot records.
 void clear_detail_dump(CDetailManager& dm, const DetailDump& dump)
 {
-	// KD: we must not clear vis on r2 since we want details shadows
+	//	The lists stay while a later pass may draw shadows from them: with ssfx grass shadows on, and in a shadow pass
+	//	with grass shadows enabled.
 	if (ps_ssfx_grass_shadows.x > 0)
 		return;
-	if (psDeviceFlags2.test(rsGrassShadow) && RImplementation.PHASE_NORMAL != RImplementation.phase)
+	if (psDeviceFlags2.test(rsGrassShadow) && CRender::PHASE_NORMAL != RImplementation.phase)
 		return;
 	for (VisibleSlotList& vis : dm.m_visibles[dump.params.var_id])
 		if (!vis.empty())

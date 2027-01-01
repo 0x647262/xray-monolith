@@ -230,9 +230,11 @@ VK_SamplerDesc r5_canon_sampler_desc(u32 binding)
     return d;
 }
 
-VkDescriptorSetLayout VK_SamplerCache::CanonLayout()
+VkDescriptorSetLayout VK_SamplerCache::CanonLayout(VkResult* out_result)
 {
     xrCriticalSectionGuard guard(m_canon_guard);
+    if (out_result)
+        *out_result = VK_SUCCESS;
     if (VK_NULL_HANDLE != m_canon_layout)
         return m_canon_layout;
 
@@ -250,11 +252,13 @@ VkDescriptorSetLayout VK_SamplerCache::CanonLayout()
     ci.bindingCount = R5_CANON_SAMPLER_COUNT;
     ci.pBindings = bindings;
     VkDescriptorSetLayout layout = VK_NULL_HANDLE;
-    if (VK_SUCCESS != vkCreateDescriptorSetLayout(HWVK.device, &ci, nullptr, &layout))
+    const VkResult res = vkCreateDescriptorSetLayout(HWVK.device, &ci, nullptr, &layout);
+    if (VK_SUCCESS != res)
     {
+        if (out_result)
+            *out_result = res;
         r5_note_hard_failure("VK canon set: vkCreateDescriptorSetLayout");
-        static volatile LONG s_reported = 0;
-        if (0 == ::InterlockedExchange(&s_reported, 1))
+        if (R5_FIRST_TIME())
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
                 "VK canon set: vkCreateDescriptorSetLayout failed - graphics pipelines cannot be built");
         return VK_NULL_HANDLE;
@@ -513,9 +517,14 @@ VkSampler VK_SamplerCache::GetOrCreate(const VK_SamplerDesc& desc)
     VkSampler sampler = VK_NULL_HANDLE;
     if (vkCreateSampler(HWVK.device, &sci, nullptr, &sampler) != VK_SUCCESS)
     {
-        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: vkCreateSampler failed");
+        if (!m_create_failure_logged)
+        {
+            m_create_failure_logged = true;
+            RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: vkCreateSampler failed");
+        }
         return VK_NULL_HANDLE;
     }
+    m_create_failure_logged = false;
 
     if (RenderDebug::MarkersEnabled())
     {

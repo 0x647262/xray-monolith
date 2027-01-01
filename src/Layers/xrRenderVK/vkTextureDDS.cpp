@@ -199,6 +199,9 @@ static bool r5_checked_mul_size(size_t a, size_t b, size_t& out)
 	return true;
 }
 
+//	Set by a refused reservation, so PrepareFromDDS can tell a memory shortage from a file it cannot decode.
+static thread_local bool s_reserve_refused = false;
+
 // The engine builds with C++ exceptions off and its xr_vector allocator returns nullptr on exhaustion
 // instead of throwing, so a try/catch around resize() can never fire and a failed allocation would be
 // written through. reserve() allocates and, on an empty vector, copies nothing, so a null data()
@@ -210,6 +213,7 @@ static bool r5_try_reserve(xr_vector<u8>& v, size_t n)
 	if (n && !v.data())
 	{
 		xr_vector<u8>().swap(v);
+		s_reserve_refused = true;
 		return false;
 	}
 	return true;
@@ -267,20 +271,6 @@ static_assert(0x00FFFFFF == r5_expand_legacy16(R5Legacy16::A4R4G4B4, 0x0FFF), "A
 static_assert(0x88112233 == r5_expand_legacy16(R5Legacy16::A4R4G4B4, 0x8321), "A4R4G4B4 non-endpoint");
 static_assert(0xFF0000FF == r5_expand_legacy16(R5Legacy16::X4R4G4B4, 0x0F00), "X4R4G4B4 red, alpha forced");
 static_assert(0xFF112233 == r5_expand_legacy16(R5Legacy16::X4R4G4B4, 0x0321), "X4R4G4B4 mid values, alpha forced");
-
-static bool r5_r5g6b5_native_supported()
-{
-	VkFormatProperties props{};
-	vkGetPhysicalDeviceFormatProperties(HWVK.physical_device, VK_FORMAT_R5G6B5_UNORM_PACK16, &props);
-	if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
-		return false;
-
-	VkImageFormatProperties image_props{};
-	return VK_SUCCESS == vkGetPhysicalDeviceImageFormatProperties(
-		HWVK.physical_device, VK_FORMAT_R5G6B5_UNORM_PACK16, VK_IMAGE_TYPE_2D,
-		VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-		VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0, &image_props);
-}
 
 struct R5DecodedTexture
 {
@@ -673,7 +663,7 @@ static BOOL r5_dds_legacy_format(LPCSTR debug_name, const DDS_HEADER* h, VK_Text
 	// native if the device accepts sampled+transfer images; only an unsupported native format expands.
 	if (r5g6b5)
 	{
-		if (r5_r5g6b5_native_supported())
+		if (HWVK.has_r5g6b5_sampled)
 			desc.format = VK_FORMAT_R5G6B5_UNORM_PACK16;
 		else
 		{
@@ -994,15 +984,20 @@ static BOOL r5_decode_dds(LPCSTR debug_name, const void* dds, size_t dds_size, u
 	return TRUE;
 }
 BOOL VK_TextureRegistry::PrepareFromDDS(LPCSTR debug_name, const void* dds, size_t dds_size,
-	u32 skip_mips, VK_TexturePayload& out)
+	u32 skip_mips, VK_TexturePayload& out, bool* out_short_of_memory)
 {
 	out = VK_TexturePayload{};
+	s_reserve_refused = false;
 	R5DecodedTexture decoded;
 	const BOOL ok = r5_png_signature(dds, dds_size)
 		? r5_decode_png(debug_name, dds, dds_size, decoded)
 		: r5_decode_dds(debug_name, dds, dds_size, skip_mips, decoded);
 	if (!ok || !decoded.payload || !decoded.payload_size)
+	{
+		if (out_short_of_memory)
+			*out_short_of_memory = s_reserve_refused;
 		return FALSE;
+	}
 
 	out.desc = decoded.desc;
 	out.original_mips = decoded.original_mips;
@@ -1016,6 +1011,8 @@ BOOL VK_TextureRegistry::PrepareFromDDS(LPCSTR debug_name, const void* dds, size
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK textures: CPU payload allocation failed for '%s' (%u B)", debug_name, u32(decoded.payload_size));
 		out = VK_TexturePayload{};
+		if (out_short_of_memory)
+			*out_short_of_memory = true;
 		return FALSE;
 	}
 	return TRUE;

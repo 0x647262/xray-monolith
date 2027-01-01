@@ -300,6 +300,9 @@
     <ClInclude Include="..\xrRenderVK\vkLog.h">
       <Filter>Vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="..\xrRenderVK\vkOnce.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRenderVK\vkDebugGate.h">
       <Filter>Vulkan</Filter>
     </ClInclude>

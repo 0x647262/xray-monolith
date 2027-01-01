@@ -247,11 +247,10 @@ void _VertexStream::Create()
 	//	The D3D capacity. A frame that needs more does not wrap (that would overwrite its own earliest geometry before the GPU reads
 	//	it): Lock grows the slice in place via GrowNow and logs it, so this only sets how often that happens.
 	mSize = rsDVB_Size * 1024;
-	vk.Create(mSize, FALSE, "DVB");
+	if (!vk.Create(mSize, FALSE, "DVB"))
+		Debug.do_exit(make_string("VK dstream: cannot allocate the dynamic vertex buffer 'DVB' (%u KiB per frame)", mSize / 1024));
 	pVB = vk.Buffer();
 	s_dyn_vb = &vk;
-
-	R_ASSERT(pVB);
 
 	mPosition = 0;
 	mDiscardID++; // offsets handed out for an earlier buffer are gone
@@ -466,10 +465,10 @@ void _IndexStream::Create()
 
 	//	The D3D capacity; Lock grows the slice on demand (see the vertex stream).
 	mSize = rsDIB_Size * 1024;
-	vk.Create(mSize, TRUE, "DIB");
+	if (!vk.Create(mSize, TRUE, "DIB"))
+		Debug.do_exit(make_string("VK dstream: cannot allocate the dynamic index buffer 'DIB' (%u KiB per frame)", mSize / 1024));
 	pIB = vk.Buffer();
 	s_dyn_ib = &vk;
-	R_ASSERT(pIB);
 
 	mPosition = 0;
 	mDiscardID++; // see _VertexStream::Create

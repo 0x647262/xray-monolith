@@ -214,7 +214,8 @@ static u64 r5_ctable_generation(const R_constant_table* t)
 // Descriptor set layout
 // ---------------------------------------------------------------------------
 const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const R_constant_table* ctable,
-                                                                          VkShaderStageFlags stages)
+                                                                          VkShaderStageFlags stages,
+                                                                          VkResult& out_result)
 {
 	xrCriticalSectionGuard guard(m_guard);
 
@@ -380,7 +381,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 	std::sort(bindings.begin(), bindings.end(),
 	    [](const VkDescriptorSetLayoutBinding& a, const VkDescriptorSetLayoutBinding& b) { return a.binding < b.binding; });
 
-	entry.sig = GetSigLayout(bindings, graphics);
+	entry.sig = GetSigLayout(bindings, graphics, out_result);
 	if (!entry.sig)
 		return nullptr;
 	++layout_tables;
@@ -403,7 +404,7 @@ const VK_PipelineManager::LayoutEntry* VK_PipelineManager::GetLayoutEntry(const 
 // keeps its memo).
 // ---------------------------------------------------------------------------
 const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
-    const xr_vector<VkDescriptorSetLayoutBinding>& bindings, bool graphics)
+    const xr_vector<VkDescriptorSetLayoutBinding>& bindings, bool graphics, VkResult& out_result)
 {
 	SigKey sig_key;
 	sig_key.graphics = graphics;
@@ -435,8 +436,7 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 		//	The draw path assembles into R5_MaxDescriptorWrites-sized arrays, so a wider set could never be fully written; refuse it
 		//	loudly instead of drawing with unwritten descriptors.
 		r5_note_hard_failure("VK layout: too many set-0 descriptors");
-		static volatile LONG s_reported_push_desc = 0;
-		if (0 == ::InterlockedExchange(&s_reported_push_desc, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK layout: %u set-0 descriptors needed, a draw writes at most %u "
 			    "(or a descriptor type the allocated-set fallback cannot pool) - pipeline skipped",
@@ -465,11 +465,11 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 	dslci.bindingCount = u32(bindings.size());
 	dslci.pBindings = bindings.empty() ? nullptr : bindings.data();
 
-	if (VK_SUCCESS != vkCreateDescriptorSetLayout(HWVK.device, &dslci, nullptr, &sig.set_layout))
+	out_result = vkCreateDescriptorSetLayout(HWVK.device, &dslci, nullptr, &sig.set_layout);
+	if (VK_SUCCESS != out_result)
 	{
 		r5_note_hard_failure("VK layout: vkCreateDescriptorSetLayout");
-		static volatile LONG s_reported_set_layout = 0;
-		if (0 == ::InterlockedExchange(&s_reported_set_layout, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK layout: vkCreateDescriptorSetLayout failed (%u bindings)", u32(bindings.size()));
 		return nullptr;
@@ -484,7 +484,7 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 	u32 set_layout_count = 1;
 	if (graphics)
 	{
-		set_layouts[R5_SET_GRAPHICS_CANON] = SamplerCacheVK.CanonLayout();
+		set_layouts[R5_SET_GRAPHICS_CANON] = SamplerCacheVK.CanonLayout(&out_result);
 		set_layouts[R5_SET_GRAPHICS_DRAW] = sig.set_layout;
 		set_layout_count = R5_SET_GRAPHICS_DRAW + 1;
 		if (VK_NULL_HANDLE == set_layouts[R5_SET_GRAPHICS_CANON])
@@ -501,11 +501,11 @@ const VK_PipelineManager::SigLayout* VK_PipelineManager::GetSigLayout(
 	VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 	plci.setLayoutCount = set_layout_count;
 	plci.pSetLayouts = set_layouts;
-	if (VK_SUCCESS != vkCreatePipelineLayout(HWVK.device, &plci, nullptr, &sig.pipeline_layout))
+	out_result = vkCreatePipelineLayout(HWVK.device, &plci, nullptr, &sig.pipeline_layout);
+	if (VK_SUCCESS != out_result)
 	{
 		r5_note_hard_failure("VK layout: vkCreatePipelineLayout");
-		static volatile LONG s_reported_pipeline_layout = 0;
-		if (0 == ::InterlockedExchange(&s_reported_pipeline_layout, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK layout: vkCreatePipelineLayout failed");
 		vkDestroyDescriptorSetLayout(HWVK.device, sig.set_layout, nullptr);
@@ -566,8 +566,7 @@ void VK_PipelineManager::PsoPlan::AddPreRasterStages(const VK_PipelineKey& key, 
 	//	with no colour attachment. A colour-attachment bind would write nothing, so say so once instead of rendering silently wrong.
 	if (0 != key.color_count && CShaderShimVK::IsDepthOnlyCasterPs(info.debug_name))
 	{
-		static volatile LONG s_reported_stripped_ps_colour = 0;
-		if (0 == ::InterlockedExchange(&s_reported_stripped_ps_colour, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK pipeline: '%s' binds a pixel shader whose SV_Target export the shim strips (depth-only "
 			    "caster) to %u colour attachment(s) - it writes no colour", info.debug_name, key.color_count);
@@ -638,8 +637,7 @@ static bool r5_pso_key_complete(const VK_PipelineKey& key, const VK_PipelineBuil
 	if (!(key.blend_sig & R5_BLEND_SIG_PRESENT))
 	{
 		r5_note_hard_failure("VK pipeline: key has no blend signature");
-		static volatile LONG s_reported_no_blend_sig = 0;
-		if (0 == ::InterlockedExchange(&s_reported_no_blend_sig, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK pipeline: '%s' key carries no blend signature (SetBlend never called) - pipeline skipped",
 			    info.debug_name ? info.debug_name : "?");
@@ -649,8 +647,7 @@ static bool r5_pso_key_complete(const VK_PipelineKey& key, const VK_PipelineBuil
 	if (VK_NULL_HANDLE == key.vs)
 	{
 		r5_note_hard_failure("VK pipeline: no vertex shader");
-		static volatile LONG s_reported_no_vs = 0;
-		if (0 == ::InterlockedExchange(&s_reported_no_vs, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK pipeline: '%s' has no vertex shader", info.debug_name ? info.debug_name : "?");
 		return false;
@@ -745,8 +742,7 @@ bool VK_PipelineManager::PsoPlan::SetTopology(const VK_PipelineKey& key, const V
 	if (!HWVK.has_tessellation && (has_hs || has_ds || R5_TOPO_PATCH == key.topology_class))
 	{
 		r5_note_hard_failure("VK pipeline: tessellation requested without tessellationShader");
-		static volatile LONG s_reported_no_tess = 0;
-		if (0 == ::InterlockedExchange(&s_reported_no_tess, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK pipeline: '%s' needs tessellation (hs=%d, ds=%d, patch=%d) but the device has no "
 			    "tessellationShader - pipeline skipped",
@@ -758,8 +754,7 @@ bool VK_PipelineManager::PsoPlan::SetTopology(const VK_PipelineKey& key, const V
 	if ((is_patch && !(has_hs && has_ds)) || (!is_patch && (has_hs || has_ds)))
 	{
 		r5_note_hard_failure("VK pipeline: topology/tess mismatch");
-		static volatile LONG s_reported_topo_tess = 0;
-		if (0 == ::InterlockedExchange(&s_reported_topo_tess, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK pipeline: '%s' topology/tessellation-stage mismatch (patch=%d, hs=%d, ds=%d)",
 			    info.debug_name ? info.debug_name : "?", is_patch, has_hs, has_ds);
@@ -862,8 +857,7 @@ void VK_PipelineManager::PsoPlan::SetBlendState(const VK_PipelineKey& key, const
 				for (u32 i = 0; i < key.color_count && i < 4; ++i)
 					blend[i] = canonical;
 				masked_any = false;
-				static volatile LONG s_reported_no_indep_blend = 0;
-				if (0 == ::InterlockedExchange(&s_reported_no_indep_blend, 1))
+				if (R5_FIRST_TIME())
 					RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 					    "VK pipeline: '%s' declares fewer outputs (mask 0x%X) than its %u colour attachments but "
 					    "the device lacks independentBlend - unwritten attachments keep the canonical write "
@@ -1048,8 +1042,7 @@ VkPipeline VK_PipelineManager::CreateMonolithic(PsoPlan& plan, const VK_Pipeline
 			ctx = r5_creation_context_open("graphics pipeline");
 			res = vkCreateGraphicsPipelines(HWVK.device, m_pipeline_cache.load(), 1, &gp, nullptr, &pipeline);
 			r5_creation_context_close();
-			static volatile LONG s_reported_inline_refused = 0;
-			if (0 == ::InterlockedExchange(&s_reported_inline_refused, 1))
+			if (R5_FIRST_TIME())
 				RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 				    "VK pipeline: the patched inline fragment stage was refused (VkResult %d) for vs='%s' "
 				    "ps='%s'; the pipeline is rebuilt unpatched (retry VkResult %d). Reported once",
@@ -1324,8 +1317,7 @@ VkPipeline VK_PipelineManager::BuildCompute(VkShaderModule cs, VkPipelineLayout 
 	else
 	{
 		r5_note_hard_failure("VK pipeline: vkCreateComputePipelines");
-		static volatile LONG s_reported_compute_pso = 0;
-		if (0 == ::InterlockedExchange(&s_reported_compute_pso, 1))
+		if (R5_FIRST_TIME())
 			RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			    "VK pipeline: vkCreateComputePipelines failed (%d) for shader module %p", int(res), (void*)cs);
 		return VK_NULL_HANDLE;
@@ -1352,6 +1344,37 @@ bool VK_PipelineManager::BuildStillValid(const u64* ids, u32 count, u64 purge_ep
 			if (ids[i] == purged)
 				return false;
 	}
+	return true;
+}
+
+bool VK_PipelineManager::SettleBuild(Entry& entry, VkResult result, const u64* ids, u32 count, u64 purge_epoch,
+                                     u64 reset_epoch)
+{
+	//	A module the build names was purged (or the layout table cleared) while it ran unlocked: publishing would resurrect a
+	//	pipeline of a destroyed module, which PurgeModule has already passed by so nothing would ever retire it, or an Entry
+	//	pointing into a cleared layout table. It was never handed to anyone, so it can go now; the caller's memo sees the new
+	//	epoch and asks again.
+	if (!BuildStillValid(ids, count, purge_epoch, reset_epoch))
+	{
+		if (entry.pipeline)
+			vkDestroyPipeline(HWVK.device, entry.pipeline, nullptr);
+		entry = Entry();
+		return false;
+	}
+
+	//	Out of memory: hand back the null pipeline for this call only. Nothing is cached, so the next miss retries once the backoff
+	//	has passed.
+	if (!entry.pipeline && r5_pso_failure_is_transient(result))
+	{
+		failures.fetch_add(1, std::memory_order_relaxed);
+		m_oom_retry_after_ms = ::GetTickCount64() + k_pso_oom_backoff_ms;
+		return false;
+	}
+
+	if (entry.pipeline)
+		builds.fetch_add(1, std::memory_order_relaxed);
+	else
+		failures.fetch_add(1, std::memory_order_relaxed);
 	return true;
 }
 
@@ -1466,25 +1489,19 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 	if (VK_NULL_HANDLE == m_pipeline_cache.load())
 		LoadDiskCache();
 
-	const LayoutEntry* le = GetLayoutEntry(ctable, VK_SHADER_STAGE_COMPUTE_BIT);
-
-	Entry entry;
-	if (!le || VK_NULL_HANDLE == le->sig->pipeline_layout)
-	{
-		xrCriticalSectionGuard guard(m_guard);
-		if (!BuildStillValid(&cs_id, 1, purge_epoch0, reset_epoch0))
-			return Entry();
-		failures.fetch_add(1, std::memory_order_relaxed);
-		m_compute_cache[cs_id] = entry;
-		return entry;
-	}
-
-	entry.layout = le->sig->pipeline_layout;
-	entry.samplers = &le->samplers;
-	entry.buffers = &le->buffer_binds;
-	entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
 	VkResult build_result = VK_SUCCESS;
-	entry.pipeline = BuildCompute(cs, entry.layout, &build_result);
+	const LayoutEntry* le = GetLayoutEntry(ctable, VK_SHADER_STAGE_COMPUTE_BIT, build_result);
+
+	//	Without a layout the entry stays empty and is settled like any other failed build.
+	Entry entry;
+	if (le)
+	{
+		entry.layout = le->sig->pipeline_layout;
+		entry.samplers = &le->samplers;
+		entry.buffers = &le->buffer_binds;
+		entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
+		entry.pipeline = BuildCompute(cs, entry.layout, &build_result);
+	}
 
 	xrCriticalSectionGuard guard(m_guard);
 	auto existing = m_compute_cache.find(cs_id);
@@ -1496,31 +1513,8 @@ VK_PipelineManager::Entry VK_PipelineManager::GetCompute(VkShaderModule cs, cons
 		return existing->second;
 	}
 
-	//	The module was purged (or the layout table cleared) while the build ran unlocked: publishing would resurrect a pipeline of a
-	//	destroyed module, or an Entry pointing into a cleared layout table. It was never handed to anyone, so it can go now; the
-	//	caller's memo sees the new epoch and asks again.
-	if (!BuildStillValid(&cs_id, 1, purge_epoch0, reset_epoch0))
-	{
-		if (entry.pipeline)
-			vkDestroyPipeline(HWVK.device, entry.pipeline, nullptr);
-		return Entry();
-	}
-
-	//	Out of memory: hand back the null pipeline for this call only. Nothing is cached, so the next miss retries once the backoff
-	//	has passed.
-	if (!entry.pipeline && r5_pso_failure_is_transient(build_result))
-	{
-		failures.fetch_add(1, std::memory_order_relaxed);
-		m_oom_retry_after_ms = ::GetTickCount64() + k_pso_oom_backoff_ms;
-		return entry;
-	}
-
-	if (entry.pipeline)
-		builds.fetch_add(1, std::memory_order_relaxed);
-	else
-		failures.fetch_add(1, std::memory_order_relaxed);
-
-	m_compute_cache[cs_id] = entry;
+	if (SettleBuild(entry, build_result, &cs_id, 1, purge_epoch0, reset_epoch0))
+		m_compute_cache[cs_id] = entry;
 	return entry;
 }
 
@@ -1627,67 +1621,34 @@ VK_PipelineManager::Entry VK_PipelineManager::GetGraphics(const VK_PipelineKey& 
 
 	//	GetLayoutEntry takes the same lock, so it runs outside the block above. The driver compile below also runs without
 	//	m_guard: it can take milliseconds, and m_inflight already keeps a second thread from compiling the same key.
-	const LayoutEntry* le = GetLayoutEntry(info.ctable, info.stages);
+	VkResult build_result = VK_SUCCESS;
+	const LayoutEntry* le = GetLayoutEntry(info.ctable, info.stages, build_result);
 	const u64 layout_ticks = CPU::QPC() - t_miss0;
 
+	//	Without a layout the entry stays empty and is settled like any other failed build.
 	Entry entry;
-	if (!le || VK_NULL_HANDLE == le->sig->pipeline_layout)
+	if (le)
 	{
-		xrCriticalSectionGuard guard(m_guard);
-		FlightEnd flight_end{*this, key};
-		const u64 ids[5] = {key.vs_id, key.ps_id, key.gs_id, key.hs_id, key.ds_id};
-		if (!BuildStillValid(ids, 5, purge_epoch0, reset_epoch0))
-			return Entry();
-		failures.fetch_add(1, std::memory_order_relaxed);
-		CacheInsert(key, entry);
-		return entry;
+		entry.layout = le->sig->pipeline_layout;
+		entry.samplers = &le->samplers;
+		entry.buffers = &le->buffer_binds;
+		entry.canon_samplers = &le->canon_samplers;
+		entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
+		entry.vs_reads_vertex_index = HWVK.ModuleReadsVertexIndex(key.vs);
+		BuildReport report;
+		entry.pipeline = Build(key, info, entry.layout, &build_result, &report);
+		if (entry.pipeline)
+			NoteCensus(key, info, report, layout_ticks, CPU::QPC() - t_miss0);
 	}
-
-	entry.layout = le->sig->pipeline_layout;
-	entry.samplers = &le->samplers;
-	entry.buffers = &le->buffer_binds;
-	entry.canon_samplers = &le->canon_samplers;
-	entry.set0 = le->sig->set0_allocated ? &le->sig->set0 : nullptr;
-	entry.vs_reads_vertex_index = HWVK.ModuleReadsVertexIndex(key.vs);
-	VkResult build_result = VK_SUCCESS;
-	BuildReport report;
-	entry.pipeline = Build(key, info, entry.layout, &build_result, &report);
-	if (entry.pipeline)
-		NoteCensus(key, info, report, layout_ticks, CPU::QPC() - t_miss0);
 
 	xrCriticalSectionGuard guard(m_guard);
 	//	Declared after `guard`, so it runs first: the key leaves m_inflight in the same critical section that publishes (or
 	//	discards) the result.
 	FlightEnd flight_end{*this, key};
 
-	//	A module the key names was purged (or the layout table cleared) while the build ran unlocked: publishing would resurrect a
-	//	pipeline of a destroyed module, and PurgeModule has already run so nothing would ever retire it. It was never handed to
-	//	anyone, so destroy it now; the caller's memo sees the new epoch and asks again.
-	{
-		const u64 ids[5] = {key.vs_id, key.ps_id, key.gs_id, key.hs_id, key.ds_id};
-		if (!BuildStillValid(ids, 5, purge_epoch0, reset_epoch0))
-		{
-			if (entry.pipeline)
-				vkDestroyPipeline(HWVK.device, entry.pipeline, nullptr);
-			return Entry();
-		}
-	}
-
-	//	Out of memory: hand back the null pipeline for this call only. Nothing is cached, so the next miss retries once the backoff
-	//	has passed.
-	if (!entry.pipeline && r5_pso_failure_is_transient(build_result))
-	{
-		failures.fetch_add(1, std::memory_order_relaxed);
-		m_oom_retry_after_ms = ::GetTickCount64() + k_pso_oom_backoff_ms;
-		return entry;
-	}
-
-	if (entry.pipeline)
-		builds.fetch_add(1, std::memory_order_relaxed);
-	else
-		failures.fetch_add(1, std::memory_order_relaxed);
-
-	CacheInsert(key, entry);
+	const u64 ids[5] = {key.vs_id, key.ps_id, key.gs_id, key.hs_id, key.ds_id};
+	if (SettleBuild(entry, build_result, ids, 5, purge_epoch0, reset_epoch0))
+		CacheInsert(key, entry);
 	return entry;
 }
 

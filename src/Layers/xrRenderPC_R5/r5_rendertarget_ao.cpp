@@ -351,8 +351,7 @@ BOOL CRenderTarget::ssao_init()
 	//	draw through pipeline defaults, a hard failure. smp_jitter MUST wrap: its texture tiles across
 	//	the screen.
 	{
-		struct SampSpec { LPCSTR name; u32 min_mag; u32 mip; u32 addr; };
-		static const SampSpec bank[] = {
+		static const R5SampSpec bank[] = {
 			{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 			{"smp_point", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 			{"smp_jitter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_WRAP},
@@ -362,19 +361,7 @@ BOOL CRenderTarget::ssao_init()
 		//	smp_base counts as known but stays unprogrammed: R4's SSAO elements register none, so it samples through
 		//	D3D11's default state there and through the equal fallback sampler here.
 		u32 programmed = g_ssao.table.get("smp_base") ? 1 : 0;
-		for (const SampSpec& s : bank)
-		{
-			const R_constant* C = g_ssao.table.get(s.name);
-			if (!C)
-				continue;
-			const u32 slot = u32(C->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, s.min_mag);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, s.min_mag);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, s.mip);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, s.addr);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, s.addr);
-			++programmed;
-		}
+		programmed += r5_prog_sampler_bank(g_ssao.table, code, bank, u32(std::size(bank)));
 		//	smp_material wraps W and has its own helper: this loop sets U and V only, so leaving the
 		//	name in the bank would drop the wrap R4's recorder sets.
 		r5_prog_smp_material(g_ssao.table, code);
@@ -468,25 +455,11 @@ BOOL CRenderTarget::halfdepth_init()
 	//	The two sampler names R4 registers on THIS element, no more: a wider bank would program
 	//	slots the body never reflected. No jitter sampler: this element requests none.
 	{
-		struct SampSpec { LPCSTR name; u32 min_mag; u32 mip; u32 addr; };
-		static const SampSpec bank[] = {
+		static const R5SampSpec bank[] = {
 			{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 			{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		};
-		u32 programmed = 0;
-		for (const SampSpec& s : bank)
-		{
-			const R_constant* C = g_halfdepth.table.get(s.name);
-			if (!C)
-				continue;
-			const u32 slot = u32(C->samp.index);
-			code.set_SAMP(slot, D3DSAMP_MINFILTER, s.min_mag);
-			code.set_SAMP(slot, D3DSAMP_MAGFILTER, s.min_mag);
-			code.set_SAMP(slot, D3DSAMP_MIPFILTER, s.mip);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSU, s.addr);
-			code.set_SAMP(slot, D3DSAMP_ADDRESSV, s.addr);
-			++programmed;
-		}
+		const u32 programmed = r5_prog_sampler_bank(g_halfdepth.table, code, bank, u32(std::size(bank)));
 		//	smp_material wraps W and has its own helper; it is not in the bank above because that
 		//	loop sets U and V only.
 		r5_prog_smp_material(g_halfdepth.table, code);

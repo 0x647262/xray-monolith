@@ -810,6 +810,12 @@ public:
 	//	reach CHOM::visible instead of returning the cached verdict.
 	bool hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u32& rasters);
 
+	//	The admission render_scene_dynamic and render_scene_particles_gbuffer share: the spatial has a sector, the camera
+	//	walk reached it, one of that sector's frustums holds the sphere, and HOM does not hide it. Returns the first gate
+	//	that fails. The counters are hom_dynamic_visible's.
+	enum class SpatialAdmit { Admitted, NoSector, Unreached, Frustum, Occluded };
+	SpatialAdmit spatial_admit(ISpatial* spatial, u32& hom_tests, u32& hom_rasters);
+
 	//	This frame's collected fading-portal list: R4's dsgraph-manager f_portals (a critical-section-guarded member) as a plain
 	//	CRender member. No lock: render_scene_static's one TraverseSectors call passes &m_faded_portals as out_faded and fills it
 	//	synchronously, unlike R4's set_object entry points, which can call fade_portal from several threads. Holds a portal once
@@ -874,7 +880,7 @@ public:
 	//	Device.m_SecondViewport.IsSVPFrame(), never an independent decision.
 	bool m_svp_frame = false;
 	//	R4's first-frame-after-reset flag. CRender::reset_end() sets it after every vid_restart (resolution change, target
-	//	recreation); the next CRender::Render() consumes it: it resets every light's m_static_caster_frames (R5's m_moving_frames
+	//	recreation); the next CRender::Render() consumes it: it resets every light's m_static_caster_frames (R4's m_moving_frames
 	//	slot) and returns before HOM or any scene work runs. The reason is data freshness, not device-object lifetime: a
 	//	vid_restart runs outside CRender::Render(), so the resolution and camera state the next Render() reads may not be settled.
 	bool m_bFirstFrameAfterReset = false;

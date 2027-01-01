@@ -439,7 +439,7 @@ namespace
 	//	the error is logged once.
 	void fluid_ensure_targets(u32 w, u32 h)
 	{
-		if (s_rt_w == w && s_rt_h == h && s_rt_raydata)
+		if (s_rt_w == w && s_rt_h == h)
 			return;
 		s_rt_w = w;
 		s_rt_h = h;

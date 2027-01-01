@@ -6,7 +6,7 @@
 // CTexture::vk_residency (including vk_residency_generation; see SH_Texture.h's SVkResidency comment for
 // why a plain u32 under this lock is correct where a lock-free atomic alone is not), whether
 // residency_tasks is admitting new work, and the per-texture in-flight-worker count CTexture::Unload's
-// wait spins on. One lock rather than the admission-vs-state split of textures_load_tasks
+// wait checks. One lock rather than the admission-vs-state split of textures_load_tasks
 // (vkResourceManager_Resources.cpp) is deliberate: the admission decision (generation bump + Building
 // state + in-flight-count increment + task enqueue), CTexture::Unload's cancellation (Unloading state +
 // generation bump) and its wait (task_pending check) must be atomic with each other. A two-lock design
@@ -74,13 +74,10 @@ namespace
 		r5_vk_residency_completions.push_back(std::move(c));
 	}
 
-	// Recomputes original_mips (lazy, cached once known: a fixed fact about the asset on disk) and
-	// resident_skip (every call; one Shape() lookup the caller already did) for `t`. Caller holds
-	// r5_vk_residency_guard.
-	void refresh_resident_state(CTexture* t, LPCSTR name, u32 current_mips)
+	// Recomputes resident_skip for `t` from the mip count of the image it has (one Shape() lookup the caller
+	// already did) and its record's original_mips. Caller holds r5_vk_residency_guard.
+	void refresh_resident_state(CTexture* t, u32 current_mips)
 	{
-		if (0 == t->vk_residency.original_mips)
-			t->vk_residency.original_mips = r5_dds_original_mips(name);
 		const u32 original = t->vk_residency.original_mips;
 		t->vk_residency.resident_skip = (original > current_mips) ? (original - current_mips) : 0;
 	}
@@ -198,33 +195,50 @@ namespace
 
 		// Read-only snapshot range checks below. The final commit guard also validates generation, load
 		// state and surface identity before admitting work.
-	u32 original_mips, current_skip, observed_generation;
+	//	A record with no mip count yet takes it from the file header. That is a disk read, so the lock is
+	//	dropped around it and the state is checked again afterwards.
+	u32 original_mips, current_skip = 0, observed_generation;
+	{
+		xrCriticalSectionGuard guard(r5_vk_residency_guard);
+		original_mips = t->vk_residency.original_mips;
+		observed_generation = t->vk_residency_generation;
+	}
+	const u32 file_mips = original_mips ? 0 : r5_dds_original_mips(name);
 	bool cancelled_build = false;
+	LPCSTR refusal = nullptr; // printed once the lock is released
 	{
 		xrCriticalSectionGuard guard(r5_vk_residency_guard);
 		if (CTexture::SVkResidency::Unloading == t->vk_residency.state)
+			refusal = "! vk_residency: '%s' unloading - request refused";
+		else if (observed_generation != t->vk_residency_generation)
+			refusal = "! vk_residency: '%s' changed during admission - request refused";
+		else
 		{
-			if (is_manual) Msg("! vk_residency: '%s' unloading - request refused", name);
-			return R5ResidencyAdmitResult::Rejected;
-		}
-		refresh_resident_state(t, name, mips);
-		original_mips = t->vk_residency.original_mips;
-		current_skip = t->vk_residency.resident_skip;
-		observed_generation = t->vk_residency_generation;
-		//	The operator asked for the resident level, so that is the floor. A build still in flight would
-		//	publish another level: the generation bump makes the tick discard it.
-		if (is_manual && skip == current_skip)
-		{
-			t->vk_residency.requested_skip = skip;
-			t->vk_residency.wanted_skip = wanted_to_record;
-			if (CTexture::SVkResidency::Building == t->vk_residency.state)
+			if (0 == t->vk_residency.original_mips)
+				t->vk_residency.original_mips = file_mips;
+			refresh_resident_state(t, mips);
+			original_mips = t->vk_residency.original_mips;
+			current_skip = t->vk_residency.resident_skip;
+			//	The operator asked for the resident level, so that is the floor. A build still in flight would
+			//	publish another level: the generation bump makes the tick discard it.
+			if (is_manual && skip == current_skip)
 			{
-				++t->vk_residency_generation;
-				t->vk_residency.state = CTexture::SVkResidency::Idle;
-				t->vk_residency.pending_skip = 0;
-				cancelled_build = true;
+				t->vk_residency.requested_skip = skip;
+				t->vk_residency.wanted_skip = wanted_to_record;
+				if (CTexture::SVkResidency::Building == t->vk_residency.state)
+				{
+					++t->vk_residency_generation;
+					t->vk_residency.state = CTexture::SVkResidency::Idle;
+					t->vk_residency.pending_skip = 0;
+					cancelled_build = true;
+				}
 			}
 		}
+	}
+	if (refusal)
+	{
+		if (is_manual) Msg(refusal, name);
+		return R5ResidencyAdmitResult::Rejected;
 	}
 
 		if (original_mips <= 1)
@@ -304,6 +318,7 @@ namespace
 							r5_vk_residency_pending.erase(it);
 						--r5_vk_residency_worker_count;
 						r5_vk_residency_worker_bytes -= bytes;
+						r5_texture_idle_signal(); // Unload() waits for the erase above
 					}
 				} pending_guard{keep._get()};
 
@@ -495,13 +510,13 @@ BOOL r5_vk_residency_snapshot(LPCSTR texture_name, VK_ResidencySnapshot& out)
 
 	static const LPCSTR state_names[] = {"idle", "building", "failed", "unloading"};
 	xrCriticalSectionGuard guard(r5_vk_residency_guard);
-	if (has_surface && CTexture::SVkResidency::Unloading != t->vk_residency.state)
-		refresh_resident_state(t._get(), name, mips);
-	// The refresh above is the only thing that can retire the zero sentinel for a texture no normal
-	// load has bookkept, so a still-zero original_mips means no residency record to report (see
-	// vkResidency.h for why that must not be answered with the struct's all-zero Idle default).
+	// A zero original_mips means no normal load or admission has bookkept this texture: there is no record to
+	// report, and this query makes none (see vkResidency.h for why that must not be answered with the struct's
+	// all-zero Idle default).
 	if (0 == t->vk_residency.original_mips)
 		return FALSE;
+	if (has_surface && CTexture::SVkResidency::Unloading != t->vk_residency.state)
+		refresh_resident_state(t._get(), mips);
 
 	out.original_mips = t->vk_residency.original_mips;
 	out.requested_skip = t->vk_residency.requested_skip;

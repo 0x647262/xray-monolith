@@ -166,8 +166,8 @@ void CRender::render_scene_lods()
 					r5_vk_demand_touch_pass(E->passes[uiPass]._get(), m_lods[current + p_count - 1].ssa,
 					    0, EVkDemandPath::Lods);
 					RCache.Render(D3DPT_TRIANGLELIST, vCurOffset, 0, 4 * p_count, 0, 2 * p_count);
+					RCache.stat.scene.s_flora_lods.add(4 * p_count);
 				}
-				RCache.stat.scene.s_flora_lods.add(4 * p_count);
 				current += p_count;
 				vCurOffset += 4 * p_count;
 			}
@@ -203,6 +203,7 @@ void r5_report_scope_mismatch(const SPS* ps, u32 scope_attachments, bool forward
 			e = nullptr;   // re-arm the dedup set on the same tick a line may print
 	}
 	LPCSTR name = ps->cName.c_str();
+	bool claimed = false;
 	for (LPCSTR& e : s_scope_seen)
 	{
 		if (e == name)
@@ -210,9 +211,12 @@ void r5_report_scope_mismatch(const SPS* ps, u32 scope_attachments, bool forward
 		if (!e)
 		{
 			e = name;
+			claimed = true;
 			break;
 		}
 	}
+	if (!claimed)
+		return;   // every slot taken: nothing would stop this name printing on each call
 	if (over)
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK scope: '%s' PS declares %u outputs, scope has %u attachments",
 		    name, ps->ps_outputs, scope_attachments);

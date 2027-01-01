@@ -179,7 +179,8 @@ static CTexture* r5_rain_water_for(const R_constant& C)
 }
 
 //	Builds one element's resource list from its reflection. `skip_alias` names one alias this element
-//	must NOT receive though it declares it. Exactly one element needs it: apply-normal WRITES
+//	must NOT receive though it declares it. Two elements need it. Apply-gloss writes rt_Color, the image
+//	behind s_diffuse, and dx10RainBlender's case 3 does not bind s_diffuse either. Apply-normal WRITES
 //	rt_Position while its closure declares s_position against the same image. R4 is in that state too
 //	(dx10RainBlender's case 2 declares s_position and draw_rain binds rt_Position as the render target)
 //	and D3D unbinds the view, so R4's apply-normal body reads zero. Leaving the slot unbound lands the
@@ -241,7 +242,7 @@ static BOOL r5_rain_bind_resources(CRenderTarget& rt)
 	};
 	return r5_rain_bind_table(aliases, g_rain_patch.table, g_rain_patch.tex) &&
 	       r5_rain_bind_table(aliases, g_rain_applyn.table, g_rain_applyn.tex, "s_position") &&
-	       r5_rain_bind_table(aliases, g_rain_applyg.table, g_rain_applyg.tex);
+	       r5_rain_bind_table(aliases, g_rain_applyg.table, g_rain_applyg.tex, "s_diffuse");
 }
 
 

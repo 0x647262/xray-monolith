@@ -216,8 +216,7 @@ HRESULT STDMETHODCALLTYPE CIncludeHandlerVK::LoadSource(LPCWSTR pFilename, IDxcB
         if (r5_hlsl_unformatted_storage_decl(shimmed.c_str(), shimmed.size(), declaredType))
         {
             r5_note_unformatted_storage_refused(relPath);
-            static volatile LONG s_reported_include_unformatted = 0;
-            if (0 == ::InterlockedExchange(&s_reported_include_unformatted, 1))
+            if (R5_FIRST_TIME())
                 RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
                     "VK Shader Include '%s' declares %s with no [[vk::image_format]], and this dxcompiler.dll "
                     "does not accept -fspv-use-unknown-image-format (DXC 1.9 and newer) - every shader that "

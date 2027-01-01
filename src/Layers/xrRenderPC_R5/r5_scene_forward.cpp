@@ -184,6 +184,41 @@ void CRender::render_scene_water(bool ice)
 	RCache.set_xform_world(Fidentity);
 }
 
+//	Draws the emissive entries that are not camera-attached: world entries under the world projection, then HUD entries
+//	under theirs, each under its own field of view, as R4's sorted-graph drain. `check_scope` reports an element that
+//	writes more outputs than the bound scope holds. Returns the number drawn.
+static u32 r5_draw_emissive(const xr_vector<CRender::EmissiveEntry>& emissive, bool check_scope)
+{
+	u32 drawn = 0;
+	for (int hud_pass = 0; hud_pass < 2; ++hud_pass)
+	{
+		bool any = false;
+		for (const CRender::EmissiveEntry& em : emissive)
+			if (BOOL(hud_pass) == em.hud && !em.cam) { any = true; break; }
+		if (!any)
+			continue;
+
+		CHudInitializer hud_xform(RCache, hud_pass != 0);
+		if (hud_pass)
+			RImplementation.rmNear();
+		for (const CRender::EmissiveEntry& em : emissive)
+		{
+			if (BOOL(hud_pass) != em.hud || em.cam)
+				continue;
+			//	Same lazy-argument gate as the sibling sites.
+			if (check_scope && RenderDebug::Enabled() && em.e->passes[0] != nullptr)
+				r5_report_scope_mismatch(em.e->passes[0]->ps._get(), r5_staged_color_count());
+			CCustomFOVInitializer fov_projection(em.fov);
+			r5_draw_stashed(em.v, em.e, em.xform, em.robj, em.ssa,
+			                vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
+			++drawn;
+		}
+		if (hud_pass)
+			RImplementation.rmNormal();
+	}
+	return drawn;
+}
+
 //	Self-illuminated elements drawn into the light accumulator at R4's DEFER_SELF_ILLUM slot (r4_R_render.cpp): after the
 //	sun and ahead of the local lights. The E[4] elements carry their own blend state, which is opaque unless the script
 //	sets one, so local light reaches a self-lit surface only when it is accumulated afterwards. Runs once a frame:
@@ -232,29 +267,7 @@ void CRender::render_scene_emissive()
 			RCache.set_ZB(nullptr);
 		RCache.set_RT_apply();
 		Target->m_emissive_bloom_dirty = any_drawn;
-		for (int hud_pass = 0; hud_pass < 2; ++hud_pass)
-		{
-			bool any = false;
-			for (const EmissiveEntry& em : m_emissive)
-				if (BOOL(hud_pass) == em.hud && !em.cam) { any = true; break; }
-			if (!any)
-				continue;
-
-			CHudInitializer hud_xform(RCache, hud_pass != 0);
-			if (hud_pass)
-				rmNear();
-			for (const EmissiveEntry& em : m_emissive)
-			{
-				if (BOOL(hud_pass) != em.hud || em.cam)
-					continue;
-				//	Own field of view, as R4's sorted-graph drain (see render_scene_distort).
-				CCustomFOVInitializer fov_projection(em.fov);
-				r5_draw_stashed(em.v, em.e, em.xform, em.robj, em.ssa,
-				                vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
-			}
-			if (hud_pass)
-				rmNormal();
-		}
+		r5_draw_emissive(m_emissive, false);
 		RCache.set_xform_world(Fidentity);
 	}
 	if (m_emissive.empty() || !Target->rt_Accumulator)
@@ -291,35 +304,9 @@ void CRender::render_scene_emissive()
 	//	em.cam entries are EXCLUDED from both passes below: R4's cam-attached emissive bucket (mapCamAttachedSorted.
 	//	Emissive) is filled but has no consumer. The entries still land in m_emissive and count toward
 	//	m_emissive_collected, so the collected/drawn gap shows in the scene report, but neither hud_pass draws them.
-	for (int hud_pass = 0; hud_pass < 2; ++hud_pass)
-	{
-		bool any = false;
-		for (const EmissiveEntry& em : m_emissive)
-			if (BOOL(hud_pass) == em.hud && !em.cam) { any = true; break; }
-		if (!any)
-			continue;
-
-		CHudInitializer hud_xform(RCache, hud_pass != 0);
-		if (hud_pass)
-			rmNear();
-		for (const EmissiveEntry& em : m_emissive)
-		{
-			if (BOOL(hud_pass) != em.hud || em.cam)
-				continue;
-			//	The accumulator scope binds exactly one colour attachment, and an E[4] self-illumination
-			//	element compiled against the shared deffer PS (SV_Target1+) writes outputs this scope has no
-			//	room for. Same lazy-argument gate as the sibling site.
-			if (RenderDebug::Enabled() && em.e->passes[0] != nullptr)
-				r5_report_scope_mismatch(em.e->passes[0]->ps._get(), r5_staged_color_count());
-			//	Own field of view, as R4's sorted-graph drain.
-			CCustomFOVInitializer fov_projection(em.fov);
-			r5_draw_stashed(em.v, em.e, em.xform, em.robj, em.ssa,
-			                vkDemandEmissive | (hud_pass ? vkDemandHUD : 0), EVkDemandPath::Emissive);
-			++m_emissive_drawn;
-		}
-		if (hud_pass)
-			rmNormal();
-	}
+	//	The accumulator scope binds exactly one colour attachment, and an E[4] self-illumination element compiled
+	//	against the shared deffer PS (SV_Target1+) writes outputs this scope has no room for, hence the check.
+	m_emissive_drawn = r5_draw_emissive(m_emissive, true);
 	RCache.set_xform_world(Fidentity);
 
 	m_emissive.clear();

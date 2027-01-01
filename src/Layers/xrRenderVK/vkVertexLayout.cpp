@@ -4,7 +4,7 @@
 #include "vkVertexLayout.h"
 #include "vkHW.h"
 #include "vkLog.h"
-#include "vkVertexDecl.h" // r5_decl_type_size
+#include "vkVertexDecl.h" // r5_decl_type_size, r5_decl_length
 
 // Maps D3DDECLUSAGE to the HLSL semantic prefix. Same table as ConvertSemantic in dx10BufferUtils.cpp,
 // which R4's CreateInputLayout path matches against.
@@ -195,6 +195,76 @@ static VkFormat r5_placeholder_format(u32 reflected)
     }
 }
 
+//	What one declaration element is to a VS. Every value past Fed is a reason BuildEx refuses the whole pipeline.
+enum class R5Element : u8
+{
+    Unread,    // r5_match_element found no input for it
+    Fed,
+    Unmapped,  // D3DDECLTYPE with no VkFormat
+    BaseType,  // float/int mismatch with the input
+    SintFetch, // coercion to a A2B10G10R10_SINT fetch the device lacks
+    Location,  // past maxVertexInputAttributes
+};
+
+struct R5ElementUse
+{
+    R5Element use = R5Element::Unread;
+    const VK_VertexInput* input = nullptr; // the input matched, refused or not
+    VkFormat declared = VK_FORMAT_UNDEFINED;
+    VkFormat format = VK_FORMAT_UNDEFINED; // the attribute format: `declared`, or it with the input's signedness
+};
+
+//	Log-free. `expected` receives the element's semantic for the caller's messages.
+static R5ElementUse r5_resolve_element(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9& elem,
+    string64& expected)
+{
+    R5ElementUse r;
+    r.input = r5_match_element(vs_inputs, elem, expected);
+    if (!r.input)
+        return r;
+
+    r.declared = r.format = r5_map_vertex_format(elem.Type);
+    if (VK_FORMAT_UNDEFINED == r.format)
+    {
+        r.use = R5Element::Unmapped;
+        return r;
+    }
+
+    // Base-type check against the reflected input. Vulkan (like D3D11) requires the attribute
+    // format's base type to match the shader's: r3 static VS inputs are int2/int4 fed by
+    // SHORT2/SHORT4, so a float declaration paired with an int input means the wrong declaration was
+    // matched. SpvReflectFormat values are VkFormat values, so the name test works on either side.
+    if (r.input->format != 0)
+    {
+        // DXC reflects shader inputs as 32-bit scalars/vectors only; the declaration side is
+        // whatever r5_map_vertex_format emits.
+        const bool decl_int = r5_is_int_format(r.format);
+        if (decl_int != r5_is_int_format(VkFormat(r.input->format)))
+        {
+            r.use = R5Element::BaseType;
+            return r;
+        }
+        //  Both integer, other signedness (UBYTE4 or SHORT2 fed to an int or uint input is legal in
+        //  D3D11): the attribute must carry the input's signedness (VUID-08733). D3D11 reads the
+        //  integer value; hardware sign-extends SINT but zero-extends UINT, so a narrow value with
+        //  its top bit set reads negative after a UINT->SINT coercion. Assumed safe for indices and
+        //  counts below the sign bit.
+        const bool shader_sint = r5_is_sint_format(VkFormat(r.input->format));
+        if (decl_int && r5_is_sint_format(r.format) != shader_sint)
+        {
+            r.format = r5_int_format_with_signedness(r.format, shader_sint);
+            if (VK_FORMAT_A2B10G10R10_SINT_PACK32 == r.format && !HWVK.has_vertex_fetch_a2b10g10r10_sint)
+            {
+                r.use = R5Element::SintFetch;
+                return r;
+            }
+        }
+    }
+    r.use = r.input->location >= HWVK.physical_device_props.limits.maxVertexInputAttributes
+        ? R5Element::Location : R5Element::Fed;
+    return r;
+}
+
 VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     const xr_vector<VK_VertexInput>& vs_inputs,
     const D3DVERTEXELEMENT9* d3d_elements,
@@ -213,9 +283,7 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     //	read vertex data and does not.
     if (vs_inputs.empty())
     {
-        u32 declElems = 0;
-        for (; d3d_elements[declElems].Stream != 0xFF; ++declElems) {}
-        if (0 == declElems)
+        if (0 == r5_decl_length(d3d_elements))
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
                 "VK VertexLayout: '%s' fullscreen VS/declaration pair (0 inputs, 0 elements)",
@@ -229,8 +297,7 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     }
 
     // Enumerate D3DVERTEXELEMENT9 array (terminated by D3DDECL_END)
-    u32 elemCount = 0;
-    for (; d3d_elements[elemCount].Stream != 0xFF; ++elemCount) {}
+    const u32 elemCount = r5_decl_length(d3d_elements);
     if (elemCount == 0)
     {
         RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK VertexLayout: '%s' vertex declaration is empty", debug_name ? debug_name : "?");
@@ -273,8 +340,7 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             continue;
         }
 
-        LPCSTR semanticPrefix = r5_usage_to_semantic(elem.Usage);
-        if (!semanticPrefix)
+        if (!r5_usage_to_semantic(elem.Usage))
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
                 "VK VertexLayout: element %u has usage %u with no HLSL semantic, skipped",
@@ -284,12 +350,13 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
 
         // "PREFIXN" (e.g. "TEXCOORD0"), or the bare "PREFIX" for index 0
         string64 expected;
-        const VK_VertexInput* found = r5_match_element(vs_inputs, elem, expected);
-        if (!found)
+        const R5ElementUse r = r5_resolve_element(vs_inputs, elem, expected);
+        if (R5Element::Unread == r.use)
             continue; // VS does not read this element; harmless
+        const VK_VertexInput* const found = r.input;
+        const VkFormat format = r.format;
 
-        VkFormat format = r5_map_vertex_format(elem.Type);
-        if (format == VK_FORMAT_UNDEFINED)
+        if (R5Element::Unmapped == r.use)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
                 "VK VertexLayout: element %u (%s) has unmapped D3DDECLTYPE %u",
@@ -297,49 +364,32 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             return Result::HardIncompatible; // an input the VS reads cannot be fed
         }
 
-        // Base-type check against the reflected input. Vulkan (like D3D11) requires the attribute
-        // format's base type to match the shader's: r3 static VS inputs are int2/int4 fed by
-        // SHORT2/SHORT4, so a float declaration paired with an int input means the wrong declaration was
-        // matched. SpvReflectFormat values are VkFormat values, so the name test works on either side.
-        if (found->format != 0)
+        if (R5Element::BaseType == r.use)
         {
-            // DXC reflects shader inputs as 32-bit scalars/vectors only; the declaration side is
-            // whatever r5_map_vertex_format emits.
             const bool decl_int = r5_is_int_format(format);
-            const bool shader_int = r5_is_int_format(VkFormat(found->format));
-            if (decl_int != shader_int)
-            {
-                RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                    "VK VertexLayout: %s: declaration feeds %s but the VS reads %s - wrong declaration bound",
-                    expected, decl_int ? "integers" : "floats", shader_int ? "integers" : "floats");
-                return Result::HardIncompatible; // base-type mismatch: binding this would read garbage, not warn-and-continue
-            }
-            //  Both integer, other signedness (UBYTE4 or SHORT2 fed to an int or uint input is legal in
-            //  D3D11): the attribute must carry the input's signedness (VUID-08733). D3D11 reads the
-            //  integer value; hardware sign-extends SINT but zero-extends UINT, so a narrow value with
-            //  its top bit set reads negative after a UINT->SINT coercion. Assumed safe for indices and
-            //  counts below the sign bit.
-            const bool shader_sint = r5_is_sint_format(VkFormat(found->format));
-            if (decl_int && r5_is_sint_format(format) != shader_sint)
-            {
-                const VkFormat declared = format;
-                format = r5_int_format_with_signedness(format, shader_sint);
-                RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-                    "VK VertexLayout: '%s' %s (VS '%s'): signedness coerced %s -> %s (VkFormat %u -> %u); "
-                    "narrow values are %s-extended",
-                    debug_name ? debug_name : "?", expected, found->semantic.c_str(),
-                    shader_sint ? "unsigned" : "signed", shader_sint ? "signed" : "unsigned",
-                    u32(declared), u32(format), shader_sint ? "sign" : "zero");
-                if (VK_FORMAT_A2B10G10R10_SINT_PACK32 == format && !HWVK.has_vertex_fetch_a2b10g10r10_sint)
-                {
-                    RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                        "VK VertexLayout: '%s' %s: A2B10G10R10_SINT vertex fetch unsupported (VUID-00623)",
-                        debug_name ? debug_name : "?", expected);
-                    return Result::HardIncompatible;
-                }
-            }
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                "VK VertexLayout: %s: declaration feeds %s but the VS reads %s - wrong declaration bound",
+                expected, decl_int ? "integers" : "floats", decl_int ? "floats" : "integers");
+            return Result::HardIncompatible; // base-type mismatch: binding this would read garbage, not warn-and-continue
         }
-        if (found->location >= maxAttribs)
+        if (format != r.declared)
+        {
+            const bool shader_sint = r5_is_sint_format(VkFormat(found->format));
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+                "VK VertexLayout: '%s' %s (VS '%s'): signedness coerced %s -> %s (VkFormat %u -> %u); "
+                "narrow values are %s-extended",
+                debug_name ? debug_name : "?", expected, found->semantic.c_str(),
+                shader_sint ? "unsigned" : "signed", shader_sint ? "signed" : "unsigned",
+                u32(r.declared), u32(format), shader_sint ? "sign" : "zero");
+        }
+        if (R5Element::SintFetch == r.use)
+        {
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                "VK VertexLayout: '%s' %s: A2B10G10R10_SINT vertex fetch unsupported (VUID-00623)",
+                debug_name ? debug_name : "?", expected);
+            return Result::HardIncompatible;
+        }
+        if (R5Element::Location == r.use)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
                 "VK VertexLayout: element %u (%s) location %u exceeds maxVertexInputAttributes %u",
@@ -454,16 +504,11 @@ bool VK_VertexLayout::DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inpu
 {
     if (!els)
         return false; // no declaration, so no element to contradict the VS
-    for (u32 e = 0; els[e].Stream != 0xFF; ++e)
+    const u32 count = r5_decl_length(els);
+    for (u32 e = 0; e < count; ++e)
     {
         string64 expected;
-        const VK_VertexInput* in = r5_match_element(vs_inputs, els[e], expected);
-        if (!in)
-            continue; // element the VS does not read: harmless
-        const VkFormat format = r5_map_vertex_format(els[e].Type);
-        if (VK_FORMAT_UNDEFINED == format)
-            return true;
-        if (in->format != 0 && r5_is_int_format(format) != r5_is_int_format(VkFormat(in->format)))
+        if (r5_resolve_element(vs_inputs, els[e], expected).use > R5Element::Fed)
             return true;
     }
     return false;
@@ -474,13 +519,14 @@ const VK_VertexInput* VK_VertexLayout::FirstUnfedInput(const xr_vector<VK_Vertex
 {
     if (!els)
         return vs_inputs.empty() ? nullptr : &vs_inputs.front(); // nothing feeds anything
+    const u32 count = r5_decl_length(els);
     for (const VK_VertexInput& in : vs_inputs)
     {
         bool fed = false;
-        for (u32 e = 0; els[e].Stream != 0xFF && !fed; ++e)
+        for (u32 e = 0; e < count && !fed; ++e)
         {
             string64 expected;
-            fed = (&in == r5_match_element(vs_inputs, els[e], expected));
+            fed = (&in == r5_resolve_element(vs_inputs, els[e], expected).input);
         }
         if (!fed)
             return &in;
