@@ -2824,22 +2824,20 @@ BOOL CRenderTarget::ssfxwater_init()
 		//	The waves list is what phase_ssfx_water_waves gates its draw on. A body that generates
 		//	the waves procedurally (SSS24's Voronoi ssfx_water_waves.ps reflects no resource) has
 		//	nothing to bind, so its list is empty but present; a body that reads 'water_waves'
-		//	needs the height texture and is not drawn without it.
+		//	needs the height texture and is not drawn without it. With the module owning the waves
+		//	no list is built: phase_ssfx_water_waves forwards to it before it looks at one.
 	xr_delete(g_ssfxwater_waves.tex);
-	if (waves_owned)
+	if (!waves_owned)
 	{
-		//	No list: phase_ssfx_water_waves forwards to the module before it looks at one.
-	}
-	else if (const R_constant* c_waves = g_ssfxwater_waves.table.get("water_waves"))
-	{
-		if (g_ssfxwater_height)
+		const R_constant* c_waves = g_ssfxwater_waves.table.get("water_waves");
+		if (!c_waves)
+			g_ssfxwater_waves.tex = xr_new<STextureList>();
+		else if (g_ssfxwater_height)
 		{
 			g_ssfxwater_waves.tex = xr_new<STextureList>();
 			r5_bind_tex(*g_ssfxwater_waves.tex, *c_waves, g_ssfxwater_height);
 		}
 	}
-	else
-		g_ssfxwater_waves.tex = xr_new<STextureList>();
 
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "VK ssfx_water: ready");
 	return TRUE;

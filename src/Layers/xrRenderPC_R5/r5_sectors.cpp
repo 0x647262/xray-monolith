@@ -936,7 +936,9 @@ void CRender::fade_portals_render()
 	// fill buffers, verbatim R4.
 	u32 _offset = 0;
 	FVF::L* _v = (FVF::L*)RCache.Vertex.Lock(_pcount * 3, m_fade_geom.stride(), _offset);
-	const float ssaRange = r_ssaLOD_A - r_ssaLOD_B;
+	float ssaRange = r_ssaLOD_A - r_ssaLOD_B;
+	if (ssaRange < EPS_S)
+		ssaRange = EPS_S;
 	const Fvector _ambient_f = g_pGamePersistent->Environment().CurrentEnv->ambient;
 	const u32 _ambient = psDeviceFlags.test(rsDrawPortals)
 	                          ? u32(-1)

@@ -1157,11 +1157,12 @@ bool CRenderTarget::accum_spot_light(R5AccumFrame& af, R5AccumLight& al, CLight_
 		const float spot_atlas = float(RImplementation.o.smapsize);
 		Fmatrix basis;
 		basis.mul(al.light_vp, af.inv_view);
-		Fmatrix m_shadow;
-		r5_accum_shadow_xform(basis, spot_atlas, al.tile, m_shadow);
 		Fmatrix m_lmap;
-		r5_accum_lmap_xform(basis, float(RImplementation.o.smapsize), m_lmap);
-		RCache.set_c(m_const_names.m_shadow, al.shadowed ? m_shadow : m_lmap);
+		r5_accum_lmap_xform(basis, spot_atlas, m_lmap);
+		Fmatrix m_shadow = m_lmap;
+		if (al.shadowed)
+			r5_accum_shadow_xform(basis, spot_atlas, al.tile, m_shadow);
+		RCache.set_c(m_const_names.m_shadow, m_shadow);
 		RCache.set_ca(m_const_names.m_lmap, 0, m_lmap._11, m_lmap._21, m_lmap._31, m_lmap._41);
 		RCache.set_ca(m_const_names.m_lmap, 1, m_lmap._12, m_lmap._22, m_lmap._32, m_lmap._42);
 	}
@@ -1236,10 +1237,10 @@ void CRenderTarget::accum_point_shadow_walk(R5AccumFrame& af, R5AccumLight& al, 
 		RImplementation.render_point_smap(L, f, al.face_xform[f], c, d, al.face_rendered[f], any_casters,
 		                                   transluent);
 		al.face_transluent[f] = transluent;
-		//	face_rendered is the Tier-1-cull signal alone, NOT considered/draws: a camera-visible face
-		//	with zero casters must still accumulate (its depth cleared to far-plane IS "nothing
-		//	occludes"), so the accumulate loop keys off face_rendered and only the census/log uses
-		//	considered==0 as "culled".
+		//	face_rendered says only that the capture ran, whatever it drew. A culled or gated face never
+		//	gets here, so FALSE means the capture failed. Whether the face is accumulated also depends on
+		//	face_admitted, set below: a face with no casters is dropped unless the light has a volumetric
+		//	cone.
 		if (!al.face_rendered[f])
 		{
 			++point_faces_culled;

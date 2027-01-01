@@ -18,6 +18,7 @@
 #include "stdafx.h"
 #include "r5.h"
 #include "r5_bus_lifecycle.h"
+#include "r5_console.h"
 #include "r5_ssfx_scope.h"
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/FBasicVisual.h"
@@ -295,7 +296,8 @@ struct R5WarmQueue
 //	dedupe against.
 //
 //	`decl_skipped` non-null enables the declaration guard: a key whose declaration contradicts the VS
-//	(VK_VertexLayout::DeclContradictsVS: wrong base type or unmapped type on an input the VS reads) is
+//	(VK_VertexLayout::DeclContradictsVS: on an input the VS reads, a wrong base type, an unmapped type, a location past
+//	the device limit, or a format the device cannot fetch) is
 //	recorded in `seen`, counted and not queued, so Build never logs a rejection for a pre-warm no correct
 //	draw matches. A key that merely leaves a VS input unfed is queued: that pairing builds and draws. Pass
 //	1 leaves it null.
@@ -988,6 +990,8 @@ static void r5_model_warm_texture(CTexture& t)
 	u64 target = 0, usage = 0;
 	if (!HWVK.DeviceLocalStreamingBudget(target, usage) || usage > target / 4 * 3)
 		return;
+	if (s_model_warm_texture_stop.load(std::memory_order_relaxed))
+		return;
 	//	Whoever loads it makes the image too. Stored in full order before the state is read: a loader that parks the
 	//	payload either sees the flag or has the payload found below.
 	t.m_vk_draw_waits.store(true, std::memory_order_seq_cst);
@@ -1162,7 +1166,6 @@ void r5_model_warm_reset_seen()
 //	pre-warm. Called by CRender::model_Create (r5.cpp) with the visual it just returned.
 void r5_prewarm_model(IRenderVisual* iv)
 {
-	extern int r__vk_prewarm_ms;
 	if (!iv || !s_model_warm_armed || r__vk_prewarm_ms <= 0)
 		return;
 	if (!vk_on_engine_thread())
@@ -1280,8 +1283,6 @@ struct R5WarmEnvironment
 		warm(splash, 0, drops_geom, scopes.fwd_water);
 	}
 };
-
-extern int r__vk_prewarm_ms;
 
 //	The manager's running totals before the walk, which the report subtracts.
 struct R5PipelineTotals

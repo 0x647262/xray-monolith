@@ -687,13 +687,21 @@ FSlideWindowItem* CRender::getSWI(int id)
 
 ref_shader CRender::getShader(int id)
 {
-	VERIFY(id < int(Shaders.size()));
+	if (id < 0 || u32(id) >= Shaders.size())
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: shader id %d out of range (%u)", id, u32(Shaders.size()));
+		return ref_shader();
+	}
 	return Shaders[id];
 }
 
 IRenderVisual* CRender::getVisual(int id)
 {
-	VERIFY(id < int(Visuals.size()));
+	if (id < 0 || u32(id) >= Visuals.size())
+	{
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: visual id %d out of range (%u)", id, u32(Visuals.size()));
+		return nullptr;
+	}
 	return Visuals[id];
 }
 

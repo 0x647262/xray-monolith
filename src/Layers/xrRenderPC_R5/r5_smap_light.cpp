@@ -604,7 +604,7 @@ static void r5_render_smap_dynamic(CLight_R5* L, const CFrustum& F,
 //	stale and uninitialised for !bOccq || bHudMode lights; metering from the same sphere centre below is parity with
 //	R4's basis, not a frame-exact match. The draw site adds has_details(), L->flags.bShadow and !decorative_light,
 //	then sets fade_distance = -1 (the sentinel hw_Render_dump reads as "use light_position for fade") and
-//	light_position, and calls Details->hw_Render(L).
+//	light_position, and calls Details->hw_Render(L); the call here passes nullptr.
 //
 //	fade_distance, light_position and light_range are plain CDetailManager members, so this drives them directly and
 //	passes nullptr for the light (no light instance, no light.h include; DetailManager.h's USE_VK arm forward-declares

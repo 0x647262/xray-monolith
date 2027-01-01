@@ -80,7 +80,7 @@ BOOL r5_sun_jitter_ensure()
 	                                  VK_FORMAT_R8G8B8A8_SNORM, 1, mips);
 	if (VK_NULL_HANDLE == img)
 	{
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK composite: sun jitter texture creation failed");
+		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK sun: jitter texture creation failed");
 		return FALSE;
 	}
 	g_sun_jitter.create("$user$sun_jitter_0");

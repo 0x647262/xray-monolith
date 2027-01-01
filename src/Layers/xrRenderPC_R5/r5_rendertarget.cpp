@@ -326,6 +326,26 @@ void r5_set_sampler(SimulatorStates& code, u32 slot, u32 filter,
 	code.set_SAMP(slot, D3DSAMP_ADDRESSV, addr);
 }
 
+u32 r5_prog_sampler_bank(const R_constant_table& table, SimulatorStates& code, const R5SampSpec* bank, u32 count)
+{
+	u32 programmed = 0;
+	for (u32 i = 0; i < count; ++i)
+	{
+		const R5SampSpec& s = bank[i];
+		const R_constant* C = table.get(s.name);
+		if (!C)
+			continue;
+		const u32 slot = u32(C->samp.index);
+		code.set_SAMP(slot, D3DSAMP_MINFILTER, s.min_mag);
+		code.set_SAMP(slot, D3DSAMP_MAGFILTER, s.min_mag);
+		code.set_SAMP(slot, D3DSAMP_MIPFILTER, s.mip);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSU, s.addr);
+		code.set_SAMP(slot, D3DSAMP_ADDRESSV, s.addr);
+		++programmed;
+	}
+	return programmed;
+}
+
 /// Engine diagnostic pass (G-buffer visualiser). Embedded source rather than a gamedata shader on
 /// purpose: a debug view that needs a file installed silently stops working. It reports buffer
 /// contents and nothing else. Every packed quantity is decoded by the MOUNTED include closure, so
@@ -3317,8 +3337,8 @@ void CRenderTarget::composite_set_debug_constants()
 	const float dbg_horz_tan = -dbg_vert_tan / Device.fASPECT;
 	RCache.set_c("pos_decompression_params", dbg_horz_tan, dbg_vert_tan,
 	             (2.f * dbg_horz_tan) / dbg_sw, (2.f * dbg_vert_tan) / dbg_sh);
-	//	This renderer never jitters the render projection, so the offset is
-	//	zero and only the trailing control channels carry a value.
+	//	The visualiser applies no jitter correction: the offset is zero here and
+	//	only the trailing control channels carry a value.
 	RCache.set_c("ssfx_jitter", 0.f, 0.f, ps_ssfx_taa.x, ps_ssfx_taa.w);
 }
 

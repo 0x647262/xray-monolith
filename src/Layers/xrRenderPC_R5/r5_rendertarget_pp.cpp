@@ -631,8 +631,7 @@ BOOL r5_table_declares_sampler(const R_constant_table& table)
 //	MIPFILTER=NONE, which smp_linear/smp_base's R4 semantics both contradict (MIPFILTER=LINEAR).
 BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, LPCSTR required)
 {
-	struct SampSpec { LPCSTR name; u32 min_mag; u32 mip; u32 addr; };
-	static const SampSpec samplers[] = {
+	static const R5SampSpec samplers[] = {
 		{"smp_nofilter", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		{"smp_rtlinear", D3DTEXF_LINEAR, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 		{"smp_linear", D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTADDRESS_WRAP},
@@ -642,22 +641,11 @@ BOOL r5_pp_prog_samplers(R_constant_table& table, SimulatorStates& code, LPCSTR 
 		//	sharpening read the opposite edge of the screen along the border. Clamped here, as smp_nofilter is.
 		{"smp_point", D3DTEXF_POINT, D3DTEXF_NONE, D3DTADDRESS_CLAMP},
 	};
-	BOOL found_required = FALSE, found_any = FALSE;
-	for (const auto& s : samplers)
-	{
-		const R_constant* c = table.get(s.name);
-		if (!c)
-			continue;
-		const u32 slot = u32(c->samp.index);
-		code.set_SAMP(slot, D3DSAMP_MINFILTER, s.min_mag);
-		code.set_SAMP(slot, D3DSAMP_MAGFILTER, s.min_mag);
-		code.set_SAMP(slot, D3DSAMP_MIPFILTER, s.mip);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSU, s.addr);
-		code.set_SAMP(slot, D3DSAMP_ADDRESSV, s.addr);
-		found_any = TRUE;
-		if (required && 0 == xr_strcmp(s.name, required))
+	const BOOL found_any = 0 != r5_prog_sampler_bank(table, code, samplers, u32(std::size(samplers)));
+	BOOL found_required = FALSE;
+	for (const R5SampSpec& s : samplers)
+		if (required && 0 == xr_strcmp(s.name, required) && table.get(s.name))
 			found_required = TRUE;
-	}
 	//	`required` is the caller's expected sampler, not a hard contract: corpus versions legitimately swap which bank
 	//	sampler a body uses (deployed ssfx_rain.ps samples smp_rtlinear where R4's blender declares smp_nofilter; the
 	//	IL/SSR/blur/gasmask/sss_ext bodies do the same). DXC reflection keeps only sampled names, so requiring one
