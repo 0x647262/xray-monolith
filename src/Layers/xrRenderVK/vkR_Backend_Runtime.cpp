@@ -134,7 +134,6 @@ void CBackend::vk_invalidate()
 		textures_ds[ds_it++] = 0;
 	for (u32 cs_it = 0; cs_it < mtMaxComputeShaderTextures;)
 		textures_cs[cs_it++] = 0;
-	textures_cs_used = 0;
 	for (u32 uav_stage = 0; uav_stage < mtMaxUAVStages; ++uav_stage)
 	{
 		for (u32 uav_slot = 0; uav_slot < mtMaxComputeShaderTextures;)
@@ -238,7 +237,7 @@ void CBackend::set_Textures(STextureList* _T)
 			          load_surf);
 		}
 		else
-			VERIFY("Invalid enum");
+			VERIFY(!"Invalid enum");
 	}
 
 	//	Clear the slots this list dropped.

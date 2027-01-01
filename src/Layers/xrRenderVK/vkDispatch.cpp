@@ -257,24 +257,15 @@ bool R5_DispatchBindings::CollectConstants(const R_constant_table* ctable,
 				continue;
 			VK_ConstantBufferShadow& shadow = *shadow_ptr;
 
-			u32 offset = shadow.RingOffset();
-			VkBuffer offset_buffer = shadow.RingBuffer();
-			if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame ||
-			    shadow.RingSize() < shadow.ActiveSize())
-			{
-				void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, offset_buffer);
-				if (!dst)
-				{
-					r5_report_gap("constant ring slice full - dispatch skipped");
-					return false;
-				}
-				memcpy(dst, shadow.Data(), shadow.ActiveSize());
-				shadow.MarkUploaded(offset_buffer, offset, Device.dwFrame, shadow.ActiveSize());
-			}
+			u32 offset;
+			VkBuffer offset_buffer;
+			VkDeviceSize range;
+			if (!r5_resolve_block(nullptr, shadow, offset, offset_buffer, range, "constant ring slice full - dispatch skipped"))
+				return false;
 
 			//	shadow.RingBuffer() names the buffer the slice was written to; ConstantRingVK.buffer is the ring's
 			//	current buffer, which may differ.
-			buffers[write_count] = {offset_buffer, offset, shadow.ActiveSize()};
+			buffers[write_count] = {offset_buffer, offset, range};
 
 			VkWriteDescriptorSet& w = writes[write_count];
 			w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -504,12 +495,9 @@ void R5_DispatchBindings::BindSetAndDispatch(VkCommandBuffer cmd, const VK_Pipel
 	//	an allocated set (write it, bind it) instead of the push. The UAV
 	//	restore below still runs if the set cannot be had, so a dropped
 	//	dispatch never leaves a storage image in GENERAL.
-	if (!set_ready)
-	{
-		//	A binding had no dummy buffer or view: nothing is pushed (a write naming a
-		//	null handle is invalid) and the dispatch below is skipped.
-	}
-	else if (pso.set0)
+	//	A FALSE set_ready here means a binding had no dummy buffer or view: nothing is pushed (a write naming a
+	//	null handle is invalid) and the dispatch below is skipped.
+	if (set_ready && pso.set0)
 	{
 		const VkDescriptorSet set0 = FrameLoopVK.AllocSet0(*pso.set0);
 		if (VK_NULL_HANDLE == set0)
@@ -527,7 +515,7 @@ void R5_DispatchBindings::BindSetAndDispatch(VkCommandBuffer cmd, const VK_Pipel
 			                        &set0, 0, nullptr);
 		}
 	}
-	else if (write_count)
+	else if (set_ready && write_count)
 	{
 		HWVK.vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pso.layout, R5_SET_COMPUTE_DRAW,
 		                            write_count, writes);

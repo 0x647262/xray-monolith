@@ -85,7 +85,7 @@ struct VK_OccqHarvestInfo
 // allocator whose `usage` callers compare against `target`/`raw_free`, so they
 // are already inside `usage`; counting them again would subtract the same bytes
 // twice and over-skip texture mips. A log line that prints them asks
-// RenderTargetsVK.Stats itself. Only the texture loader (HeapPressureSkip) and
+// RenderTargetsVK.SnapshotMemory itself. Only the texture loader (HeapPressureSkip) and
 // the residency controller read this reserve; nothing gates render-target
 // creation on it.
 struct VK_StreamingReserve
@@ -391,6 +391,9 @@ public:
 	//	signedness coercion (VUID-00623) reaches it, and AMD/Intel often lack it
 	//	while UDEC3/DEC3N themselves work.
 	BOOL has_vertex_fetch_a2b10g10r10_sint = FALSE;
+	//	R5G6B5_UNORM_PACK16 works as a sampled, copyable 2D image: R5G6B5 DDS data is then uploaded as it is
+	//	instead of expanded to RGBA8.
+	BOOL has_r5g6b5_sampled = FALSE;
 	//	VK_EXT_vertex_attribute_robustness with vertexAttributeRobustness
 	//	enabled: a VS input with no attribute description reads (0,0,0,1), so
 	//	VK_VertexLayout adds no placeholder attribute (vkVertexLayout.h).

@@ -217,6 +217,37 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 	//	grey) would blend towards black through the stand-in. The record probe runs on every call (View() makes
 	//	it anyway); out_type only decides whether the type is handed back to a caller that caches it.
 	const bool array_slot = R5_VK_DIM_2D_ARRAY == vk_dim;
+
+	//	A registry texture whose view type cannot serve the slot; `rec` is read under m_guard.
+	const auto report_record = [&](const Record& rec, bool first_face)
+	{
+		string128 shape;
+		xr_sprintf(shape, "%ux%ux%u, %u mips, %u layers", rec.width, rec.height, rec.depth, rec.mips, rec.layers);
+
+		R5ViewDimFault fault;
+		fault.asset = rec.name.c_str();
+		fault.shape = shape;
+		fault.image = image;
+		fault.wanted_dim = vk_dim;
+		fault.actual = rec.view_type;
+		fault.first_face = first_face;
+		r5_report_view_dim_mismatch(fault, who);
+	};
+	//	The same for a render target. No logical name to give: this registry did not create the image and the target
+	//	pool is not keyed by name, so the pool plus the extent it was created at is the identity the operator has.
+	//	Mip and layer counts are left out of the message.
+	const auto report_target = [&](VkImageViewType have)
+	{
+		string128 shape;
+		R5ViewDimFault fault;
+		fault.asset = "<render target>";
+		fault.shape = r5_rt_shape(image, shape);
+		fault.image = image;
+		fault.wanted_dim = vk_dim;
+		fault.actual = have;
+		r5_report_view_dim_mismatch(fault, who);
+	};
+
 	if (R_constant::VK_DIM_2D == vk_dim || array_slot)
 	{
 		const VkImageViewType slot_type = array_slot ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
@@ -231,19 +262,9 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 				const bool fits = !r5_is_2d_slot_fault(rec.view_type);
 				if (!fits)
 				{
-					string128 shape;
-					xr_sprintf(shape, "%ux%ux%u, %u mips, %u layers", rec.width, rec.height, rec.depth,
-					    rec.mips, rec.layers);
-
-					R5ViewDimFault fault;
-					fault.asset = rec.name.c_str();
-					fault.shape = shape;
-					fault.image = image;
-					fault.wanted_dim = vk_dim;
-					fault.actual = rec.view_type;
-					fault.first_face = VK_IMAGE_VIEW_TYPE_CUBE == rec.view_type && !array_slot;
-					r5_report_view_dim_mismatch(fault, who);
-					if (!fault.first_face)
+					const bool first_face = VK_IMAGE_VIEW_TYPE_CUBE == rec.view_type && !array_slot;
+					report_record(rec, first_face);
+					if (!first_face)
 						return FallbackViewFor(vk_dim);
 				}
 				const VkImageView view = SlotView2D(rec, slot_type);
@@ -263,15 +284,7 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 		//	A target's sampled view is never an array view.
 		if (array_slot || r5_is_2d_slot_fault(have))
 		{
-			//	Same render-target identity as the Cube/3D branch below.
-			string128 shape;
-			R5ViewDimFault fault;
-			fault.asset = "<render target>";
-			fault.shape = r5_rt_shape(image, shape);
-			fault.image = image;
-			fault.wanted_dim = vk_dim;
-			fault.actual = have;
-			r5_report_view_dim_mismatch(fault, who);
+			report_target(have);
 			return FallbackViewFor(vk_dim);
 		}
 		if (out_type)
@@ -298,17 +311,7 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 				return rec.view;
 			}
 
-			string128 shape;
-			xr_sprintf(shape, "%ux%ux%u, %u mips, %u layers", rec.width, rec.height, rec.depth,
-			    rec.mips, rec.layers);
-
-			R5ViewDimFault fault;
-			fault.asset = rec.name.c_str();
-			fault.shape = shape;
-			fault.image = image;
-			fault.wanted_dim = vk_dim;
-			fault.actual = rec.view_type;
-			r5_report_view_dim_mismatch(fault, who);
+			report_record(rec, false);
 			return FallbackViewFor(vk_dim);
 		}
 	}
@@ -327,17 +330,7 @@ VkImageView VK_TextureRegistry::ViewFor(VkImage image, u16 vk_dim, const VK_View
 			return RenderTargetsVK.SampledViewOf(image);
 		}
 
-		//	No logical name to give: this registry did not create the image and the target pool is not
-		//	keyed by name, so the pool plus the extent it was created at is the identity the operator has.
-		//	Mip and layer counts are left out of the message.
-		string128 shape;
-		R5ViewDimFault fault;
-		fault.asset = "<render target>";
-		fault.shape = r5_rt_shape(image, shape);
-		fault.image = image;
-		fault.wanted_dim = vk_dim;
-		fault.actual = have;
-		r5_report_view_dim_mismatch(fault, who);
+		report_target(have);
 		return FallbackViewFor(vk_dim);
 	}
 

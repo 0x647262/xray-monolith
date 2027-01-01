@@ -89,9 +89,9 @@ struct VK_ResidencySnapshot
 // to this name, or one does but nothing has entered residency bookkeeping for it yet.
 //
 // A registered texture is not automatically a tracked one, and that case must not answer TRUE:
-// original_mips is a lazy DDS-header fact and the whole struct reads "unknown" for the entire Unload
-// window, so a texture with no resident image would answer every field with the struct's defaults
-// (skip 0, gen 0, state idle), indistinguishable from a tracked texture really at skip 0.
+// original_mips is unknown until a load or an admission records it, and the whole struct reads "unknown"
+// for the entire Unload window, so a texture with no resident image would answer every field with the
+// struct's defaults (skip 0, gen 0, state idle), indistinguishable from a tracked texture really at skip 0.
 //
 // original_mips is the record's anchor: every skip field is a distance from it, and it is nonzero for
 // every texture this file has bookkept (r5_dds_original_mips floors at 1). So the zero sentinel means
@@ -149,7 +149,7 @@ void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out);
 // finished; the same contract as r5_texture_task_pending (vkSH_Texture.h). Cleared by the worker on
 // every exit (success or failure), never by the render-thread tick: clearing from the tick would
 // deadlock CTexture::Unload's wait if Unload runs on the thread that would reach the next tick().
-// CTexture::Unload spins on this as it does on r5_texture_task_pending, so an in-flight worker's
+// CTexture::Unload waits on this as it does on r5_texture_task_pending, so an in-flight worker's
 // t->surface_get_raw() read (r5_vk_residency_build) cannot race Unload's pSurface mutations.
 bool r5_vk_residency_task_pending(CTexture* t);
 

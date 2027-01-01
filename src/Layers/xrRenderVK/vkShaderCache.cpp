@@ -1306,7 +1306,8 @@ bool VK_ShaderCache::OnRecipeThread()
 // Orphan prune, run by the recipe thread after a pass that reached its end.
 //
 // Every key change (a hashed source edit, a DXC update) leaves the previous key's <16 hex>.spv files
-// behind, and nothing else removes them. A file goes only when ALL hold:
+// behind, and nothing else removes them. After a DXC or option change every old file can go; a source
+// edit's previous key stays named by the manifest, so its file stays. A file goes only when ALL hold:
 //   - its name is exactly 16 lowercase hex digits + ".spv" (the names Store writes), directly inside
 //     shaders_cache\vk\ (no recursion; the manifest, recipe, pipeline-cache and .tmp files do not match);
 //   - the manifest does not name it as a prepared key. The manifest was loaded under the current compiler

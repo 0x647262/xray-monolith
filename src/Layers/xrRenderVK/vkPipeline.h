@@ -611,8 +611,9 @@ private:
 	//	(register-shift numbering in vkConstantTable.h), minus the canonical samplers of a graphics layout. Every graphics layout
 	//	carries SamplerCacheVK.CanonLayout() as set 0 and the per-draw set at R5_SET_GRAPHICS_DRAW (set 1); a compute layout is the
 	//	per-draw set alone, at 0. Layouts are shared by binding signature (GetSigLayout). The draw path reaches the sampler list
-	//	through the Entry GetGraphics returns. nullptr if the layout could not be built. Takes m_guard.
-	const LayoutEntry* GetLayoutEntry(const R_constant_table* ctable, VkShaderStageFlags stages);
+	//	through the Entry GetGraphics returns. nullptr if the layout could not be built, with the refusing create's result in
+	//	`out_result` (left alone otherwise). Takes m_guard.
+	const LayoutEntry* GetLayoutEntry(const R_constant_table* ctable, VkShaderStageFlags stages, VkResult& out_result);
 
 	//	Everything one graphics create reads, assembled by Prepare and then consumed by CreateMonolithic: the stage list (with the
 	//	patched fragment words or module), the vertex input, every fixed-function struct and the dynamic-state list. The create
@@ -721,6 +722,11 @@ private:
 	//	(m_recent_purges). `purge_epoch`/`reset_epoch` are the values read before the module identities were. Caller holds m_guard.
 	bool BuildStillValid(const u64* ids, u32 count, u64 purge_epoch, u64 reset_epoch) const;
 
+	//	Decides what becomes of a finished build (`result` is the failed create's, layouts included). True: publish `entry`. False:
+	//	cache nothing and hand `entry` back, emptied (its pipeline destroyed) when the build went stale, or with its null pipeline
+	//	after an out-of-memory failure, which arms the retry backoff. Caller holds m_guard.
+	bool SettleBuild(Entry& entry, VkResult result, const u64* ids, u32 count, u64 purge_epoch, u64 reset_epoch);
+
 	//	Layout cache identity. The table pointer alone is not an identity: a table lives inside its SVS/SPS/... or is a pass-merged
 	//	heap object, and a freed one's address is reused by the next table, which would then get the previous table's descriptor
 	//	set layout and sampler list. `generation` is a 64-bit content fingerprint of exactly what GetLayoutEntry reads from the
@@ -813,8 +819,9 @@ private:
 	xr_unordered_map<SigKey, SigLayout, SigKeyHash> m_sig_layouts;
 	//	Finds or creates the layouts for one signature. `bindings` is the table's binding list, already sorted and carrying the
 	//	layout's stage flags. nullptr when the set layout or pipeline layout cannot be built, or the allocated-set fallback cannot
-	//	hold the signature (logged). Caller holds m_guard.
-	const SigLayout* GetSigLayout(const xr_vector<VkDescriptorSetLayoutBinding>& bindings, bool graphics);
+	//	hold the signature (logged). `out_result` receives the result of a refusing driver create. Caller holds m_guard.
+	const SigLayout* GetSigLayout(const xr_vector<VkDescriptorSetLayoutBinding>& bindings, bool graphics,
+	                              VkResult& out_result);
 	//	Created once by LoadDiskCache() (serialised by its own mutex, not m_guard) and destroyed by Destroy(); read lock-free by
 	//	worker-thread builds and the first-touch null checks, hence atomic.
 	std::atomic<VkPipelineCache> m_pipeline_cache{VK_NULL_HANDLE};

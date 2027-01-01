@@ -299,9 +299,8 @@ static VkResult r5_create_image(const VkImageCreateInfo& ici, LPCSTR debug_name,
 		//	descriptor path resolves null through FallbackViewFor, the 1x1 transparent-black stand-in.
 		//	Interlocked, not a plain static bool: r5_create_image runs on several textures_load_tasks
 		//	workers at once, and this line must be exactly-once (a bare flag could double-log or interleave
-		//	the probe below). Same idiom as the one-shots in vkPipeline.cpp (s_reported_*).
-		static volatile LONG s_reported_refused_both = 0;
-		if (0 == ::InterlockedExchange(&s_reported_refused_both, 1))
+		//	the probe below). R5_FIRST_TIME() is that latch.
+		if (R5_FIRST_TIME())
 		{
 			VkImage probe = VK_NULL_HANDLE;
 			const VkResult probe_res = vkCreateImage(HWVK.device, &ici, nullptr, &probe);

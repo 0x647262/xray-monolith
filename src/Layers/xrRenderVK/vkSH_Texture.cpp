@@ -38,15 +38,15 @@ namespace
 {
 	struct R5_TextureRetry
 	{
-		u32 next_retry_frame = 0;
+		ULONGLONG next_retry_ms = 0; // GetTickCount64: written on loader threads, which may not read Device
 		u8 attempt = 0;
 	};
 
-	// Stepped backoff in frames (~60 Hz: 0.5s, 1s, 2s, 5s, 10s), the last step repeating for every further
-	// failure. Bounded, so a texture whose file is missing or corrupt settles onto a fixed low-rate retry
-	// cadence instead of retrying on every bind (a draw storm) or backing off without limit.
-	const u32 s_texture_retry_frames[] = { 30, 60, 120, 300, 600 };
-	enum { s_texture_retry_steps = sizeof(s_texture_retry_frames) / sizeof(s_texture_retry_frames[0]) };
+	// Stepped backoff, the last step repeating for every further failure. Bounded, so a texture whose file is
+	// missing or corrupt settles onto a fixed low-rate retry cadence instead of retrying on every bind (a draw
+	// storm) or backing off without limit.
+	const u32 s_texture_retry_delays_ms[] = { 500, 1000, 2000, 5000, 10000 };
+	enum { s_texture_retry_steps = sizeof(s_texture_retry_delays_ms) / sizeof(s_texture_retry_delays_ms[0]) };
 
 	xrCriticalSection s_texture_retry_guard;
 	xr_unordered_map<CTexture*, R5_TextureRetry> s_texture_retry;
@@ -57,7 +57,7 @@ namespace
 	{
 		xrCriticalSectionGuard guard(s_texture_retry_guard);
 		auto it = s_texture_retry.find(t);
-		return it == s_texture_retry.end() || Device.dwFrame >= it->second.next_retry_frame;
+		return it == s_texture_retry.end() || ::GetTickCount64() >= it->second.next_retry_ms;
 	}
 
 	void r5_texture_retry_note_failure(CTexture* t)
@@ -65,7 +65,7 @@ namespace
 		xrCriticalSectionGuard guard(s_texture_retry_guard);
 		R5_TextureRetry& r = s_texture_retry[t];
 		const u32 step = (r.attempt < s_texture_retry_steps) ? r.attempt : (s_texture_retry_steps - 1);
-		r.next_retry_frame = Device.dwFrame + s_texture_retry_frames[step];
+		r.next_retry_ms = ::GetTickCount64() + s_texture_retry_delays_ms[step];
 		if (r.attempt < 0xFF)
 			++r.attempt;
 	}
@@ -159,6 +159,32 @@ namespace
 		_InterlockedExchange(&flag, 0);
 		WakeByAddressAll(const_cast<LONG*>(&flag));
 	}
+}
+
+//	Moved whenever a thread waiting for a load or a residency build may now proceed (r5_texture_sleep_until). One counter
+//	for every texture: waiters are few, and a wake meant for another texture only makes them look again.
+static volatile LONG s_texture_idle_sequence = 0;
+
+LONG r5_texture_idle_ticket()
+{
+	return _InterlockedCompareExchange(&s_texture_idle_sequence, 0, 0);
+}
+
+void r5_texture_idle_wait(LONG ticket)
+{
+	WaitOnAddress(&s_texture_idle_sequence, &ticket, sizeof(LONG), INFINITE);
+}
+
+void r5_texture_idle_signal()
+{
+	_InterlockedIncrement(&s_texture_idle_sequence);
+	WakeByAddressAll(const_cast<LONG*>(&s_texture_idle_sequence));
+}
+
+static void r5_texture_release_loading(CTexture* t)
+{
+	t->flags.bLoading.store(false, std::memory_order_release);
+	r5_texture_idle_signal();
 }
 
 void vk_texture_set_ram_first(bool enabled)
@@ -308,7 +334,13 @@ static void r5_ram_payload_release_victims(xr_vector<VK_TexturePayload*>& victim
 }
 
 static VK_TexturePayload* r5_ram_reload_evicted_sync(CTexture* t);
-static VK_TexturePayload* r5_prepare_dds(LPCSTR name);
+static VK_TexturePayload* r5_prepare_dds(LPCSTR name, bool* out_unloadable = nullptr);
+
+//	A HUD model's texture and a UI one keep their content-skip size under memory pressure (see r5_load_dds).
+static bool r5_texture_no_shed(const CTexture* t)
+{
+	return t->m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(t);
+}
 
 void r5_ram_payload_snapshot(u32& out_count, u64& out_bytes)
 {
@@ -507,8 +539,7 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 		return nullptr;
 
 	u32 mem = 0;
-	//	HUD model and UI textures keep their full chain under pressure (see r5_load_dds).
-	const bool no_shed = m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this);
+	const bool no_shed = r5_texture_no_shed(this);
 	const u32 pressure_skip = no_shed ? 0 : HWVK.HeapPressureSkip();
 	const VK_TextureRegistry::EAdmission admission = no_shed
 		? VK_TextureRegistry::EAdmission::NoShed : VK_TextureRegistry::EAdmission::Normal;
@@ -545,12 +576,14 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 	TexturesVK.SetSourceProvenance(img, payload->source);
 	invalidate_vk_view_cache();
 	TexturesVK.Release(pSurface);
+	//	Before the publish: this takes r5_vk_residency_guard, and once pSurface is visible the engine thread can wait in
+	//	surface_set for the claim this thread still holds while it holds that guard.
+	r5_vk_residency_note_normal_load(this, payload->skipped_mips,
+		effective_skip, payload->original_mips);
 	pSurface = img; // seq_cst store: the image is fully published before any reader can see it
 	if (refresh_desc)
 		desc_update();
 	flags.MemoryUsage = mem;
-	r5_vk_residency_note_normal_load(this, payload->skipped_mips,
-		effective_skip, payload->original_mips);
 	r5_skip_census_note(payload->skipped_mips, pressure_skip, effective_skip);
 	xr_delete(payload);
 	r5_texture_retry_clear(this);
@@ -627,8 +660,10 @@ ID3DBaseTexture* CTexture::surface_get()
 	// Pinned for the whole call (the reload's disk decode and the materialisation below) and released only
 	// after m_ram_materializing is back to 0: a last-reference drop by another owner meanwhile would run
 	// ~CTexture -> Unload(), which waits on m_ram_materializing on this very thread.
-	//	try_acquire refuses a texture whose last owner is already deleting it.
-	ref_texture pin(try_acquire() ? this : nullptr, false);
+	//	try_acquire refuses a texture whose last owner is already deleting it: nothing of it may be touched then.
+	if (!try_acquire())
+		return nullptr;
+	ref_texture pin(this, false);
 
 	ID3DBaseTexture* surface = nullptr;
 	//	The second pass is for a reload that another thread queued while this one looked: a worker's bind of an
@@ -686,7 +721,6 @@ void CTexture::desc_update()
 			desc.Width = w;
 			desc.Height = h;
 			desc.MipLevels = m;
-			desc.ArraySize = 1;
 		}
 	}
 }
@@ -993,6 +1027,17 @@ static void r5_bump_fallback_names(long cls, string1024& out)
 	xr_sprintf(out + len, sizeof(string1024) - len, "]");
 }
 
+//	TRUE for one caller per second: the one that flushes a windowed tally. `next` holds the report-due engine time in ms
+//	(0 = never set) and is compared wrap-safely, as a u32 difference.
+static bool r5_elect_flusher(volatile long& next)
+{
+	const u32 now_ms = Device.dwTimeGlobal;
+	const u32 due = (u32)_InterlockedCompareExchange(&next, 0, 0); // atomic load
+	if (due && s32(now_ms - due) < 0)
+		return false;
+	return _InterlockedCompareExchange(&next, (long)(now_ms + 1000), (long)due) == (long)due;
+}
+
 static void r5_bump_fallback_note(bool is_companion, bool base_exists, LPCSTR name)
 {
 	_InterlockedIncrement(is_companion
@@ -1001,14 +1046,8 @@ static void r5_bump_fallback_note(bool is_companion, bool base_exists, LPCSTR na
 	if (!is_companion || !base_exists)
 		r5_bump_fallback_name_note(is_companion ? R5_BUMP_CLASS_COMPANION_SEVERE : R5_BUMP_CLASS_PRIMARY_MISSING, name);
 
-	//	Wrap-safe deadline: the stamp holds a u32 engine-clock value, 0 = never set. Unsigned subtraction
-	//	avoids signed overflow as the clock grows.
-	const u32 now_ms = Device.dwTimeGlobal;
-	const u32 due = (u32)_InterlockedCompareExchange(&s_bump_fallback_next_report, 0, 0); // atomic load
-	if (due && s32(now_ms - due) < 0)
+	if (!r5_elect_flusher(s_bump_fallback_next_report))
 		return;
-	if (_InterlockedCompareExchange(&s_bump_fallback_next_report, (long)(now_ms + 1000), (long)due) != (long)due)
-		return; // another thread won the flush race for this window
 
 	const long benign = _InterlockedExchange(&s_bump_fallback_companion_benign, 0);
 	const long severe = _InterlockedExchange(&s_bump_fallback_companion_severe, 0);
@@ -1054,25 +1093,24 @@ static long s_skip_census_loads_cum = 0;
 
 static void r5_skip_census_note(u32 content_skip, u32 pressure_skip, u32 effective_total_skip)
 {
-	_InterlockedIncrement(&s_skip_content_hist[content_skip < 2 ? content_skip : 2]);
-	_InterlockedIncrement(&s_skip_pressure_hist[pressure_skip < 4 ? pressure_skip : 4]);
-	_InterlockedIncrement(&s_skip_total_hist[effective_total_skip < 6 ? effective_total_skip : 6]);
+	const u32 content_bucket = content_skip < 2 ? content_skip : 2;
+	const u32 pressure_bucket = pressure_skip < 4 ? pressure_skip : 4;
+	const u32 total_bucket = effective_total_skip < 6 ? effective_total_skip : 6;
+	_InterlockedIncrement(&s_skip_content_hist[content_bucket]);
+	_InterlockedIncrement(&s_skip_pressure_hist[pressure_bucket]);
+	_InterlockedIncrement(&s_skip_total_hist[total_bucket]);
 	_InterlockedIncrement(&s_skip_census_loads);
 
 	// Same increment, cumulative never-reset counterparts (see their declaration above). Sits in this
 	// function, not a second call site, so no new lock and no way to double-count or skip a load between
 	// the two histograms.
-	_InterlockedIncrement(&s_skip_content_cum[content_skip < 2 ? content_skip : 2]);
-	_InterlockedIncrement(&s_skip_pressure_cum[pressure_skip < 4 ? pressure_skip : 4]);
-	_InterlockedIncrement(&s_skip_total_cum[effective_total_skip < 6 ? effective_total_skip : 6]);
+	_InterlockedIncrement(&s_skip_content_cum[content_bucket]);
+	_InterlockedIncrement(&s_skip_pressure_cum[pressure_bucket]);
+	_InterlockedIncrement(&s_skip_total_cum[total_bucket]);
 	_InterlockedIncrement(&s_skip_census_loads_cum);
 
-	const u32 now_ms = Device.dwTimeGlobal;
-	const u32 due = (u32)_InterlockedCompareExchange(&s_skip_census_next_report, 0, 0); // atomic load
-	if (due && s32(now_ms - due) < 0)
+	if (!r5_elect_flusher(s_skip_census_next_report))
 		return;
-	if (_InterlockedCompareExchange(&s_skip_census_next_report, (long)(now_ms + 1000), (long)due) != (long)due)
-		return; // another thread won the flush race for this window
 
 	const long loads = _InterlockedExchange(&s_skip_census_loads, 0);
 	if (!loads)
@@ -1261,7 +1299,7 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content
 	const u32 pressure_skip = no_shed ? 0 : HWVK.HeapPressureSkip();
 	const VK_TextureRegistry::EAdmission admission = no_shed
 		? VK_TextureRegistry::EAdmission::NoShed : VK_TextureRegistry::EAdmission::Normal;
-	const u32 total_skip = content_skip > u32(-1) - pressure_skip ? u32(-1) : content_skip + pressure_skip;
+	const u32 total_skip = content_skip + pressure_skip;
 	const u32 original_mips = VK_TextureRegistry::PeekDDSMips(file->pointer(), file->length());
 	// Keep residency bookkeeping equal to CreateFromDDS's retained-one-level rule. PNG reports one mip
 	// through the same peek boundary, so both normal load and later explicit reopen clamp every requested
@@ -1310,13 +1348,19 @@ static VkImage r5_load_dds(LPCSTR name, u32& mem, bool no_shed, u32* out_content
 	return img;
 }
 
-static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
+//	`out_unloadable`, when non-null, is set on a failure that r5_load_dds would only repeat: no file, or one that cannot
+//	be opened or decoded. A shortage of memory for the CPU copy leaves it alone, since a direct load needs none.
+static VK_TexturePayload* r5_prepare_dds(LPCSTR name, bool* out_unloadable)
 {
 	PROF_EVENT("VK::TexPrepareDDS", PROF_CAT(IO));
 	string_path fname, fn;
 	R5TexSource kind = R5TexSource::Asset;
 	if (!r5_resolve_dds_path(name, fname, fn, &kind))
+	{
+		if (out_unloadable)
+			*out_unloadable = true;
 		return nullptr;
+	}
 
 	IReader* file;
 	{
@@ -1327,20 +1371,25 @@ static VK_TexturePayload* r5_prepare_dds(LPCSTR name)
 	{
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error,
 			ERendererLogVisibility::MainAndDedicated, "VK textures: open failed for '%s'", fn);
+		if (out_unloadable)
+			*out_unloadable = true;
 		return nullptr;
 	}
 
 	VK_TexturePayload* payload = xr_new<VK_TexturePayload>();
 	const u32 content_skip = r5_texture_content_skip(fn);
 	BOOL prepared;
+	bool short_of_memory = false;
 	{
 		PROF_EVENT("VK::TexReadDecode", PROF_CAT(Streaming));
 		prepared = TexturesVK.PrepareFromDDS(fname, file->pointer(),
-			file->length(), content_skip, *payload);
+			file->length(), content_skip, *payload, &short_of_memory);
 	}
 	FS.r_close(file);
 	if (!prepared)
 	{
+		if (out_unloadable && !short_of_memory)
+			*out_unloadable = true;
 		xr_delete(payload);
 		return nullptr;
 	}
@@ -1467,7 +1516,7 @@ ID3DBaseTexture* r5_load_dds_explicit_skip(LPCSTR name, u32 skip, u32& out_mem_u
 	return (ID3DBaseTexture*)img;
 }
 
-//	Residency status; contract in vkSH_Texture.h. Opens the same resolved file r5_load_dds would, but only
+//	Residency admission; contract in vkSH_Texture.h. Opens the same resolved file r5_load_dds would, but only
 //	asks VK_TextureRegistry::PeekDDSMips for the top-level mip count and never creates an image.
 u32 r5_dds_original_mips(LPCSTR name)
 {
@@ -1507,7 +1556,7 @@ void CTexture::Load()
 	//	the claim ours on an already-loaded texture.
 	if (flags.bLoaded)
 	{
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
@@ -1518,7 +1567,7 @@ void CTexture::Load()
 	if (0 == xr_strcmp(*cName, "$null") || strstr(*cName, "$user$"))
 	{
 		flags.bLoaded.store(true, std::memory_order_release);
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
@@ -1550,7 +1599,7 @@ void CTexture::Load()
 			seqMSPF = (fps > 0) ? u32(1000 / fps) : 1000;
 
 			u32 total = 0;
-			const bool no_shed = m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this);
+			const bool no_shed = r5_texture_no_shed(this);
 			//	Resolved name of each seqDATA entry. A frame file that repeats is loaded once: later entries
 			//	share its image, each holding its own reference, so Unload() still releases every entry
 			//	once. MemoryUsage counts it once.
@@ -1600,7 +1649,7 @@ void CTexture::Load()
 			desc_update();
 		}
 		flags.bLoaded.store(true, std::memory_order_release);
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
@@ -1641,7 +1690,7 @@ void CTexture::Load()
 		}
 
 		flags.bLoaded.store(true, std::memory_order_release);
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
@@ -1673,7 +1722,7 @@ void CTexture::Load()
 				xr_delete(pAVI);
 		}
 		flags.bLoaded.store(true, std::memory_order_release);
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
@@ -1702,25 +1751,24 @@ void CTexture::Load()
 			}
 		}
 		flags.bLoaded.store(true, std::memory_order_release);
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
 	//	A HUD model's texture (m_vk_eager) skips the park: the image is made here, on the loading thread,
 	//	not at first bind on the render thread.
+	bool unloadable = false;
 	if (s_texture_ram_first.load(std::memory_order_relaxed) && !m_vk_eager.load(std::memory_order_relaxed))
 	{
-		if (VK_TexturePayload* payload = r5_prepare_dds(fname))
+		if (VK_TexturePayload* payload = r5_prepare_dds(fname, &unloadable))
 		{
 			const u32 payload_width = payload->desc.width;
 			const u32 payload_height = payload->desc.height;
 			const u32 payload_mips = payload->desc.mips;
-			const u32 payload_layers = payload->desc.layers;
 			r5_texture_retry_clear(this);
 			desc.Width = payload_width;
 			desc.Height = payload_height;
 			desc.MipLevels = payload_mips;
-			desc.ArraySize = payload_layers;
 			desc_cache = nullptr;
 			r5_ram_payload_prime();
 			xr_vector<VK_TexturePayload*> victims;
@@ -1729,7 +1777,7 @@ void CTexture::Load()
 				r5_ram_payload_add_locked(this, *payload, victims);
 				m_ram_payload = payload;
 				flags.bLoaded.store(true, std::memory_order_release);
-				flags.bLoading.store(false, std::memory_order_release);
+				r5_texture_release_loading(this);
 			}
 			r5_ram_payload_release_victims(victims);
 			//	A draw is already waiting for it: make the image here rather than at its next bind. Unload() waits
@@ -1742,9 +1790,9 @@ void CTexture::Load()
 	}
 
 	u32 mem = 0, content_skip = 0, total_skip = 0, original_mips = 0;
-	VkImage img = r5_load_dds(fname, mem,
-		m_vk_eager.load(std::memory_order_relaxed) || r5_texture_sized_by_ui(this),
-		&content_skip, &total_skip, &original_mips);
+	VkImage img = VK_NULL_HANDLE;
+	if (!unloadable)
+		img = r5_load_dds(fname, mem, r5_texture_no_shed(this), &content_skip, &total_skip, &original_mips);
 	if (img)
 	{
 		// Not surface_set: that AddRefs, and CreateFromDDS already handed us the creation reference. Assign
@@ -1777,19 +1825,19 @@ void CTexture::Load()
 		r5_vk_residency_note_normal_load(this, content_skip, total_skip, original_mips);
 		r5_texture_retry_clear(this);
 		flags.bLoaded.store(true, std::memory_order_release);
-		flags.bLoading.store(false, std::memory_order_release);
+		r5_texture_release_loading(this);
 		return;
 	}
 
 	//	Failed image create (malformed/unreadable DDS, unsupported format, VMA allocation failure;
-	//	r5_load_dds/CreateFromDDS already logged which): pSurface is left as it was (null on a first load,
+	//	the prepare or r5_load_dds already logged which): pSurface is left as it was (null on a first load,
 	//	or the still-valid PREVIOUS surface on a reload an eviction pass forced), so a valid surface is
 	//	never dropped on failure. bLoaded stays FALSE (unlike every other exit above) so apply_load keeps
 	//	treating this as evicted; `bind` is left as it is, since apply_load ignores it while bLoaded is
 	//	false. r5_texture_retry_note_failure schedules the next admission window, so the re-admit is bounded
 	//	instead of happening on every bind.
 	r5_texture_retry_note_failure(this);
-	flags.bLoading = false;
+	r5_texture_release_loading(this);
 }
 
 void CTexture::Unload()
@@ -1815,8 +1863,8 @@ void CTexture::Unload()
 	// r5_vk_residency_task_pending extends the wait to an in-flight vk_residency worker: its read of
 	// t->surface_get_raw() (r5_vk_residency_build, vkResidency.cpp) is the same class of cross-thread
 	// pSurface access as Load()'s worker.
-	while (flags.bLoading || r5_texture_task_pending(this) || r5_vk_residency_task_pending(this))
-		SwitchToThread();
+	r5_texture_sleep_until([this]
+		{ return !flags.bLoading && !r5_texture_task_pending(this) && !r5_vk_residency_task_pending(this); });
 	//	CLAIM m_ram_materializing rather than only wait for it to read 0: a bind-time materialisation
 	//	(surface_get_for_bind_impl) starting between a plain wait and the teardown below would publish a
 	//	fresh pSurface into a texture this Unload is dismantling. Both evictors reach this body
@@ -1830,10 +1878,13 @@ void CTexture::Unload()
 	//	asks again.
 	//	Load() only tries for m_ram_materializing, and nobody else who holds that waits for bLoading, so this order
 	//	cannot deadlock.
-	while (r5_texture_task_pending(this))
-		SwitchToThread();
-	for (bool idle = false; !flags.bLoading.compare_exchange_weak(idle, true); idle = false)
-		SwitchToThread();
+	r5_texture_sleep_until([this] { return !r5_texture_task_pending(this); });
+	//	The strong exchange: a spurious failure would sleep with nothing left to wake it.
+	r5_texture_sleep_until([this]
+		{
+			bool idle = false;
+			return flags.bLoading.compare_exchange_strong(idle, true);
+		});
 	VK_TexturePayload* payload = nullptr;
 	{
 		xrCriticalSectionGuard guard(s_ram_payload_guard);
@@ -1871,7 +1922,6 @@ void CTexture::Unload()
 	desc.Width = 0;
 	desc.Height = 0;
 	desc.MipLevels = 0;
-	desc.ArraySize = 0;
 	bind = xr_make_delegate(this, &CTexture::apply_load);
 	//	A reload gets its own UI patience instead of one measured from a draw of the unloaded copy.
 	m_vk_ui_asked_ms = 0;
@@ -1887,7 +1937,7 @@ void CTexture::Unload()
 	m_vk_on_demand.compare_exchange_strong(asked, 1);
 
 	//	Both before r5_vk_residency_unload_end: its lock is held by the publisher while it waits for these two flags.
-	flags.bLoading.store(false, std::memory_order_release);
+	r5_texture_release_loading(this);
 	ram_materializing_release(m_ram_materializing);
 
 	//	Clear the Unloading marker set at the top: a request landing after this point re-validates

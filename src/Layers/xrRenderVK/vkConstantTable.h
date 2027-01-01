@@ -32,13 +32,13 @@ inline u32 r5_vk_b_base(u32 cb_type)
 {
     switch (cb_type)
     {
-    case 0x20 /*CB_BufferVertexShader*/:   return r5_vk_b_binding_base(R5_VK_STAGE_VERTEX);
-    case 0x10 /*CB_BufferPixelShader*/:    return r5_vk_b_binding_base(R5_VK_STAGE_PIXEL);
-    case 0x30 /*CB_BufferGeometryShader*/: return r5_vk_b_binding_base(R5_VK_STAGE_GEOMETRY);
-    case 0x40 /*CB_BufferHullShader*/:     return r5_vk_b_binding_base(R5_VK_STAGE_HULL);
-    case 0x50 /*CB_BufferDomainShader*/:   return r5_vk_b_binding_base(R5_VK_STAGE_DOMAIN);
-    case 0x60 /*CB_BufferComputeShader*/:  return r5_vk_b_binding_base(R5_VK_STAGE_COMPUTE);
-    default:                               return R5_VK_SHIFT_B;
+    case CB_BufferVertexShader:   return r5_vk_b_binding_base(R5_VK_STAGE_VERTEX);
+    case CB_BufferPixelShader:    return r5_vk_b_binding_base(R5_VK_STAGE_PIXEL);
+    case CB_BufferGeometryShader: return r5_vk_b_binding_base(R5_VK_STAGE_GEOMETRY);
+    case CB_BufferHullShader:     return r5_vk_b_binding_base(R5_VK_STAGE_HULL);
+    case CB_BufferDomainShader:   return r5_vk_b_binding_base(R5_VK_STAGE_DOMAIN);
+    case CB_BufferComputeShader:  return r5_vk_b_binding_base(R5_VK_STAGE_COMPUTE);
+    default:                      return R5_VK_SHIFT_B;
     }
 }
 

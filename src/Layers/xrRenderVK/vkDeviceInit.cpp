@@ -1111,6 +1111,17 @@ static void r5_probe_format_features(VK_HW& hw, const VkPhysicalDeviceFeatures& 
 				hw.has_bus_texel_atomic ? "yes" : "no");
 	}
 
+	{
+		VkFormatProperties props{};
+		vkGetPhysicalDeviceFormatProperties(hw.physical_device, VK_FORMAT_R5G6B5_UNORM_PACK16, &props);
+		VkImageFormatProperties image_props{};
+		hw.has_r5g6b5_sampled = ((props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) &&
+			VK_SUCCESS == vkGetPhysicalDeviceImageFormatProperties(
+				hw.physical_device, VK_FORMAT_R5G6B5_UNORM_PACK16, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+				VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0,
+				&image_props)) ? TRUE : FALSE;
+	}
+
 	//	D3DDECLTYPE_UDEC3 / DEC3N elements are fetched as A2B10G10R10 UINT and SNORM, which must be
 	//	vertex-buffer capable (VUID-00623); when off, those elements fail as unmapped instead of creating
 	//	an invalid pipeline. The SINT format (the signedness coercion) is probed separately so its absence

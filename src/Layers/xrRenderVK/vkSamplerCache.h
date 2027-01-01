@@ -102,8 +102,8 @@ public:
     // The one layout of Set 0: R5_CANON_SAMPLER_COUNT plain SAMPLER bindings, all graphics stages, no
     // immutable samplers, so it never changes for the life of the device and every pipeline layout built
     // from it stays valid across a console bias change. Created on first use from any thread;
-    // VK_NULL_HANDLE if the device refused it.
-    VkDescriptorSetLayout CanonLayout();
+    // VK_NULL_HANDLE if the device refused it, with the create's result in `out_result`.
+    VkDescriptorSetLayout CanonLayout(VkResult* out_result = nullptr);
 
     // The set holding the canonical samplers for the current Generation(), or
     // VK_NULL_HANDLE while none could be made. Render thread only. A new handle
@@ -155,6 +155,8 @@ private:
     xr_vector<Entry> m_cache;
     xr_vector<Retired> m_retired;
     std::atomic<u32> m_retired_count{0};
+    // A refused vkCreateSampler is retried on every request; logged once until one succeeds.
+    bool m_create_failure_logged = false;
 
     // Canonical set. m_canon_guard covers the layout and the pools; the set, its generation and the
     // retire list are render-thread state like the sweep that drives them, but Destroy runs on the same

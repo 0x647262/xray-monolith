@@ -243,12 +243,6 @@ static u32 r5_dest_to_cb_shift(u32 stageFlag)
 // ---------------------------------------------------------------------------
 // Parse cbuffer members and populate R_constant_table. DXC-stripped cbuffers are silent no-ops.
 // ---------------------------------------------------------------------------
-//	r5_vk_b_base spells the CB_Buffer*Shader nibbles as literals; the assert fails the build if the enum moves.
-static_assert(CB_BufferPixelShader == 0x10 && CB_BufferVertexShader == 0x20 &&
-              CB_BufferGeometryShader == 0x30 && CB_BufferHullShader == 0x40 &&
-              CB_BufferDomainShader == 0x50 && CB_BufferComputeShader == 0x60,
-              "r5_vk_b_base literals no longer match r_constants.h");
-
 // Name lookup for Parse's writes. R_constant_table::get() is a lower_bound, and the table is sorted only
 // between Parse calls: ParseMembers/ParseResources append unsorted and Parse re-sorts once at the end. A
 // lower_bound over the half-appended table can miss a constant this same call added (the same name in two

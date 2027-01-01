@@ -5,6 +5,7 @@
 #pragma once
 
 #include "../../xrCore/log.h"
+#include "vkOnce.h"
 
 enum class ELogSeverity : u8
 {

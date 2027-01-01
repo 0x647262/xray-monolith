@@ -505,7 +505,6 @@ IC void CBackend::clear_cs_resources()
 	}
 	occupied_cs.reset();
 	occupied_uav[R5_SS_COMPUTE].reset();
-	textures_cs_used = 0;
 	T = nullptr;
 }
 

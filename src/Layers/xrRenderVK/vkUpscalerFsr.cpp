@@ -22,6 +22,7 @@
 #include "upscalers/include/ffx_upscale.h"
 #include <spirv_reflect.h> // the SPIR-V enums
 
+#include <atomic>
 #include <mutex>
 
 //	Full path of a loaded module, the exe for null. Empty when it cannot be resolved.
@@ -260,7 +261,7 @@ struct WaveWidening
 {
 	std::mutex lock; //	the library may build its pipelines on threads of its own
 	bool active = false; //	from ContextKey::wave64 when a context is created, even if that fails; cleared on release
-	u32 widened = 0; //	pipelines changed for this context
+	std::atomic<u32> widened{0}; //	pipelines changed for this context; read outside `lock` for the log
 	xr_vector<VkShaderModule> modules; //	the library's modules that may run in waves of 64
 };
 
@@ -836,7 +837,7 @@ bool record_dispatch(const VK_UpscaleFrame& f)
 	//	The library builds its pipelines in the first dispatch, not at creation.
 	if (g.fresh && g.key.wave64)
 		RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-		    "FSR: %u shaders run in waves of 64 (r__vk_fsr_wave64)", s_wave.widened);
+		    "FSR: %u shaders run in waves of 64 (r__vk_fsr_wave64)", s_wave.widened.load(std::memory_order_relaxed));
 	g.fresh = false;
 	return true;
 }

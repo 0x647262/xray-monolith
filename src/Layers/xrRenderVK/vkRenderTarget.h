@@ -154,7 +154,7 @@ public:
 	// Opts a depth target into resting between scopes in DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
 	// (vkDepthLayoutPlan.h) instead of SHADER_READ_ONLY_OPTIMAL, and makes graphics descriptors that sample
 	// it name that layout (GraphicsSampleLayout). One target at a time: the scene depth. Refused (FALSE,
-	// logged once) for anything but a single-layer, stencil-carrying depth target that is not a
+	// logged) for anything but a single-layer, stencil-carrying depth target that is not a
 	// shadow map. Moves the image to that layout (one-shot in the upload batch) before publishing it, so a
 	// graphics descriptor never names a layout the image is not in. Call it at target creation, before any
 	// frame records a use of the image. FALSE (logged) when refused or when the move could not be submitted;
@@ -356,14 +356,10 @@ public:
 	// (level unload, right after an explicit vkDeviceWaitIdle) frees unconditionally.
 	void CollectGarbage(BOOL force = FALSE);
 
-	// Memory attribution: retired bytes are captured from VMA at creation and carried with the deferred
-	// record, so no close-time VMA walk is needed. Census under m_guard; live and retired bytes overlap VMA
-	// heap usage, so callers must not add them to VmaBudget pressure.
-	void Stats(u32& live, u64& live_bytes, u32& retired, u64& retired_bytes) const;
-
-	// Retirement snapshot for the reset-memory record. Same population and
-	// single m_guard scope as Stats() above - live sums alloc_bytes over
-	// m_records. retire_min/retire_max are the
+	// Memory attribution and the retirement snapshot for the reset-memory record: retired bytes are captured
+	// from VMA at creation and carried with the deferred record, so no close-time VMA walk is needed. Census
+	// in one m_guard scope; live and retired bytes overlap VMA heap usage, so callers must not add them to
+	// VmaBudget pressure. live sums alloc_bytes over m_records. retire_min/retire_max are the
 	// smallest/largest Retired::stamp.frame this call observed - the
 	// timeline value each retiree becomes safe to free at, not a byte
 	// size. Both are 0 when retired_count == 0; a caller MUST check

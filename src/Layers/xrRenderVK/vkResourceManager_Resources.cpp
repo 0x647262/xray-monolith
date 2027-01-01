@@ -779,6 +779,8 @@ namespace
 			s_pending_tasks.erase(it);
 			--s_inline_loads;
 		}
+		r5_texture_idle_signal();
+
 		return true;
 	}
 }
@@ -854,6 +856,8 @@ bool r5_texture_task_admit_load(CTexture* t, [[maybe_unused]] bool evicted_reloa
 	task.epoch = s_texture_task_epoch;
 	if (!s_pending_tasks.emplace(t, task).second)
 		return false;
+	//	A thread already waiting for this texture can run the new task itself.
+	r5_texture_idle_signal();
 
 	const DWORD this_thread_id = GetCurrentThreadId();
 		//	No try/catch: the renderer builds with C++ exceptions off engine-wide, so a submission
@@ -892,6 +896,7 @@ bool r5_texture_task_admit_load(CTexture* t, [[maybe_unused]] bool evicted_reloa
 						s_pending_tasks.erase(it);
 					}
 				}
+				r5_texture_idle_signal();
 			}
 		} pending_guard{t};
 
@@ -911,21 +916,15 @@ void r5_texture_wait_loading(CTexture* t, bool allow_inline_load)
 	if (!t->flags.bLoading && !r5_texture_task_pending(t))
 		return;
 
-
-	for (;;)
-	{
-		// A stolen Load can still leave bLoading set when another thread
-		// was inside Load() or Unload() already (it returns at once then);
-		// the check below keeps waiting for that thread.
-		if (allow_inline_load)
+	r5_texture_sleep_until([t, allow_inline_load]
 		{
-			(void)r5_texture_task_steal(t);
-		}
-		if (!t->flags.bLoading && !r5_texture_task_pending(t))
-			break;
-		SwitchToThread();
-	}
-
+			// A stolen Load can still leave bLoading set when another thread
+			// was inside Load() or Unload() already (it returns at once then);
+			// the check below keeps waiting for that thread.
+			if (allow_inline_load)
+				(void)r5_texture_task_steal(t);
+			return !t->flags.bLoading && !r5_texture_task_pending(t);
+		});
 }
 
 // Prefetch set ownership stage - see vkSH_Texture.h for contract. The stage

@@ -119,6 +119,7 @@
     <ClInclude Include="..\xrRenderVK\vkFrameLoop.h" />
     <ClInclude Include="..\xrRenderVK\vkHW_internal.h" />
     <ClInclude Include="..\xrRenderVK\vkLog.h" />
+    <ClInclude Include="..\xrRenderVK\vkOnce.h" />
     <ClInclude Include="..\xrRenderVK\vkDebugGate.h" />
     <ClInclude Include="..\xrRenderVK\vkConstantRing.h" />
     <ClInclude Include="..\xrRender\GpuTimeline.h" />

@@ -53,11 +53,13 @@ public:
         LPCSTR debug_name = nullptr);
 
     // Log-free predicates over the element -> input match BuildEx makes, for callers that must decide
-    // without building or logging (the pre-warm walk, the pipeline prewarm path). They share BuildEx's
-    // tables, so they cannot drift from it.
-    //   DeclContradictsVS  an element BuildEx refuses outright: an unmapped declaration type, or an
-    //                      int/float mismatch with the input it feeds. TRUE means the pairing is a
-    //                      cross-product artefact that no correct draw uses.
+    // without building or logging (the pre-warm walk, the pipeline prewarm path). They resolve each element
+    // as BuildEx does, so they cannot drift from it.
+    //   DeclContradictsVS  an element BuildEx refuses the pipeline for: an unmapped declaration type, an
+    //                      int/float mismatch with the input it feeds, a location past
+    //                      maxVertexInputAttributes, or an unsupported A2B10G10R10_SINT fetch. It does not
+    //                      check BuildEx's refusals for an input nothing feeds (an empty declaration, or
+    //                      no room for a placeholder).
     //   FirstUnfedInput    the first VS input no element feeds, nullptr when every input is fed.
 
     static bool DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9* els);

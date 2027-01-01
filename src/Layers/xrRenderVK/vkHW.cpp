@@ -19,7 +19,7 @@
 #include "vkHW.h"
 #include "vkFrameLoop.h"
 #include "vkBarrier.h"
-#include "vkRenderTarget.h" // RenderTargetsVK.Stats for HeapPressureSkip's log lines
+#include "vkRenderTarget.h" // RenderTargetsVK.SnapshotMemory for HeapPressureSkip's log lines
 #include "vkLog.h"
 #include "vkWsi.h" // WsiVK.DeviceWaitIdle
 #define VMA_IMPLEMENTATION
@@ -820,13 +820,6 @@ u32 VK_HW::HeapPressureSkip()
 	//	threshold would flap the load-time skip mid-level-load and bake load ORDER into
 	//	texture quality. Raising the band is immediate (it is the OOM guard); dropping one
 	//	needs consumption to fall k_release_margin points BELOW the threshold that raised it.
-	//	TODO: the OOM-guard slack scales with the reserve. The top band (90% of
-	//	reserve consumed, skip 4) engages at raw_free <= 10% of the reserve, so a
-	//	smaller reserve means less absolute cushion against a burst of concurrent
-	//	loader-thread admissions between two HeapPressureSkip calls. Not a proven
-	//	regression. Option: raise the top band's entry percent (or add a fifth band)
-	//	so the absolute MB trigger of the strongest skip does not shrink with the
-	//	reserve.
 	static const u32 k_band_entry[] = {0, 25, 50, 75, 90}; // band i is entered at consumed_percent >= entry[i]
 	static const u32 k_band_skip[] = {0, 1, 2, 3, 4}; // bounded: controller can recover one-mip transitions
 	constexpr LONG k_band_last = LONG(sizeof(k_band_skip) / sizeof(k_band_skip[0])) - 1;
@@ -857,9 +850,7 @@ u32 VK_HW::HeapPressureSkip()
 			skip ? ERendererLogVisibility::MainAndDedicated : ERendererLogVisibility::DedicatedOnly;
 		//	Read here, not with the reserve: it takes the target registry's lock and walks every
 		//	target, and only these two lines use it.
-		u32 rt_live = 0, rt_retired = 0;
-		u64 rt_live_bytes = 0, rt_retired_bytes = 0;
-		RenderTargetsVK.Stats(rt_live, rt_live_bytes, rt_retired, rt_retired_bytes);
+		const u64 rt_live_bytes = RenderTargetsVK.SnapshotMemory().live_bytes;
 		RendererLog(ELogCategory::Memory, severity, visibility,
 		      "VK textures: raw budget %u/%u MB (%u%% used) | reserve %u MB = swapchain %u%s + safety %u (staging-growth %u MB excluded - host memory; rt %u MB excluded - already in usage) "
 		      "| raw free %u MB -> reserve consumed %u MB (%u%%) -> load-time top-mip skip %u (band %u/%u) "

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "vkDraw.h"
+#include "vkSkinBones.h" // r5_resolve_block
 
 //	Defined in vkDraw.cpp.
 extern CResourceManager* r5_vk_resource_manager;
@@ -135,4 +136,37 @@ inline LPCSTR r5_dim_name(u16 dim)
 	case R5_VK_DIM_2D_ARRAY: return "2D array";
 	default: return "2D";
 	}
+}
+
+// One constant block's ring slice for this draw or dispatch. A palette set for a draw (vkSkinBones.h; `skin_state` is
+// the recorder's, null for a dispatch) already sits in its ring slice: that is named as is and the shadow is left
+// alone. Any other block is appended to the ring only when its bytes changed or its cached offset does not survive
+// into this frame. The shadow remembers only its last slice, so the upload and the write that names it go together: a
+// later upload moves the offset to another draw's constants. `range` is what a push write of the block carries.
+// FALSE = the ring is full: `ring_full_gap` is reported and the caller drops its draw or dispatch.
+inline BOOL r5_resolve_block(VK_SkinBonesState* skin_state, VK_ConstantBufferShadow& shadow, u32& offset,
+    VkBuffer& buffer, VkDeviceSize& range, LPCSTR ring_full_gap)
+{
+	if (const VK_SkinBind* skin = skin_state ? vk_skin_pending_for(*skin_state, &shadow) : nullptr)
+	{
+		offset = skin->offset;
+		buffer = skin->buffer;
+		range = R5_SKIN_BLOCK_BYTES;
+		return TRUE;
+	}
+	offset = shadow.RingOffset();
+	buffer = shadow.RingBuffer();
+	range = shadow.ActiveSize();
+	if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame || shadow.RingSize() < shadow.ActiveSize())
+	{
+		void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, buffer);
+		if (!dst)
+		{
+			r5_report_gap(ring_full_gap);
+			return FALSE;
+		}
+		memcpy(dst, shadow.Data(), shadow.ActiveSize());
+		shadow.MarkUploaded(buffer, offset, Device.dwFrame, shadow.ActiveSize());
+	}
+	return TRUE;
 }

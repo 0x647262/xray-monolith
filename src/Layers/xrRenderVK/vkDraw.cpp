@@ -467,9 +467,11 @@ static bool r5_view_type_fits_dim(u32 view_type, u16 dim)
 //   6. state->samplers[stage][slot]: the VkSampler each SAMPLER binding resolves to (state ==
 //      CBackend::state cast to vkState*). Not re-read: `state` is part of the cache key
 //      (way.state_uid == draw_state->uid), and a vkState's sampler array is filled once by InitSamplers
-//      and rewritten only by VK_RefreshStateSamplers (vkState.cpp), which r5_sync_sampler_generation
-//      runs on an r__tf_aniso/r__tf_mipbias change and which invalidates this whole cache via
-//      sampler_generation. An unchanged pointer plus generation proves an unchanged handle.
+//      and rewritten only by VK_RefreshStateSamplers (vkState.cpp) and, for its derived copies of a pass
+//      state, by derived_state (r5_bus_mask.cpp), which recopies them once the sweep generation moved.
+//      r5_sync_sampler_generation runs the sweep on an r__tf_aniso/r__tf_mipbias change, and the new
+//      generation invalidates this whole cache via sampler_generation. An unchanged pointer plus generation
+//      proves an unchanged handle.
 //   7. pso.layout: the descriptor set layout the writes are pushed against; part of the cache key with
 //      ctable and samplers (both imply it, as GetLayoutEntry builds all three from the same ctable). That a
 //      pipeline bind drops the push memo is VK_DrawStateCache::desc_valid's rule above; this cache only
@@ -1140,6 +1142,14 @@ void R5_DrawPrep::GatherDynInputs(const CBackend& be, const VK_DrawRecorder& rec
 	memcpy(in.blend_const, bc.v, sizeof(in.blend_const));
 }
 
+//	Said once in every mode: with no canonical set nothing can be drawn, and r5_report_gap is silent without -dxdebug / -vkdebug.
+static void r5_report_no_canon_set()
+{
+	if (R5_FIRST_TIME())
+		RendererLog(ELogCategory::Gap, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+		    "VK: canonical sampler set unavailable - draws are skipped until it can be built");
+}
+
 // Pipeline for the recorded state: L1 / manager lookup, then bind. FALSE = skip the draw.
 BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 {
@@ -1245,7 +1255,7 @@ BOOL R5_DrawPrep::LookupAndBindPipeline(R5_DrawPrep& p)
 	//	already logged why).
 	if (VK_NULL_HANDLE == SamplerCacheVK.CanonSet())
 	{
-		r5_report_gap("canonical sampler set unavailable - draw skipped");
+		r5_report_no_canon_set();
 		return FALSE;
 	}
 
@@ -1648,7 +1658,7 @@ ICF BOOL R5_DrawPrep::ResolvePipeline(R5_DrawPrep& p)
 		//	The one skip condition of the resolve that is not a function of the gathered inputs.
 		if (VK_NULL_HANDLE == SamplerCacheVK.CanonSet())
 		{
-			r5_report_gap("canonical sampler set unavailable - draw skipped");
+			r5_report_no_canon_set();
 			return FALSE;
 		}
 	}
@@ -1671,10 +1681,7 @@ ICF void R5_DrawPrep::RecordDynamicState(R5_DrawPrep& p)
 	VK_DrawStateCache& c = p.rec.draw;
 	R5_DynInputs dyn_in;
 	R5_DrawPrep::GatherDynInputs(p.be, p.rec, dyn_in);
-	if (c.dyn_inputs_valid && 0 == memcmp(&c.dyn_inputs, &dyn_in, sizeof(dyn_in)))
-	{
-	}
-	else
+	if (!c.dyn_inputs_valid || 0 != memcmp(&c.dyn_inputs, &dyn_in, sizeof(dyn_in)))
 	{
 		R5_DrawPrep::EmitDynamicState(p);
 		memcpy(&c.dyn_inputs, &dyn_in, sizeof(dyn_in));
@@ -1742,38 +1749,6 @@ R5_DescDraw R5_DrawPrep::SelectDescriptorWay(R5_DrawPrep& p)
 	VK_DescAssemblyCache& dc = rec.desc_ways[way_index];
 	const BOOL same_shader = mru_hit || restored;
 	return R5_DescDraw{p, draw_state, restored, dh, dc, !same_shader};
-}
-
-// One constant block's ring slice for this draw. A palette set for this draw (vkSkinBones.h) already sits in its ring
-// slice: that is named as is and the shadow is left alone. Any other block is appended to the ring only when its
-// bytes changed or its cached offset does not survive into this frame. The shadow remembers only its last slice, so
-// the upload and the write that names it go together: a later upload moves the offset to another draw's constants.
-// `range` is what a push write of the block carries. FALSE = the ring is full: the draw is dropped.
-static BOOL r5_resolve_block(VK_SkinBonesState& skin_state, VK_ConstantBufferShadow& shadow, u32& offset,
-    VkBuffer& buffer, VkDeviceSize& range)
-{
-	if (const VK_SkinBind* skin = vk_skin_pending_for(skin_state, &shadow))
-	{
-		offset = skin->offset;
-		buffer = skin->buffer;
-		range = R5_SKIN_BLOCK_BYTES;
-		return TRUE;
-	}
-	offset = shadow.RingOffset();
-	buffer = shadow.RingBuffer();
-	range = shadow.ActiveSize();
-	if (shadow.Changed() || shadow.RingFrame() != Device.dwFrame || shadow.RingSize() < shadow.ActiveSize())
-	{
-		void* dst = ConstantRingVK.Alloc(shadow.ActiveSize(), offset, buffer);
-		if (!dst)
-		{
-			r5_report_gap("constant ring slice full - draw skipped");
-			return FALSE;
-		}
-		memcpy(dst, shadow.Data(), shadow.ActiveSize());
-		shadow.MarkUploaded(buffer, offset, Device.dwFrame, shadow.ActiveSize());
-	}
-	return TRUE;
 }
 
 //	Resolves the view and layout of one sampled image binding into `img`, and returns in `fp` what it was
@@ -1970,7 +1945,7 @@ ICF BOOL R5_DrawPrep::AssembleConstants(const R5_DescDraw& dd, u32& out_count)
 			u32 offset;
 			VkBuffer offset_buffer;
 			VkDeviceSize range;
-			if (!r5_resolve_block(skin, shadow, offset, offset_buffer, range))
+			if (!r5_resolve_block(&skin, shadow, offset, offset_buffer, range, "constant ring slice full - draw skipped"))
 			{
 				out_count = 0;
 				return FALSE;
@@ -2352,7 +2327,7 @@ BOOL R5_DrawPrep::CommitDescriptorList(R5_DescDraw& dd)
 			u32 offset;
 			VkBuffer offset_buffer;
 			VkDeviceSize range;
-			if (!r5_resolve_block(skin, *e.shadow, offset, offset_buffer, range))
+			if (!r5_resolve_block(&skin, *e.shadow, offset, offset_buffer, range, "constant ring slice full - draw skipped"))
 			{
 				dh.valid = FALSE;
 				return FALSE;

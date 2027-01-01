@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "vkOnce.h"
+
 // Logging seam for vkShaderShim.cpp, which is also compiled into the offline shader validator (no
 // xrCore, no engine). The validator's r5_standalone_shim.h defines the same two macros over Msg() /
 // g_vkdebug before this file is reached, so the shim source is identical in both builds.

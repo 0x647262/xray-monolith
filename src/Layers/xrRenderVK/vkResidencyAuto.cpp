@@ -25,7 +25,7 @@
 #include <cstdarg>
 
 #include "vkResidency.h"
-#include "vkRenderTarget.h" // RenderTargetsVK.Stats for the pressure log lines
+#include "vkRenderTarget.h" // RenderTargetsVK.SnapshotMemory for the pressure log lines
 #include "vkTexture.h"
 #include "vkSH_Texture.h" // r5_texture_task_pending
 #include "vkLog.h"
@@ -358,10 +358,7 @@ namespace
 	// so ask only when the line prints, with no residency lock held.
 	u64 live_render_target_bytes()
 	{
-		u32 live = 0, retired = 0;
-		u64 live_bytes = 0, retired_bytes = 0;
-		RenderTargetsVK.Stats(live, live_bytes, retired, retired_bytes);
-		return live_bytes;
+		return RenderTargetsVK.SnapshotMemory().live_bytes;
 	}
 
 	AutoPressureSnapshot r5_vk_residency_auto_pressure()
@@ -1333,7 +1330,7 @@ namespace
 			// CTexture::Load() sets bLoaded=TRUE at its own exit points (vkSH_Texture.cpp), but the
 			// admitting task's pending-map cleanup runs after Load() returns, on the same worker thread:
 			// a narrow window where bLoaded is TRUE and bLoading FALSE while r5_texture_task_pending(t) is
-			// still TRUE. Excluding it here (not only relying on Unload()'s spin-wait on that predicate)
+			// still TRUE. Excluding it here (not only relying on Unload()'s wait on that predicate)
 			// keeps a texture still finishing a normal load task out of ranking entirely, matching the
 			// "not pending" emergency-candidate exclusion.
 			if (r5_texture_task_pending(t))
@@ -2673,7 +2670,7 @@ void r5_vk_residency_stop_and_wait()
 
 // `vk_residency auto` console status line (contract: vkResidency.h). Safe off the render thread: the
 // counters are copied under r5_vk_residency_guard, which is released before
-// HWVK.DeviceLocalStreamingBudget (behind r5_vk_residency_auto_pressure) and RenderTargetsVK.Stats take
+// HWVK.DeviceLocalStreamingBudget (behind r5_vk_residency_auto_pressure) and RenderTargetsVK.SnapshotMemory take
 // their own owners' locks.
 void r5_vk_residency_auto_status(LPSTR out, size_t out_size)
 {

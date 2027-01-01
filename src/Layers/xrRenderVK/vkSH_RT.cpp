@@ -33,8 +33,7 @@ static VkFormat r5_shadow_depth_format()
 	if (k_need == (fp.optimalTilingFeatures & k_need))
 		return VK_FORMAT_D32_SFLOAT;
 
-	static volatile LONG s_reported = 0;
-	if (0 == ::InterlockedExchange(&s_reported, 1))
+	if (R5_FIRST_TIME())
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
 		    "VK RT: D32_SFLOAT lacks attachment+sampled+filter_linear here (features 0x%X), shadow maps fall back to format %u",
 		    u32(fp.optimalTilingFeatures), u32(HWVK.depth_stencil_format));

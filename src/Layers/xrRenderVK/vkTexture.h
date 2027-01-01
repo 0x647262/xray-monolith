@@ -139,8 +139,10 @@ public:
 	VkImage CreateFromDDS(LPCSTR debug_name, const void* dds, size_t dds_size, u32& out_mem_usage,
 	                      u32 skip_mips = 0, EAdmission admission = EAdmission::Normal,
 	                      u32* out_effective_skip = nullptr);
-	// CPU-only decoder and tightly packed selected-mip ownership for RAM-first loads.
-	BOOL PrepareFromDDS(LPCSTR debug_name, const void* dds, size_t dds_size, u32 skip_mips, VK_TexturePayload& out);
+	// CPU-only decoder and tightly packed selected-mip ownership for RAM-first loads. A failure sets
+	// `out_short_of_memory` when system memory ran out, and leaves it false when the data cannot be decoded.
+	BOOL PrepareFromDDS(LPCSTR debug_name, const void* dds, size_t dds_size, u32 skip_mips, VK_TexturePayload& out,
+		bool* out_short_of_memory = nullptr);
 	VkImage CreatePrepared(LPCSTR debug_name, const VK_TexturePayload& payload, u32& out_mem_usage,
 		u32 extra_skip = 0, EAdmission admission = EAdmission::Normal, u32* out_effective_skip = nullptr);
 
