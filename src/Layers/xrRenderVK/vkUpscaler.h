@@ -13,33 +13,33 @@ std::wstring vk_exe_directory();
 
 struct VK_UpscaleImage
 {
-	VkImage image = VK_NULL_HANDLE;
-	VkImageView view = VK_NULL_HANDLE; //	samples the whole image; for depth, its depth aspect only
-	VkFormat format = VK_FORMAT_UNDEFINED;
-	VkExtent2D extent = {}; //	size the image was created at
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE; //	samples the whole image; for depth, its depth aspect only
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkExtent2D extent = {}; //	size the image was created at
 };
 
 //	Image layouts are the caller's job. An adapter trusts the layouts named here and leaves every image
 //	in the layout it found it.
 struct VK_UpscaleFrame
 {
-	VkCommandBuffer cmd = VK_NULL_HANDLE; //	recording, outside any rendering scope
+    VkCommandBuffer cmd = VK_NULL_HANDLE; //	recording, outside any rendering scope
 
-	VK_UpscaleImage color;  //	jittered scene colour. SHADER_READ_ONLY_OPTIMAL
-	VK_UpscaleImage depth;  //	scene depth, 0 near to 1 far. SHADER_READ_ONLY_OPTIMAL
-	VK_UpscaleImage motion; //	xy = (current - previous) position in UV units, y down, without jitter. SHADER_READ_ONLY_OPTIMAL
-	VK_UpscaleImage output; //	created with STORAGE usage. GENERAL
+    VK_UpscaleImage color;  //	jittered scene colour. SHADER_READ_ONLY_OPTIMAL
+    VK_UpscaleImage depth;  //	scene depth, 0 near to 1 far. SHADER_READ_ONLY_OPTIMAL
+    VK_UpscaleImage motion; //	xy = (current - previous) position in UV units, y down, without jitter. SHADER_READ_ONLY_OPTIMAL
+    VK_UpscaleImage output; //	created with STORAGE usage. GENERAL
 
-	VkExtent2D render_size = {}; //	the frame inside color, depth and motion (their top-left corner)
+    VkExtent2D render_size = {}; //	the frame inside color, depth and motion (their top-left corner)
 
-	float jitter_x = 0.f; //	this frame's camera jitter in render pixels, x right and y down
-	float jitter_y = 0.f;
-	float frame_time_ms = 0.f;
-	float near_z = 0.f;
-	float far_z = 0.f;
-	float fov_y = 0.f; //	radians
+    float jitter_x = 0.f; //	this frame's camera jitter in render pixels, x right and y down
+    float jitter_y = 0.f;
+    float frame_time_ms = 0.f;
+    float near_z = 0.f;
+    float far_z = 0.f;
+    float fov_y = 0.f; //	radians
 
-	bool reset = false; //	history cannot be reused: first frame, camera cut
+    bool reset = false; //	history cannot be reused: first frame, camera cut
 };
 
 //	FidelityFX Super Resolution, loaded at run time from amd_fidelityfx_loader_vk.dll beside the exe.
@@ -47,9 +47,9 @@ struct VK_UpscaleFrame
 
 struct VK_FsrOptions
 {
-	u32 version = 3; //	major version, 3 or 4
-	bool debug_view = false; //	draws the provider's motion vectors and history weight over the output
-	bool wave64 = true; //	FSR 4 on RDNA 2: runs its shaders in waves of 64 where the picture cannot change
+    u32 version = 3;         //	major version, 3 or 4
+    bool debug_view = false; //	draws the provider's motion vectors and history weight over the output
+    bool wave64 = true;      //	FSR 4 on RDNA 2: runs its shaders in waves of 64 where the picture cannot change
 };
 
 //	Takes effect at the next dispatch, without new render targets. Version 3 stands in when the device does not

@@ -801,7 +801,15 @@ int main(int argc, char** argv)
                         // one descriptor set for the whole pass
                         uint32_t descriptors = ps->info.drawDescriptors + producer.info.drawDescriptors;
                         if (hasGs)
-                            descriptors += slots[vsIt->second[0]].info.drawDescriptors;
+                        {
+                            // a geometry shader variant does not say which vertex shader variant (SKIN_n) is
+                            // drawn with it, so count the widest one
+                            uint32_t widestVs = 0;
+                            for (size_t v : vsIt->second)
+                                if (slots[v].info.compiled)
+                                    widestVs = std::max<uint32_t>(widestVs, slots[v].info.drawDescriptors);
+                            descriptors += widestVs;
+                        }
                         if (descriptors > MAX_DRAW_DESCRIPTORS)
                         {
                             Issue iss;

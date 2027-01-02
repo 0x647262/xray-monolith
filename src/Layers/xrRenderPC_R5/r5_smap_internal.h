@@ -8,7 +8,7 @@
 #include "r5_engine_interface.h"
 #include "r5_vk_demand.h"
 #include "../xrRender/FBasicVisual.h"
-#include "../xrRender/FVisual.h" // Fvisual::m_fast/rm_geom
+#include "../xrRender/FVisual.h"      // Fvisual::m_fast/rm_geom
 #include "../xrRender/FProgressive.h" // FProgressive::vk_resolve_draw (R5MdiReplay)
 #include "../xrRender/DetailManager.h"
 #include "r5_rendertarget.h"
@@ -28,19 +28,22 @@
 //	zero fragments is API-legal, and matrices ride the constant ring so no draw-state census sees it.
 struct R5SmapPhaseScope
 {
-	CRender& render;
-	const u32 saved;
+    CRender& render;
+    const u32 saved;
 
-	explicit R5SmapPhaseScope(CRender& R) : render(R), saved(R.phase) { render.phase = CRender::PHASE_SMAP; }
-	~R5SmapPhaseScope()
-	{
-		RCache.set_xform_world(Fidentity);
-		RCache.set_xform_view(Device.mView);
-		RCache.set_xform_project(Device.mProject);
-		render.phase = saved;
-	}
-	R5SmapPhaseScope(const R5SmapPhaseScope&) = delete;
-	R5SmapPhaseScope& operator=(const R5SmapPhaseScope&) = delete;
+    explicit R5SmapPhaseScope(CRender& R) : render(R), saved(R.phase)
+    {
+        render.phase = CRender::PHASE_SMAP;
+    }
+    ~R5SmapPhaseScope()
+    {
+        RCache.set_xform_world(Fidentity);
+        RCache.set_xform_view(Device.mView);
+        RCache.set_xform_project(Device.mProject);
+        render.phase = saved;
+    }
+    R5SmapPhaseScope(const R5SmapPhaseScope&) = delete;
+    R5SmapPhaseScope& operator=(const R5SmapPhaseScope&) = delete;
 };
 
 //	Grouped (shadow static) replay. The sun-cascade static replay and the rain and local-light static caster
@@ -56,29 +59,29 @@ struct R5SmapPhaseScope
 //	passes per frame), cleared each frame with its capacity kept so nothing allocates after warm-up.
 struct R5MdiFrame
 {
-	struct Ent
-	{
-		SPass* p;
-		bool ok;
-	};
-	u32 stamp = 0; // Device.dwFrame + 1 of the last frame decided
-	SPass* last_p = nullptr;
-	bool last_ok = false;
-	xr_vector<Ent> memo;
+    struct Ent
+    {
+        SPass* p;
+        bool ok;
+    };
+    u32 stamp = 0; // Device.dwFrame + 1 of the last frame decided
+    SPass* last_p = nullptr;
+    bool last_ok = false;
+    xr_vector<Ent> memo;
 };
 inline R5MdiFrame r5_mdi_frame_state;
 inline xr_vector<VkDrawArgs> r5_mdi_group_args; // the open group's draws, capacity kept
 
 inline const R5MdiFrame& r5_mdi_frame()
 {
-	R5MdiFrame& F = r5_mdi_frame_state;
-	if (F.stamp != Device.dwFrame + 1)
-	{
-		F.stamp = Device.dwFrame + 1;
-		F.last_p = nullptr;
-		F.memo.clear();
-	}
-	return F;
+    R5MdiFrame& F = r5_mdi_frame_state;
+    if (F.stamp != Device.dwFrame + 1)
+    {
+        F.stamp = Device.dwFrame + 1;
+        F.last_p = nullptr;
+        F.memo.clear();
+    }
+    return F;
 }
 
 //	Pass-level legality: no tessellation (Render draws it from the full mesh, while vk_resolve_draw always picks the
@@ -87,44 +90,44 @@ inline const R5MdiFrame& r5_mdi_frame()
 //	at all is ineligible, never assumed legal. A pass without a hull shader holds the "null" one, whose sh is null.
 inline bool r5_mdi_pass_ok(SPass* p)
 {
-	if (!p)
-		return false;
-	R5MdiFrame& F = r5_mdi_frame_state;
-	if (p == F.last_p)
-		return F.last_ok;
-	bool ok = false, memoized = false;
-	for (const R5MdiFrame::Ent& e : F.memo)
-	{
-		if (e.p == p)
-		{
-			ok = e.ok;
-			memoized = true;
-			break;
-		}
-	}
-	if (!memoized)
-	{
-		R_constant_table* t = p->constants._get();
-		if (!(p->hs && p->hs->sh) && !(t && r5_mdi_table_has_lod(t)))
-		{
-			const SState* ss = p->state._get();
-			const vkState* s = ss ? ss->state : nullptr;
-			ok = s && s->z_enable && s->z_write && (D3DCMP_LESS == s->z_func || D3DCMP_LESSEQUAL == s->z_func);
-		}
-		F.memo.push_back({p, ok});
-	}
-	F.last_p = p;
-	F.last_ok = ok;
-	return ok;
+    if (!p)
+        return false;
+    R5MdiFrame& F = r5_mdi_frame_state;
+    if (p == F.last_p)
+        return F.last_ok;
+    bool ok = false, memoized = false;
+    for (const R5MdiFrame::Ent& e : F.memo)
+    {
+        if (e.p == p)
+        {
+            ok = e.ok;
+            memoized = true;
+            break;
+        }
+    }
+    if (!memoized)
+    {
+        R_constant_table* t = p->constants._get();
+        if (!(p->hs && p->hs->sh) && !(t && r5_mdi_table_has_lod(t)))
+        {
+            const SState* ss = p->state._get();
+            const vkState* s = ss ? ss->state : nullptr;
+            ok = s && s->z_enable && s->z_write && (D3DCMP_LESS == s->z_func || D3DCMP_LESSEQUAL == s->z_func);
+        }
+        F.memo.push_back({p, ok});
+    }
+    F.last_p = p;
+    F.last_ok = ok;
+    return ok;
 }
 
 //	The arguments V->Render(LOD) would hand RCache.Render, without drawing.
 inline void r5_mdi_resolve(dxRender_Visual* V, float LOD, VkDrawArgs& a)
 {
-	if (MT_PROGRESSIVE == V->Type)
-		static_cast<FProgressive*>(V)->vk_resolve_draw(LOD, a.baseV, a.countV, a.startI, a.PC);
-	else
-		static_cast<Fvisual*>(V)->vk_resolve_draw(LOD, a.baseV, a.countV, a.startI, a.PC);
+    if (MT_PROGRESSIVE == V->Type)
+        static_cast<FProgressive*>(V)->vk_resolve_draw(LOD, a.baseV, a.countV, a.startI, a.PC);
+    else
+        static_cast<Fvisual*>(V)->vk_resolve_draw(LOD, a.baseV, a.countV, a.startI, a.PC);
 }
 
 //	The mesh a grouped shadow draw binds: the slim position-only one when the level has it (what Render selects in
@@ -134,80 +137,85 @@ inline void r5_mdi_resolve(dxRender_Visual* V, float LOD, VkDrawArgs& a)
 //	dxRender_Visual*. Every caller has already checked V->Type is MT_NORMAL or MT_PROGRESSIVE.
 inline ref_geom& r5_mdi_rm_geom(dxRender_Visual* V)
 {
-	Fvisual* F = static_cast<Fvisual*>(V);
-	return F->m_fast ? F->m_fast->rm_geom : F->rm_geom;
+    Fvisual* F = static_cast<Fvisual*>(V);
+    return F->m_fast ? F->m_fast->rm_geom : F->rm_geom;
 }
 
 struct R5MdiReplay
 {
-	bool scope_ok; // the open scope has no colour attachment
-	xr_vector<VkDrawArgs>& args;
-	SPass* gp;
-	const SGeometry* gg;
+    bool scope_ok; // the open scope has no colour attachment
+    xr_vector<VkDrawArgs>& args;
+    SPass* gp;
+    const SGeometry* gg;
 
-	R5MdiReplay() : args(r5_mdi_group_args), gp(nullptr), gg(nullptr)
-	{
-		r5_mdi_frame();
-		scope_ok = 0 == RenderScopeVK.ColorCount();
-		args.clear();
-	}
-	~R5MdiReplay() { flush(); }
+    R5MdiReplay() : args(r5_mdi_group_args), gp(nullptr), gg(nullptr)
+    {
+        r5_mdi_frame();
+        scope_ok = 0 == RenderScopeVK.ColorCount();
+        args.clear();
+    }
+    ~R5MdiReplay()
+    {
+        flush();
+    }
 
-	bool groupable(dxRender_Visual* V, ShaderElement* E, u32 iPass) const
-	{
-		const u32 t = V->Type;
-		if (MT_NORMAL != t && MT_PROGRESSIVE != t)
-			return false;
-		if (!r5_mdi_rm_geom(V)._get() || !scope_ok)
-			return false;
-		return r5_mdi_pass_ok(E->passes[iPass]._get());
-	}
+    bool groupable(dxRender_Visual* V, ShaderElement* E, u32 iPass) const
+    {
+        const u32 t = V->Type;
+        if (MT_NORMAL != t && MT_PROGRESSIVE != t)
+            return false;
+        if (!r5_mdi_rm_geom(V)._get() || !scope_ok)
+            return false;
+        return r5_mdi_pass_ok(E->passes[iPass]._get());
+    }
 
-	//	true: the draw was handled (queued, or a degenerate mesh with nothing to draw). false: the caller runs the
-	//	per-draw body; the open group has been flushed, so RCache is the caller's to change.
-	bool queue(dxRender_Visual* V, ShaderElement* E, u32 iPass, float LOD)
-	{
-		if (!groupable(V, E, iPass))
-		{
-			flush();
-			return false;
-		}
-		SPass* p = E->passes[iPass]._get();
-		const SGeometry* g = r5_mdi_rm_geom(V)._get();
-		if (p != gp || g != gg)
-		{
-			flush();
-			RCache.set_Element(E, iPass);
-			RCache.set_Geometry(r5_mdi_rm_geom(V));
-			gp = p;
-			gg = g;
-		}
-		VkDrawArgs a;
-		r5_mdi_resolve(V, LOD, a);
-		if (a.PC)
-			args.push_back(a);
-		return true;
-	}
+    //	true: the draw was handled (queued, or a degenerate mesh with nothing to draw). false: the caller runs the
+    //	per-draw body; the open group has been flushed, so RCache is the caller's to change.
+    bool queue(dxRender_Visual* V, ShaderElement* E, u32 iPass, float LOD)
+    {
+        if (!groupable(V, E, iPass))
+        {
+            flush();
+            return false;
+        }
+        SPass* p = E->passes[iPass]._get();
+        const SGeometry* g = r5_mdi_rm_geom(V)._get();
+        if (p != gp || g != gg)
+        {
+            flush();
+            RCache.set_Element(E, iPass);
+            RCache.set_Geometry(r5_mdi_rm_geom(V));
+            gp = p;
+            gg = g;
+        }
+        VkDrawArgs a;
+        r5_mdi_resolve(V, LOD, a);
+        if (a.PC)
+            args.push_back(a);
+        return true;
+    }
 
-	//	Submit the open group.
-	void flush()
-	{
-		gp = nullptr;
-		gg = nullptr;
-		const u32 n = u32(args.size());
-		if (!n)
-			return;
-		u32 sum_verts = 0;
-		for (const VkDrawArgs& a : args)
-			sum_verts += a.countV;
-		RCache.RenderGroupVK(args.data(), n);
-		RCache.stat.shadow.s_static.verts += sum_verts;
-		RCache.stat.shadow.s_static.dips += n;
-		args.clear();
-	}
-	void finish() { flush(); }
+    //	Submit the open group.
+    void flush()
+    {
+        gp = nullptr;
+        gg = nullptr;
+        const u32 n = u32(args.size());
+        if (!n)
+            return;
+        u32 sum_verts = 0;
+        for (const VkDrawArgs& a : args)
+            sum_verts += a.countV;
+        RCache.RenderGroupVK(args.data(), n);
+        RCache.stat.shadow.s_static.verts += sum_verts;
+        RCache.stat.shadow.s_static.dips += n;
+        args.clear();
+    }
+    void finish()
+    {
+        flush();
+    }
 };
-
 
 //	Per-pass-run hoists for the serial caster replay loops (sun cascade, rain, frozen and fresh local-light
 //	lists), the same two the flat static loop (render_scene_static) does. Both are pure functions of the SPass:
@@ -223,46 +231,49 @@ struct R5MdiReplay
 //	Per-visual work (set_LOD, transforms, Render, counters) stays in the callers, per draw.
 struct R5SmapRun
 {
-	SPass* elem_p = nullptr; // the pass the last direct draw bound, nullptr = unknown
-	SPass* demand_p = nullptr;
-	float demand_ssa = 0.f;
-	u32 demand_flags = 0;
+    SPass* elem_p = nullptr; // the pass the last direct draw bound, nullptr = unknown
+    SPass* demand_p = nullptr;
+    float demand_ssa = 0.f;
+    u32 demand_flags = 0;
 
-	//	A direct (non-grouped) draw of E's pass iPass: bind it unless RCache already holds it.
-	void bind_direct(ShaderElement* E, u32 iPass)
-	{
-		SPass* p = E->passes[iPass]._get();
-		if (p == elem_p)
-			return;
-		RCache.set_Element(E, iPass);
-		elem_p = p;
-	}
+    //	A direct (non-grouped) draw of E's pass iPass: bind it unless RCache already holds it.
+    void bind_direct(ShaderElement* E, u32 iPass)
+    {
+        SPass* p = E->passes[iPass]._get();
+        if (p == elem_p)
+            return;
+        RCache.set_Element(E, iPass);
+        elem_p = p;
+    }
 
-	//	The grouped replay took this draw; its own set_Element now owns RCache.
-	void queued() { elem_p = nullptr; }
+    //	The grouped replay took this draw; its own set_Element now owns RCache.
+    void queued()
+    {
+        elem_p = nullptr;
+    }
 
-	//	Accumulate one draw's stamp into the open run of `pass`; a different pass closes the run first.
-	void demand(SPass* pass, float ssa, u32 flags)
-	{
-		if (pass != demand_p)
-		{
-			flush_demand();
-			demand_p = pass;
-		}
-		demand_ssa = _max(demand_ssa, ssa);
-		demand_flags |= flags;
-	}
+    //	Accumulate one draw's stamp into the open run of `pass`; a different pass closes the run first.
+    void demand(SPass* pass, float ssa, u32 flags)
+    {
+        if (pass != demand_p)
+        {
+            flush_demand();
+            demand_p = pass;
+        }
+        demand_ssa = _max(demand_ssa, ssa);
+        demand_flags |= flags;
+    }
 
-	void flush_demand()
-	{
-		if (demand_p)
-		{
-			r5_vk_demand_touch_pass(demand_p, demand_ssa, demand_flags, EVkDemandPath::SmapStatic);
-		}
-		demand_p = nullptr;
-		demand_ssa = 0.f;
-		demand_flags = 0;
-	}
+    void flush_demand()
+    {
+        if (demand_p)
+        {
+            r5_vk_demand_touch_pass(demand_p, demand_ssa, demand_flags, EVkDemandPath::SmapStatic);
+        }
+        demand_p = nullptr;
+        demand_ssa = 0.f;
+        demand_flags = 0;
+    }
 };
 
 //	Replays a resolved static caster list (r5_static_cache_resort's order) with grouped submission, see
@@ -271,23 +282,23 @@ struct R5SmapRun
 //	open group is submitted before returning, so RCache is the caller's again.
 inline void r5_replay_static_casters(CRender& R, const xr_vector<CachedStaticCasterDraw>& casters, u32& draws)
 {
-	R5MdiReplay replay;
-	R5SmapRun run;
-	for (const CachedStaticCasterDraw& D : casters)
-	{
-		run.demand(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E));
-		if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
-		{
-			run.bind_direct(D.E, D.iPass);
-			R.set_LOD(D.LOD);
-			D.V->Render(RCache, D.LOD, RImplementation.phase);
-		}
-		else
-			run.queued();
-		++draws;
-	}
-	run.flush_demand();
-	replay.finish();
+    R5MdiReplay replay;
+    R5SmapRun run;
+    for (const CachedStaticCasterDraw& D : casters)
+    {
+        run.demand(D.E->passes[D.iPass]._get(), D.ssa, r5_vk_demand_flags_for(D.V, D.E));
+        if (!replay.queue(D.V, D.E, D.iPass, D.LOD))
+        {
+            run.bind_direct(D.E, D.iPass);
+            R.set_LOD(D.LOD);
+            D.V->Render(RCache, D.LOD, RImplementation.phase);
+        }
+        else
+            run.queued();
+        ++draws;
+    }
+    run.flush_demand();
+    replay.finish();
 }
 
 //	The rain map's static caster walk (gather, cull, replay order), kept off the render thread when it can be:
@@ -297,28 +308,28 @@ inline void r5_replay_static_casters(CRender& R, const xr_vector<CachedStaticCas
 //	cvars and the Device camera position, all fixed from the spawn to the claim.
 struct R5RainWalk
 {
-	R5LightWalkJob job; // seed/vBase/xform/F in; casters, items, counts and traverse stats out
-	xr_task_group task;
-	bool pending = false;
-	bool gathered = false; // false: no seed or walk tables, so the flat Visuals[] list was culled
+    R5LightWalkJob job; // seed/vBase/xform/F in; casters, items, counts and traverse stats out
+    xr_task_group task;
+    bool pending = false;
+    bool gathered = false; // false: no seed or walk tables, so the flat Visuals[] list was culled
 
-	void join()
-	{
-		if (pending)
-		{
-			PROF_EVENT("R5::RainWalkJoin", PROF_CAT(Wait));
-			task.wait();
-		}
-		pending = false;
-	}
+    void join()
+    {
+        if (pending)
+        {
+            PROF_EVENT("R5::RainWalkJoin", PROF_CAT(Wait));
+            task.wait();
+        }
+        pending = false;
+    }
 };
 
-extern R5RainWalk r5_rain_walk_state; // r5_smap_rain.cpp
+extern R5RainWalk r5_rain_walk_state;      // r5_smap_rain.cpp
 void r5_rain_walk_begin(const CRender& R); // defined with render_rain_smap
 
 //	Defined in r5_smap_static.cpp.
 bool r5_gather_casters(const CRender& R, CSector_R5* seed, const CFrustum& F, const Fvector& vBase,
-                              const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
-                              SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached,
-                              R5_SectorFrustums& frustums, R5_WalkScratch& scratch, bool portal_clipped);
+                       const Fmatrix& mFullXFORM, xr_vector<dxRender_Visual*>& out,
+                       SectorTraverseStats* stats, CSector_R5* reach_target, bool* out_reached,
+                       R5_SectorFrustums& frustums, R5_WalkScratch& scratch, bool portal_clipped);
 bool r5_light_has_decor(CLight_R5* L);

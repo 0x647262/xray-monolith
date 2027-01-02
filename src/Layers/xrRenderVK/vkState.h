@@ -32,83 +32,86 @@ u64 r5_next_object_uid();
 // Sampler slots per stage. Matches D3D_COMMONSHADER_SAMPLER_SLOT_COUNT, which
 // is the range the blender recorders address; Vulkan itself imposes no such
 // limit.
-enum { R5_MAX_SAMPLER_SLOTS = 16 };
+enum
+{
+    R5_MAX_SAMPLER_SLOTS = 16
+};
 
 // Stage order matches CTexture::ResourceShaderType (SH_Texture.h) and the
 // R5_RST_* bases in vkConstantTable.h.
 enum R5_SamplerStage
 {
-	R5_SS_PIXEL = 0,
-	R5_SS_VERTEX,
-	R5_SS_GEOMETRY,
-	R5_SS_HULL,
-	R5_SS_DOMAIN,
-	R5_SS_COMPUTE,
-	R5_SS_COUNT,
+    R5_SS_PIXEL = 0,
+    R5_SS_VERTEX,
+    R5_SS_GEOMETRY,
+    R5_SS_HULL,
+    R5_SS_DOMAIN,
+    R5_SS_COMPUTE,
+    R5_SS_COUNT,
 };
 
 class vkState
 {
 public:
-	// Mirrors dx10State::Create/Release, including the shared-layer spelling
-	// `ID3DState::Create(state_code)` in ResourceManager_Reset.cpp.
-	static vkState* Create(SimulatorStates& state_code);
-	void Release();
+    // Mirrors dx10State::Create/Release, including the shared-layer spelling
+    // `ID3DState::Create(state_code)` in ResourceManager_Reset.cpp.
+    static vkState* Create(SimulatorStates& state_code);
+    void Release();
 
-	vkState();
-	// Identity, not value: a copy would share `uid` and alias the original's
-	// pipelines.
-	vkState(const vkState&) = delete;
-	vkState& operator=(const vkState&) = delete;
+    vkState();
+    // Identity, not value: a copy would share `uid` and alias the original's
+    // pipelines.
+    vkState(const vkState&) = delete;
+    vkState& operator=(const vkState&) = delete;
 
-	// Identity for the descriptor assembly cache's way key (vkDraw.cpp); the
-	// pipeline key carries only the blend signature built from this state
-	// (VK_PipelineKey::SetBlend). See r5_next_object_uid. Assigned once at
-	// construction, so it names this object for the process lifetime and no
-	// later object can carry it.
-	const u64 uid = r5_next_object_uid();
+    // Identity for the descriptor assembly cache's way key (vkDraw.cpp); the
+    // pipeline key carries only the blend signature built from this state
+    // (VK_PipelineKey::SetBlend). See r5_next_object_uid. Assigned once at
+    // construction, so it names this object for the process lifetime and no
+    // later object can carry it.
+    const u64 uid = r5_next_object_uid();
 
-	// --- rasterizer ---------------------------------------------------------
-	u32 fill_mode;   // D3DFILLMODE
-	u32 cull_mode;   // D3DCULL
+    // --- rasterizer ---------------------------------------------------------
+    u32 fill_mode; // D3DFILLMODE
+    u32 cull_mode; // D3DCULL
 
-	// --- depth / stencil ----------------------------------------------------
-	u32 z_enable;
-	u32 z_write;
-	u32 z_func;              // D3DCMPFUNC
-	u32 stencil_enable;
-	u32 stencil_mask;        // read mask
-	u32 stencil_writemask;
-	u32 stencil_fail;        // D3DSTENCILOP, front face
-	u32 stencil_zfail;
-	u32 stencil_pass;
-	u32 stencil_func;        // D3DCMPFUNC, front face
-	// u32(-1) when the blender set no D3DRS_STENCILREF, same sentinel
-	// dx10State::m_uiStencilRef uses.
-	u32 stencil_ref;
-	u32 alpha_ref;
+    // --- depth / stencil ----------------------------------------------------
+    u32 z_enable;
+    u32 z_write;
+    u32 z_func; // D3DCMPFUNC
+    u32 stencil_enable;
+    u32 stencil_mask; // read mask
+    u32 stencil_writemask;
+    u32 stencil_fail; // D3DSTENCILOP, front face
+    u32 stencil_zfail;
+    u32 stencil_pass;
+    u32 stencil_func; // D3DCMPFUNC, front face
+    // u32(-1) when the blender set no D3DRS_STENCILREF, same sentinel
+    // dx10State::m_uiStencilRef uses.
+    u32 stencil_ref;
+    u32 alpha_ref;
 
-	// --- blend --------------------------------------------------------------
-	// One token set and one write mask for every attachment: R4's blend descs keep
-	// IndependentBlendEnable FALSE (dx10StateUtils.cpp ResetDescription), so D3D11 applies
-	// RenderTarget[0] to every attachment and ignores COLORWRITEENABLE[1..3].
-	u32 a2c;                 // alpha to coverage; consumed by vkPipeline.cpp's
-	                          // ms.alphaToCoverageEnable (gated there on
-	                          // rasterizationSamples>1, see that site's comment)
-	u32 blend_enable;
-	u32 blend_src, blend_dst, blend_op;             // D3DBLEND / D3DBLENDOP
-	u32 blend_src_a, blend_dst_a, blend_op_a;
-	u32 write_mask;          // D3DCOLORWRITEENABLE bits (from D3DRS_COLORWRITEENABLE)
+    // --- blend --------------------------------------------------------------
+    // One token set and one write mask for every attachment: R4's blend descs keep
+    // IndependentBlendEnable FALSE (dx10StateUtils.cpp ResetDescription), so D3D11 applies
+    // RenderTarget[0] to every attachment and ignores COLORWRITEENABLE[1..3].
+    u32 a2c; // alpha to coverage; consumed by vkPipeline.cpp's
+             // ms.alphaToCoverageEnable (gated there on
+             // rasterizationSamples>1, see that site's comment)
+    u32 blend_enable;
+    u32 blend_src, blend_dst, blend_op; // D3DBLEND / D3DBLENDOP
+    u32 blend_src_a, blend_dst_a, blend_op_a;
+    u32 write_mask; // D3DCOLORWRITEENABLE bits (from D3DRS_COLORWRITEENABLE)
 
-	// --- samplers -----------------------------------------------------------
-	// Resolved to handles here rather than kept as descriptions: samplers are
-	// immutable objects deduped by SamplerCacheVK, and the descriptor push
-	// wants a handle. VK_NULL_HANDLE means the blender left the slot alone.
-	VkSampler samplers[R5_SS_COUNT][R5_MAX_SAMPLER_SLOTS];
+    // --- samplers -----------------------------------------------------------
+    // Resolved to handles here rather than kept as descriptions: samplers are
+    // immutable objects deduped by SamplerCacheVK, and the descriptor push
+    // wants a handle. VK_NULL_HANDLE means the blender left the slot alone.
+    VkSampler samplers[R5_SS_COUNT][R5_MAX_SAMPLER_SLOTS];
 
 private:
-	static void InitSamplers(vkState& state, SimulatorStates& state_code,
-	                         R5_SamplerStage stage, int base_slot);
+    static void InitSamplers(vkState& state, SimulatorStates& state_code,
+                             R5_SamplerStage stage, int base_slot);
 };
 
 // Sole owner of a vkState made by vkState::Create that no SState holds (the
@@ -118,36 +121,56 @@ private:
 class UniqueVkState
 {
 public:
-	UniqueVkState() = default;
-	explicit UniqueVkState(vkState* s) noexcept : m_state(s) {}
-	~UniqueVkState() { reset(); }
-	UniqueVkState(const UniqueVkState&) = delete;
-	UniqueVkState& operator=(const UniqueVkState&) = delete;
-	UniqueVkState(UniqueVkState&& o) noexcept : m_state(o.m_state) { o.m_state = nullptr; }
-	UniqueVkState& operator=(UniqueVkState&& o) noexcept
-	{
-		if (this != &o)
-		{
-			reset(o.m_state);
-			o.m_state = nullptr;
-		}
-		return *this;
-	}
+    UniqueVkState() = default;
+    explicit UniqueVkState(vkState* s) noexcept : m_state(s)
+    {
+    }
+    ~UniqueVkState()
+    {
+        reset();
+    }
+    UniqueVkState(const UniqueVkState&) = delete;
+    UniqueVkState& operator=(const UniqueVkState&) = delete;
+    UniqueVkState(UniqueVkState&& o) noexcept : m_state(o.m_state)
+    {
+        o.m_state = nullptr;
+    }
+    UniqueVkState& operator=(UniqueVkState&& o) noexcept
+    {
+        if (this != &o)
+        {
+            reset(o.m_state);
+            o.m_state = nullptr;
+        }
+        return *this;
+    }
 
-	vkState* get() const noexcept { return m_state; }
-	vkState* operator->() const noexcept { return m_state; }
-	vkState& operator*() const noexcept { return *m_state; }
-	explicit operator bool() const noexcept { return nullptr != m_state; }
+    vkState* get() const noexcept
+    {
+        return m_state;
+    }
+    vkState* operator->() const noexcept
+    {
+        return m_state;
+    }
+    vkState& operator*() const noexcept
+    {
+        return *m_state;
+    }
+    explicit operator bool() const noexcept
+    {
+        return nullptr != m_state;
+    }
 
-	// Releases the held state (if any) and adopts `s`.
-	void reset(vkState* s = nullptr) noexcept
-	{
-		vkState* old = m_state;
-		m_state = s;
-		if (old && old != s)
-			old->Release();
-	}
+    // Releases the held state (if any) and adopts `s`.
+    void reset(vkState* s = nullptr) noexcept
+    {
+        vkState* old = m_state;
+        m_state = s;
+        if (old && old != s)
+            old->Release();
+    }
 
 private:
-	vkState* m_state = nullptr;
+    vkState* m_state = nullptr;
 };

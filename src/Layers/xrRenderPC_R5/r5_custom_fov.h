@@ -10,30 +10,34 @@
 // Include after stdafx.h: it reads RCache, Device and RImplementation.
 class CCustomFOVInitializer
 {
-	bool enabled;
-	bool near_depth;
-	Fmatrix saved_project;
+    bool enabled;
+    bool near_depth;
+    Fmatrix saved_project;
 
 public:
-	explicit CCustomFOVInitializer(float fov, bool adjust_depth = false)
-		: enabled(fov != 0.f), near_depth(adjust_depth)
-	{
-		if (!enabled) return;
-		saved_project = RCache.get_xform_project();
-		Fmatrix project;
-		project.build_projection(deg2rad(fov), Device.fASPECT, R_VIEWPORT_NEAR,
-			g_pGamePersistent->Environment().CurrentEnv->far_plane);
-		if (near_depth) RImplementation.rmNear();
-		RCache.set_xform_project(project);
-	}
+    explicit CCustomFOVInitializer(float fov, bool adjust_depth = false)
+        : enabled(fov != 0.f), near_depth(adjust_depth)
+    {
+        if (!enabled)
+            return;
+        saved_project = RCache.get_xform_project();
+        Fmatrix project;
+        project.build_projection(deg2rad(fov), Device.fASPECT, R_VIEWPORT_NEAR,
+                                 g_pGamePersistent->Environment().CurrentEnv->far_plane);
+        if (near_depth)
+            RImplementation.rmNear();
+        RCache.set_xform_project(project);
+    }
 
-	~CCustomFOVInitializer()
-	{
-		if (!enabled) return;
-		if (near_depth) RImplementation.rmNormal();
-		RCache.set_xform_project(saved_project);
-	}
+    ~CCustomFOVInitializer()
+    {
+        if (!enabled)
+            return;
+        if (near_depth)
+            RImplementation.rmNormal();
+        RCache.set_xform_project(saved_project);
+    }
 
-	CCustomFOVInitializer(const CCustomFOVInitializer&) = delete;
-	CCustomFOVInitializer& operator=(const CCustomFOVInitializer&) = delete;
+    CCustomFOVInitializer(const CCustomFOVInitializer&) = delete;
+    CCustomFOVInitializer& operator=(const CCustomFOVInitializer&) = delete;
 };

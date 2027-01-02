@@ -29,4 +29,4 @@ bool r5_png_encode_bgra8(const u8* bgra, u32 width, u32 height, xr_vector<u8>& o
 // extended-Reinhard roll-off above a 0.8 knee that maps `whitepoint_nits` to 1, then a 2.2 gamma
 // through sqrt for dark precision. The two nit values default to R4's cvar defaults.
 void r5_hdr10_to_sdr_bgra(const u32* a2b10g10r10, u32 width, u32 height, u32* out_bgra,
-    float ui_nits = 400.f, float whitepoint_nits = 400.f);
+                          float ui_nits = 400.f, float whitepoint_nits = 400.f);

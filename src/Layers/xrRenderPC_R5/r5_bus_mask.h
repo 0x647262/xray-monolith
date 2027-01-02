@@ -35,37 +35,37 @@ struct R5PrewarmPassDesc;
 using R5PrewarmEmitFn = void (*)(const R5PrewarmPassDesc& desc, void* ctx);
 
 // Per-frame state the hooks read; written only by r5_bus_mask_update / r5_bus_mask_frame.
-extern bool g_r5_bus_mask_on; // the world mask runs this Render: live bits, a mask target, not a second viewport
-extern bool g_r5_bus_hud;     // HUD draws redraw into the mask: the HUD lane is declared and the target exists
-extern u32 g_r5_bus_live;     // mask bits live this frame, what set_Object stamps
-extern u32 g_r5_bus_layer;    // the layer bits among them, 0 while no layer target exists
-extern u32 g_r5_bus_forward;  // the bits that also reach forward and sorted meshes, 0 while no coverage target exists
-extern u32 g_r5_bus_hidden;   // the bits that also reach objects the game does not draw, 0 while no coverage target exists
+extern bool g_r5_bus_mask_on;  // the world mask runs this Render: live bits, a mask target, not a second viewport
+extern bool g_r5_bus_hud;      // HUD draws redraw into the mask: the HUD lane is declared and the target exists
+extern u32 g_r5_bus_live;      // mask bits live this frame, what set_Object stamps
+extern u32 g_r5_bus_layer;     // the layer bits among them, 0 while no layer target exists
+extern u32 g_r5_bus_forward;   // the bits that also reach forward and sorted meshes, 0 while no coverage target exists
+extern u32 g_r5_bus_hidden;    // the bits that also reach objects the game does not draw, 0 while no coverage target exists
 extern bool g_r5_bus_particle; // forward particles redraw into the particle target: it exists and the world mask runs
 
 // The record lists a draw is filed in; each replays at its own site and projection.
 enum R5BusMaskList : u32
 {
-	R5_BUSMASK_WORLD,        // opaque world draws, replayed after Details->Render()
-	R5_BUSMASK_HUD,          // opaque HUD draws, replayed inside the HUD bracket
-	R5_BUSMASK_FORWARD,      // forward and sorted world meshes, replayed at the end of render_scene_forward
-	R5_BUSMASK_FORWARD_HUD,  // forward HUD meshes, replayed under the HUD projection
-	R5_BUSMASK_CAM,          // opaque cam-attached draws, replayed into the mask target under the cam projection
-	R5_BUSMASK_PARTICLE      // forward-class particles, replayed at the end of render_scene_particles
+    R5_BUSMASK_WORLD,       // opaque world draws, replayed after Details->Render()
+    R5_BUSMASK_HUD,         // opaque HUD draws, replayed inside the HUD bracket
+    R5_BUSMASK_FORWARD,     // forward and sorted world meshes, replayed at the end of render_scene_forward
+    R5_BUSMASK_FORWARD_HUD, // forward HUD meshes, replayed under the HUD projection
+    R5_BUSMASK_CAM,         // opaque cam-attached draws, replayed into the mask target under the cam projection
+    R5_BUSMASK_PARTICLE     // forward-class particles, replayed at the end of render_scene_particles
 };
 
 // One recorded draw. The matrix is copied: the caller's lives on its stack.
 struct R5BusMaskDraw
 {
-	dxRender_Visual* v;
-	ShaderElement* e;
-	IRenderable* obj;
-	Fmatrix xform;
-	float lod;
-	// val_fCustomFOV at the draw. The replay draws the record under CCustomFOVInitializer with it,
-	// like the colour draw did.
-	float fov;
-	u32 tag;
+    dxRender_Visual* v;
+    ShaderElement* e;
+    IRenderable* obj;
+    Fmatrix xform;
+    float lod;
+    // val_fCustomFOV at the draw. The replay draws the record under CCustomFOVInitializer with it,
+    // like the colour draw did.
+    float fov;
+    u32 tag;
 };
 
 // True when a draw with this tag is to be recorded: a tagged HUD draw while the HUD lane is declared
@@ -73,27 +73,27 @@ struct R5BusMaskDraw
 // of its object); a tagged world draw while the world mask runs.
 inline bool r5_bus_mask_wants(bool hud, u32 tag)
 {
-	return tag && (hud ? (g_r5_bus_hud || (g_r5_bus_mask_on && (tag & g_r5_bus_live))) : g_r5_bus_mask_on);
+    return tag && (hud ? (g_r5_bus_hud || (g_r5_bus_mask_on && (tag & g_r5_bus_live))) : g_r5_bus_mask_on);
 }
 
 // True when a forward or sorted mesh with this tag is to be recorded: it holds a bit that reaches
 // forward meshes.
 inline bool r5_bus_mask_wants_forward(u32 tag)
 {
-	return (tag & g_r5_bus_forward) != 0;
+    return (tag & g_r5_bus_forward) != 0;
 }
 
 // True when a forward-class particle with this tag is to be recorded.
 inline bool r5_bus_mask_wants_particle(u32 tag)
 {
-	return tag && g_r5_bus_particle;
+    return tag && g_r5_bus_particle;
 }
 
 // True while the world mask runs: tagged skeletons need their bones for the mask (R4's
 // bus_mask_runs).
 inline bool r5_bus_mask_runs()
 {
-	return g_r5_bus_mask_on;
+    return g_r5_bus_mask_on;
 }
 
 // Once per frame from CRenderDeviceRenderR5::Begin(), after r5_bus_targets_update: latches the live
@@ -124,7 +124,7 @@ u32 r5_bus_mask_tag(const IRenderable* object);
 bool r5_bus_mask_layer_bypass_slow(const IRenderable* object);
 inline bool r5_bus_mask_layer_bypass(const IRenderable* object)
 {
-	return g_r5_bus_layer && r5_bus_mask_layer_bypass_slow(object);
+    return g_r5_bus_layer && r5_bus_mask_layer_bypass_slow(object);
 }
 
 // Records one tagged draw in a list; the caller tested r5_bus_mask_wants / _wants_forward (or the

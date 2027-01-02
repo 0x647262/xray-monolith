@@ -57,10 +57,16 @@ void r5_frame_size_use_output();
 //	Render size for one block of an output-size phase (R4 draws its blur and bloom pyramids this way).
 struct R5RenderSizeScope
 {
-	R5RenderSizeScope() { r5_frame_size_use_render(); }
-	~R5RenderSizeScope() { r5_frame_size_use_output(); }
-	R5RenderSizeScope(const R5RenderSizeScope&) = delete;
-	R5RenderSizeScope& operator=(const R5RenderSizeScope&) = delete;
+    R5RenderSizeScope()
+    {
+        r5_frame_size_use_render();
+    }
+    ~R5RenderSizeScope()
+    {
+        r5_frame_size_use_output();
+    }
+    R5RenderSizeScope(const R5RenderSizeScope&) = delete;
+    R5RenderSizeScope& operator=(const R5RenderSizeScope&) = delete;
 };
 
 //	Console side. The commands are R4's; these are the questions they ask the renderer.

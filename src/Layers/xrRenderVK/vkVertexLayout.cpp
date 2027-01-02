@@ -12,17 +12,28 @@ static LPCSTR r5_usage_to_semantic(BYTE usage)
 {
     switch (usage)
     {
-    case D3DDECLUSAGE_POSITION:     return "POSITION";
-    case D3DDECLUSAGE_BLENDWEIGHT:  return "BLENDWEIGHT";
-    case D3DDECLUSAGE_BLENDINDICES: return "BLENDINDICES";
-    case D3DDECLUSAGE_NORMAL:       return "NORMAL";
-    case D3DDECLUSAGE_PSIZE:        return "PSIZE";
-    case D3DDECLUSAGE_TEXCOORD:     return "TEXCOORD";
-    case D3DDECLUSAGE_TANGENT:      return "TANGENT";
-    case D3DDECLUSAGE_BINORMAL:     return "BINORMAL";
-    case D3DDECLUSAGE_POSITIONT:    return "POSITIONT";
-    case D3DDECLUSAGE_COLOR:        return "COLOR";
-    default:                        return nullptr;
+    case D3DDECLUSAGE_POSITION:
+        return "POSITION";
+    case D3DDECLUSAGE_BLENDWEIGHT:
+        return "BLENDWEIGHT";
+    case D3DDECLUSAGE_BLENDINDICES:
+        return "BLENDINDICES";
+    case D3DDECLUSAGE_NORMAL:
+        return "NORMAL";
+    case D3DDECLUSAGE_PSIZE:
+        return "PSIZE";
+    case D3DDECLUSAGE_TEXCOORD:
+        return "TEXCOORD";
+    case D3DDECLUSAGE_TANGENT:
+        return "TANGENT";
+    case D3DDECLUSAGE_BINORMAL:
+        return "BINORMAL";
+    case D3DDECLUSAGE_POSITIONT:
+        return "POSITIONT";
+    case D3DDECLUSAGE_COLOR:
+        return "COLOR";
+    default:
+        return nullptr;
     }
 }
 
@@ -31,31 +42,49 @@ static VkFormat r5_map_vertex_format(BYTE type)
 {
     switch (type)
     {
-    case D3DDECLTYPE_FLOAT1:    return VK_FORMAT_R32_SFLOAT;
-    case D3DDECLTYPE_FLOAT2:    return VK_FORMAT_R32G32_SFLOAT;
-    case D3DDECLTYPE_FLOAT3:    return VK_FORMAT_R32G32B32_SFLOAT;
-    case D3DDECLTYPE_FLOAT4:    return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case D3DDECLTYPE_FLOAT1:
+        return VK_FORMAT_R32_SFLOAT;
+    case D3DDECLTYPE_FLOAT2:
+        return VK_FORMAT_R32G32_SFLOAT;
+    case D3DDECLTYPE_FLOAT3:
+        return VK_FORMAT_R32G32B32_SFLOAT;
+    case D3DDECLTYPE_FLOAT4:
+        return VK_FORMAT_R32G32B32A32_SFLOAT;
     //  R8G8B8A8, not the B8G8R8A8 that D3D9 semantics would ask for. A D3DCOLOR is 0xAARRGGBB (bytes
     //  B,G,R,A), but DX10/11 maps it to DXGI_FORMAT_R8G8B8A8_UNORM and the shader swizzles
     //  (dx10BufferUtils.cpp). Every r3 shader is written against that swap, so R5 must hand the same
     //  swapped bytes; reading BGRA would un-swap what the shader swizzles (blue UI text turns red).
-    case D3DDECLTYPE_D3DCOLOR:  return VK_FORMAT_R8G8B8A8_UNORM;
-    case D3DDECLTYPE_UBYTE4:    return VK_FORMAT_R8G8B8A8_UINT;
-    case D3DDECLTYPE_UBYTE4N:   return VK_FORMAT_R8G8B8A8_UNORM;
-    case D3DDECLTYPE_SHORT2:    return VK_FORMAT_R16G16_SINT;
-    case D3DDECLTYPE_SHORT4:    return VK_FORMAT_R16G16B16A16_SINT;
-    case D3DDECLTYPE_SHORT2N:   return VK_FORMAT_R16G16_SNORM;
-    case D3DDECLTYPE_SHORT4N:   return VK_FORMAT_R16G16B16A16_SNORM;
-    case D3DDECLTYPE_USHORT2N:  return VK_FORMAT_R16G16_UNORM;
-    case D3DDECLTYPE_USHORT4N:  return VK_FORMAT_R16G16B16A16_UNORM;
+    case D3DDECLTYPE_D3DCOLOR:
+        return VK_FORMAT_R8G8B8A8_UNORM;
+    case D3DDECLTYPE_UBYTE4:
+        return VK_FORMAT_R8G8B8A8_UINT;
+    case D3DDECLTYPE_UBYTE4N:
+        return VK_FORMAT_R8G8B8A8_UNORM;
+    case D3DDECLTYPE_SHORT2:
+        return VK_FORMAT_R16G16_SINT;
+    case D3DDECLTYPE_SHORT4:
+        return VK_FORMAT_R16G16B16A16_SINT;
+    case D3DDECLTYPE_SHORT2N:
+        return VK_FORMAT_R16G16_SNORM;
+    case D3DDECLTYPE_SHORT4N:
+        return VK_FORMAT_R16G16B16A16_SNORM;
+    case D3DDECLTYPE_USHORT2N:
+        return VK_FORMAT_R16G16_UNORM;
+    case D3DDECLTYPE_USHORT4N:
+        return VK_FORMAT_R16G16B16A16_UNORM;
     //  Whether the family can be fetched as vertex data is probed at device init (VUID-00623).
     //  UNDEFINED, not a fallback format: the element then fails as unmapped rather than reading
     //  different bytes.
-    case D3DDECLTYPE_UDEC3:     return HWVK.has_vertex_fetch_a2b10g10r10 ? VK_FORMAT_A2B10G10R10_UINT_PACK32 : VK_FORMAT_UNDEFINED;
-    case D3DDECLTYPE_DEC3N:     return HWVK.has_vertex_fetch_a2b10g10r10 ? VK_FORMAT_A2B10G10R10_SNORM_PACK32 : VK_FORMAT_UNDEFINED;
-    case D3DDECLTYPE_FLOAT16_2: return VK_FORMAT_R16G16_SFLOAT;
-    case D3DDECLTYPE_FLOAT16_4: return VK_FORMAT_R16G16B16A16_SFLOAT;
-    default:                    return VK_FORMAT_UNDEFINED;
+    case D3DDECLTYPE_UDEC3:
+        return HWVK.has_vertex_fetch_a2b10g10r10 ? VK_FORMAT_A2B10G10R10_UINT_PACK32 : VK_FORMAT_UNDEFINED;
+    case D3DDECLTYPE_DEC3N:
+        return HWVK.has_vertex_fetch_a2b10g10r10 ? VK_FORMAT_A2B10G10R10_SNORM_PACK32 : VK_FORMAT_UNDEFINED;
+    case D3DDECLTYPE_FLOAT16_2:
+        return VK_FORMAT_R16G16_SFLOAT;
+    case D3DDECLTYPE_FLOAT16_4:
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    default:
+        return VK_FORMAT_UNDEFINED;
     }
 }
 
@@ -143,7 +172,7 @@ static VkFormat r5_int_format_with_signedness(VkFormat f, bool want_signed)
 // nullptr when the element has no HLSL semantic, its stream is out of range, or the VS does not read it.
 // `expected` receives the name tried first, for the log lines.
 static const VK_VertexInput* r5_match_element(const xr_vector<VK_VertexInput>& vs_inputs,
-    const D3DVERTEXELEMENT9& elem, string64& expected)
+                                              const D3DVERTEXELEMENT9& elem, string64& expected)
 {
     if (elem.Stream >= R5_MAX_VERTEX_STREAMS)
         return nullptr;
@@ -198,7 +227,7 @@ static VkFormat r5_placeholder_format(u32 reflected)
 //	What one declaration element is to a VS. Every value past Fed is a reason BuildEx refuses the whole pipeline.
 enum class R5Element : u8
 {
-    Unread,    // r5_match_element found no input for it
+    Unread, // r5_match_element found no input for it
     Fed,
     Unmapped,  // D3DDECLTYPE with no VkFormat
     BaseType,  // float/int mismatch with the input
@@ -216,7 +245,7 @@ struct R5ElementUse
 
 //	Log-free. `expected` receives the element's semantic for the caller's messages.
 static R5ElementUse r5_resolve_element(const xr_vector<VK_VertexInput>& vs_inputs, const D3DVERTEXELEMENT9& elem,
-    string64& expected)
+                                       string64& expected)
 {
     R5ElementUse r;
     r.input = r5_match_element(vs_inputs, elem, expected);
@@ -261,7 +290,8 @@ static R5ElementUse r5_resolve_element(const xr_vector<VK_VertexInput>& vs_input
         }
     }
     r.use = r.input->location >= HWVK.physical_device_props.limits.maxVertexInputAttributes
-        ? R5Element::Location : R5Element::Fed;
+                ? R5Element::Location
+                : R5Element::Fed;
     return r;
 }
 
@@ -286,13 +316,13 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         if (0 == r5_decl_length(d3d_elements))
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-                "VK VertexLayout: '%s' fullscreen VS/declaration pair (0 inputs, 0 elements)",
-                debug_name ? debug_name : "?");
-            return Result::Ok;   // matched: nothing to bind, bindings/attribs stay empty
+                        "VK VertexLayout: '%s' fullscreen VS/declaration pair (0 inputs, 0 elements)",
+                        debug_name ? debug_name : "?");
+            return Result::Ok; // matched: nothing to bind, bindings/attribs stay empty
         }
         RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK VertexLayout: '%s' VS declares no inputs (empty reflection signature)",
-            debug_name ? debug_name : "?");
+                    "VK VertexLayout: '%s' VS declares no inputs (empty reflection signature)",
+                    debug_name ? debug_name : "?");
         return Result::MissingOptional;
     }
 
@@ -335,16 +365,16 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         if (elem.Stream >= R5_MAX_VERTEX_STREAMS)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-                "VK VertexLayout: element %u has stream %u, above the %u supported",
-                e, u32(elem.Stream), R5_MAX_VERTEX_STREAMS);
+                        "VK VertexLayout: element %u has stream %u, above the %u supported",
+                        e, u32(elem.Stream), R5_MAX_VERTEX_STREAMS);
             continue;
         }
 
         if (!r5_usage_to_semantic(elem.Usage))
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-                "VK VertexLayout: element %u has usage %u with no HLSL semantic, skipped",
-                e, u32(elem.Usage));
+                        "VK VertexLayout: element %u has usage %u with no HLSL semantic, skipped",
+                        e, u32(elem.Usage));
             continue;
         }
 
@@ -359,8 +389,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         if (R5Element::Unmapped == r.use)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK VertexLayout: element %u (%s) has unmapped D3DDECLTYPE %u",
-                e, expected, u32(elem.Type));
+                        "VK VertexLayout: element %u (%s) has unmapped D3DDECLTYPE %u",
+                        e, expected, u32(elem.Type));
             return Result::HardIncompatible; // an input the VS reads cannot be fed
         }
 
@@ -368,32 +398,32 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         {
             const bool decl_int = r5_is_int_format(format);
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK VertexLayout: %s: declaration feeds %s but the VS reads %s - wrong declaration bound",
-                expected, decl_int ? "integers" : "floats", decl_int ? "floats" : "integers");
+                        "VK VertexLayout: %s: declaration feeds %s but the VS reads %s - wrong declaration bound",
+                        expected, decl_int ? "integers" : "floats", decl_int ? "floats" : "integers");
             return Result::HardIncompatible; // base-type mismatch: binding this would read garbage, not warn-and-continue
         }
         if (format != r.declared)
         {
             const bool shader_sint = r5_is_sint_format(VkFormat(found->format));
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-                "VK VertexLayout: '%s' %s (VS '%s'): signedness coerced %s -> %s (VkFormat %u -> %u); "
-                "narrow values are %s-extended",
-                debug_name ? debug_name : "?", expected, found->semantic.c_str(),
-                shader_sint ? "unsigned" : "signed", shader_sint ? "signed" : "unsigned",
-                u32(r.declared), u32(format), shader_sint ? "sign" : "zero");
+                        "VK VertexLayout: '%s' %s (VS '%s'): signedness coerced %s -> %s (VkFormat %u -> %u); "
+                        "narrow values are %s-extended",
+                        debug_name ? debug_name : "?", expected, found->semantic.c_str(),
+                        shader_sint ? "unsigned" : "signed", shader_sint ? "signed" : "unsigned",
+                        u32(r.declared), u32(format), shader_sint ? "sign" : "zero");
         }
         if (R5Element::SintFetch == r.use)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK VertexLayout: '%s' %s: A2B10G10R10_SINT vertex fetch unsupported (VUID-00623)",
-                debug_name ? debug_name : "?", expected);
+                        "VK VertexLayout: '%s' %s: A2B10G10R10_SINT vertex fetch unsupported (VUID-00623)",
+                        debug_name ? debug_name : "?", expected);
             return Result::HardIncompatible;
         }
         if (R5Element::Location == r.use)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK VertexLayout: element %u (%s) location %u exceeds maxVertexInputAttributes %u",
-                e, expected, found->location, maxAttribs);
+                        "VK VertexLayout: element %u (%s) location %u exceeds maxVertexInputAttributes %u",
+                        e, expected, found->location, maxAttribs);
             return Result::HardIncompatible;
         }
 
@@ -402,8 +432,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             if (a.location == found->location)
             {
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-                    "VK VertexLayout: element %u (%s) reuses location %u, skipped",
-                    e, expected, found->location);
+                            "VK VertexLayout: element %u (%s) reuses location %u, skipped",
+                            e, expected, found->location);
                 duplicate = true;
                 break;
             }
@@ -438,12 +468,16 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
         ++required;
         bool covered = false;
         for (const VkVertexInputAttributeDescription& a : out_attribs)
-            if (a.location == in.location) { covered = true; break; }
+            if (a.location == in.location)
+            {
+                covered = true;
+                break;
+            }
         if (!covered)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK VertexLayout: '%s' VS input '%s' (location %u) has no matching vertex element",
-                debug_name ? debug_name : "?", in.semantic.c_str(), in.location);
+                        "VK VertexLayout: '%s' VS input '%s' (location %u) has no matching vertex element",
+                        debug_name ? debug_name : "?", in.semantic.c_str(), in.location);
             ++missing;
 
             //	Without vertexAttributeRobustness, an input left undescribed is an invalid pipeline
@@ -459,8 +493,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             if (in.location >= maxAttribs)
             {
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                    "VK VertexLayout: '%s' VS input '%s' location %u exceeds maxVertexInputAttributes %u, cannot be described",
-                    debug_name ? debug_name : "?", in.semantic.c_str(), in.location, maxAttribs);
+                            "VK VertexLayout: '%s' VS input '%s' location %u exceeds maxVertexInputAttributes %u, cannot be described",
+                            debug_name ? debug_name : "?", in.semantic.c_str(), in.location, maxAttribs);
                 return Result::HardIncompatible;
             }
             //  The placeholder is ONE 32-bit component (Vulkan expands the missing ones to (r, 0, 0, 1)),
@@ -471,8 +505,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
             if (strides[0] < 4)
             {
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                    "VK VertexLayout: '%s' VS input '%s' (location %u) is unfed and stream 0 (stride %u) cannot carry a placeholder",
-                    debug_name ? debug_name : "?", in.semantic.c_str(), in.location, strides[0]);
+                            "VK VertexLayout: '%s' VS input '%s' (location %u) is unfed and stream 0 (stride %u) cannot carry a placeholder",
+                            debug_name ? debug_name : "?", in.semantic.c_str(), in.location, strides[0]);
                 return Result::HardIncompatible;
             }
             if (!streamsSeen[0])
@@ -494,8 +528,8 @@ VK_VertexLayout::Result VK_VertexLayout::BuildEx(
     }
 
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK VertexLayout: %u/%u decl elements bound, %u/%u VS inputs fed",
-        matched, elemCount, required - missing, required);
+                "VK VertexLayout: %u/%u decl elements bound, %u/%u VS inputs fed",
+                matched, elemCount, required - missing, required);
 
     return missing == 0 ? Result::Ok : Result::MissingOptional;
 }
@@ -515,7 +549,7 @@ bool VK_VertexLayout::DeclContradictsVS(const xr_vector<VK_VertexInput>& vs_inpu
 }
 
 const VK_VertexInput* VK_VertexLayout::FirstUnfedInput(const xr_vector<VK_VertexInput>& vs_inputs,
-    const D3DVERTEXELEMENT9* els)
+                                                       const D3DVERTEXELEMENT9* els)
 {
     if (!els)
         return vs_inputs.empty() ? nullptr : &vs_inputs.front(); // nothing feeds anything

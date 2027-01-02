@@ -4,6 +4,8 @@
 
 ## Intro
 
+This document covers R1 to R4 (DX9 to DX11) only; the R5 (Vulkan) renderer is out of its scope.
+
 The MT renderer can build the main view, the sun cascades and the rain shadow map at the same
 time. On DX11 it can also split the draws for one view between several threads.
 

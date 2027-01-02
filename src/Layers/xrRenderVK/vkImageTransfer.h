@@ -10,11 +10,11 @@
 // a single-layer colour image.
 struct r5_transfer_side
 {
-	VkImage image;
-	u32 w, h;
-	VkImageLayout layout_before, layout_after;
-	VkPipelineStageFlags2 stage_before, stage_after;
-	VkAccessFlags2 access_before, access_after;
+    VkImage image;
+    u32 w, h;
+    VkImageLayout layout_before, layout_after;
+    VkPipelineStageFlags2 stage_before, stage_after;
+    VkAccessFlags2 access_before, access_after;
 };
 
 // Barrier, copy or blit, barrier (vk_barrier::Record; synchronization2 is required
@@ -35,28 +35,28 @@ void r5_pass_transfer(VkCommandBuffer cmd, const r5_transfer_side& src, const r5
 // the copies releases it, with Destroy or Retire.
 struct VK_MirrorImage
 {
-	VkImage image = VK_NULL_HANDLE;
-	VmaAllocation alloc = VK_NULL_HANDLE;
-	VkExtent2D extent{};
-	VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation alloc = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    VkFormat format = VK_FORMAT_UNDEFINED;
 
-	// Only on an empty struct, which FALSE leaves empty.
-	bool Create(VkExtent2D size, VkFormat fmt);
-	// Frees now: no pending command buffer may name the image.
-	void Destroy();
-	// For an image submitted work may still name: freed once the frame timeline passes the current
-	// frame's submit, by vk_mirror_collect_retired.
-	void Retire();
+    // Only on an empty struct, which FALSE leaves empty.
+    bool Create(VkExtent2D size, VkFormat fmt);
+    // Frees now: no pending command buffer may name the image.
+    void Destroy();
+    // For an image submitted work may still name: freed once the frame timeline passes the current
+    // frame's submit, by vk_mirror_collect_retired.
+    void Retire();
 
-	// Both captures need no rendering scope open. `has_content` is FALSE until a capture has been
-	// submitted: the image is then still in UNDEFINED.
-	//
-	// Of the frame's colour image (vkBarrier.h), which is taken from its resting state and handed back.
-	void CaptureFrameColor(VkCommandBuffer cmd, VkImage src, bool has_content) const;
-	// Of another mirror that holds a capture.
-	void CaptureMirror(VkCommandBuffer cmd, const VK_MirrorImage& src, bool has_content) const;
-	// Records the copy of the whole image into `dst`, tightly packed.
-	void CopyToBuffer(VkCommandBuffer cmd, VkBuffer dst) const;
+    // Both captures need no rendering scope open. `has_content` is FALSE until a capture has been
+    // submitted: the image is then still in UNDEFINED.
+    //
+    // Of the frame's colour image (vkBarrier.h), which is taken from its resting state and handed back.
+    void CaptureFrameColor(VkCommandBuffer cmd, VkImage src, bool has_content) const;
+    // Of another mirror that holds a capture.
+    void CaptureMirror(VkCommandBuffer cmd, const VK_MirrorImage& src, bool has_content) const;
+    // Records the copy of the whole image into `dst`, tightly packed.
+    void CopyToBuffer(VkCommandBuffer cmd, VkBuffer dst) const;
 };
 
 // Frees the retired mirror images the timeline has passed. force frees all, only legal with the device idle.

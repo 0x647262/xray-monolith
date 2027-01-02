@@ -33,11 +33,11 @@
 //	Leaves `svs` null.
 inline void r5_release_placed_vs(SVS*& svs)
 {
-	if (!svs)
-		return;
-	svs->unmanaged = true;
-	svs->~SVS();
-	svs = nullptr;
+    if (!svs)
+        return;
+    svs->unmanaged = true;
+    svs->~SVS();
+    svs = nullptr;
 }
 
 //	Declared ahead of the void* overload so its 'h'/'d'/'c' cases can route
@@ -46,128 +46,125 @@ template <typename T>
 inline HRESULT create_shader_vk(LPCSTR pTarget, const void* spv, u32 spv_size, LPCSTR file_name, T*& result);
 
 inline HRESULT create_shader_vk(
-	LPCSTR pTarget,
-	const void* spv,
-	u32 spv_size,
-	LPCSTR file_name,
-	void*& result)
+    LPCSTR pTarget,
+    const void* spv,
+    u32 spv_size,
+    LPCSTR file_name,
+    void*& result)
 {
-	switch (pTarget[0])
-	{
-	case 'p':
-		{
-			SPS* sps = (SPS*)result;
-			sps->ps = HWVK.CreateShaderModule(spv, spv_size, file_name);
-			if (!sps->ps)
-				return E_FAIL;
-			//	The reflection module dies inside parse_vk, so the highest output
-			//	slot has to come back out alongside the constants: the scope mismatch
-			//	report compares it with the number of staged targets.
-			VK_StageReflection stage;
-			if (!sps->constants.parse_vk(spv, spv_size, RC_dest_pixel, &stage))
-			{
-				HWVK.DestroyShaderModule(sps->ps);
-				sps->ps = nullptr;
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: pixel-shader reflection refused %s", file_name);
-				return E_FAIL;
-			}
-			sps->ps_outputs = stage.output_count;
-			//	The base texture and sampler the shader bus object mask samples for an alpha
-			//	tested or blended mesh (R4: r4.cpp, where the pixel shader is created). The
-			//	table is scanned, not searched, as R4 does.
-			const R_constant* base_t = nullptr;
-			const R_constant* base_s = nullptr;
-			for (const ref_constant& c : sps->constants.table)
-				if (!xr_strcmp(c->name, "s_base"))
-					base_t = c._get();
-				else if (!xr_strcmp(c->name, "smp_base"))
-					base_s = c._get();
-			sps->bus_base = base_t && base_s && base_t->type == RC_dx10texture && base_s->type == RC_sampler;
-			if (sps->bus_base)
-			{
-				sps->bus_base_t = u8(base_t->samp.index);
-				sps->bus_base_s = u8(base_s->samp.index);
-			}
-		}
-		break;
+    switch (pTarget[0])
+    {
+    case 'p': {
+        SPS* sps = (SPS*)result;
+        sps->ps = HWVK.CreateShaderModule(spv, spv_size, file_name);
+        if (!sps->ps)
+            return E_FAIL;
+        //	The reflection module dies inside parse_vk, so the highest output
+        //	slot has to come back out alongside the constants: the scope mismatch
+        //	report compares it with the number of staged targets.
+        VK_StageReflection stage;
+        if (!sps->constants.parse_vk(spv, spv_size, RC_dest_pixel, &stage))
+        {
+            HWVK.DestroyShaderModule(sps->ps);
+            sps->ps = nullptr;
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: pixel-shader reflection refused %s", file_name);
+            return E_FAIL;
+        }
+        sps->ps_outputs = stage.output_count;
+        //	The base texture and sampler the shader bus object mask samples for an alpha
+        //	tested or blended mesh (R4: r4.cpp, where the pixel shader is created). The
+        //	table is scanned, not searched, as R4 does.
+        const R_constant* base_t = nullptr;
+        const R_constant* base_s = nullptr;
+        for (const ref_constant& c : sps->constants.table)
+            if (!xr_strcmp(c->name, "s_base"))
+                base_t = c._get();
+            else if (!xr_strcmp(c->name, "smp_base"))
+                base_s = c._get();
+        sps->bus_base = base_t && base_s && base_t->type == RC_dx10texture && base_s->type == RC_sampler;
+        if (sps->bus_base)
+        {
+            sps->bus_base_t = u8(base_t->samp.index);
+            sps->bus_base_s = u8(base_s->samp.index);
+        }
+    }
+    break;
 
-	case 'v':
-		{
-			SVS* svs = (SVS*)result;
-			svs->vs = HWVK.CreateShaderModule(spv, spv_size, file_name);
-			if (!svs->vs)
-				return E_FAIL;
+    case 'v': {
+        SVS* svs = (SVS*)result;
+        svs->vs = HWVK.CreateShaderModule(spv, spv_size, file_name);
+        if (!svs->vs)
+            return E_FAIL;
 
-			// The reflection module dies inside parse_vk, so the input list has
-			// to come back out with it: it is the only description of this VS's
-			// inputs that survives to pipeline-creation time.
-			VK_StageReflection stage;
-			if (!svs->constants.parse_vk(spv, spv_size, RC_dest_vertex, &stage))
-			{
-				HWVK.DestroyShaderModule(svs->vs);
-				svs->vs = nullptr;
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: vertex-shader reflection refused %s", file_name);
-				return E_FAIL;
-			}
-			svs->signature = std::move(stage.inputs);
-			svs->bus_uv_first = stage.uv_first;
-		}
-		break;
+        // The reflection module dies inside parse_vk, so the input list has
+        // to come back out with it: it is the only description of this VS's
+        // inputs that survives to pipeline-creation time.
+        VK_StageReflection stage;
+        if (!svs->constants.parse_vk(spv, spv_size, RC_dest_vertex, &stage))
+        {
+            HWVK.DestroyShaderModule(svs->vs);
+            svs->vs = nullptr;
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: vertex-shader reflection refused %s", file_name);
+            return E_FAIL;
+        }
+        svs->signature = std::move(stage.inputs);
+        svs->bus_uv_first = stage.uv_first;
+    }
+    break;
 
-	case 'g':
-		{
-			SGS* sgs = (SGS*)result;
-			sgs->gs = HWVK.CreateShaderModule(spv, spv_size, file_name);
-			if (!sgs->gs)
-				return E_FAIL;
-			if (!sgs->constants.parse_vk(spv, spv_size, RC_dest_geometry))
-			{
-				HWVK.DestroyShaderModule(sgs->gs);
-				sgs->gs = nullptr;
-				RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: geometry-shader reflection refused %s", file_name);
-				return E_FAIL;
-			}
-		}
-		break;
+    case 'g': {
+        SGS* sgs = (SGS*)result;
+        sgs->gs = HWVK.CreateShaderModule(spv, spv_size, file_name);
+        if (!sgs->gs)
+            return E_FAIL;
+        if (!sgs->constants.parse_vk(spv, spv_size, RC_dest_geometry))
+        {
+            HWVK.DestroyShaderModule(sgs->gs);
+            sgs->gs = nullptr;
+            RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: geometry-shader reflection refused %s", file_name);
+            return E_FAIL;
+        }
+    }
+    break;
 
-	//	hs/ds/cs also arrive on this void* path: cast the typed object back and let the template
-	//	overload fill ->sh and route constants to the RC_dest_hull/domain/compute slot. A tessellated
-	//	pipeline is refused unless both hull and domain modules exist, and compute dispatches on its own
-	//	path, so a case dropped or left as a no-op here fails the pipeline.
-	case 'h':
-		return create_shader_vk(pTarget, spv, spv_size, file_name, (SHS*&)result);
-	case 'd':
-		return create_shader_vk(pTarget, spv, spv_size, file_name, (SDS*&)result);
-	case 'c':
-		return create_shader_vk(pTarget, spv, spv_size, file_name, (SCS*&)result);
+    //	hs/ds/cs also arrive on this void* path: cast the typed object back and let the template
+    //	overload fill ->sh and route constants to the RC_dest_hull/domain/compute slot. A tessellated
+    //	pipeline is refused unless both hull and domain modules exist, and compute dispatches on its own
+    //	path, so a case dropped or left as a no-op here fails the pipeline.
+    case 'h':
+        return create_shader_vk(pTarget, spv, spv_size, file_name, (SHS*&)result);
+    case 'd':
+        return create_shader_vk(pTarget, spv, spv_size, file_name, (SDS*&)result);
+    case 'c':
+        return create_shader_vk(pTarget, spv, spv_size, file_name, (SCS*&)result);
 
-	default:
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: unexpected shader target '%s' for %s", pTarget, file_name);
-		return E_FAIL;
-	}
-	return S_OK;
+    default:
+        RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: unexpected shader target '%s' for %s", pTarget, file_name);
+        return E_FAIL;
+    }
+    return S_OK;
 }
 
 template <typename T>
 inline HRESULT create_shader_vk(
-	LPCSTR /*pTarget*/,
-	const void* spv,
-	u32 spv_size,
-	LPCSTR file_name,
-	T*& result)
+    LPCSTR /*pTarget*/,
+    const void* spv,
+    u32 spv_size,
+    LPCSTR file_name,
+    T*& result)
 {
-	result->sh = ShaderTypeTraits<T>::CreateHWShader((DWORD const*)spv, spv_size);
-	if (!result->sh)
-	{
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: shader module failed for %s", file_name);
-		return E_FAIL;
-	}
-	if (!result->constants.parse_vk(spv, spv_size, ShaderTypeTraits<T>::GetShaderDest()))
-	{
-		HWVK.DestroyShaderModule(result->sh);
-		result->sh = nullptr;
-		RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: reflection refused %s", file_name);
-		return E_FAIL;
-	}
-	return S_OK;
+    result->sh = ShaderTypeTraits<T>::CreateHWShader((DWORD const*)spv, spv_size);
+    if (!result->sh)
+    {
+        RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: shader module failed for %s", file_name);
+        return E_FAIL;
+    }
+    if (!result->constants.parse_vk(spv, spv_size, ShaderTypeTraits<T>::GetShaderDest()))
+    {
+        HWVK.DestroyShaderModule(result->sh);
+        result->sh = nullptr;
+        RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: reflection refused %s", file_name);
+        return E_FAIL;
+    }
+    return S_OK;
 }

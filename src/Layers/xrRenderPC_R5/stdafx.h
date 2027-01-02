@@ -3,9 +3,9 @@
 
 #pragma once
 
-#pragma warning(disable:4995)
+#pragma warning(disable : 4995)
 #include "../../xrEngine/stdafx.h"
-#pragma warning(default:4995)
+#pragma warning(default : 4995)
 
 #include <algorithm>
 #include <iterator>

@@ -19,33 +19,33 @@
 
 namespace
 {
-constexpr u32 k_spv_magic = 0x07230203u;
-constexpr size_t k_header_words = 5; // magic, version, generator, bound, schema
-constexpr u32 k_max_bound = 1u << 22; // sanity cap on the id bound of a module we allocate tables for
+    constexpr u32 k_spv_magic = 0x07230203u;
+    constexpr size_t k_header_words = 5;  // magic, version, generator, bound, schema
+    constexpr u32 k_max_bound = 1u << 22; // sanity cap on the id bound of a module we allocate tables for
 
-constexpr u32 k_op_entry_point = 15;
-constexpr u32 k_op_function = 54;
-constexpr u32 k_op_variable = 59;
-constexpr u32 k_op_decorate = 71;
-constexpr u32 k_op_member_decorate = 72, k_op_decoration_group = 73, k_op_group_decorate = 74,
-              k_op_group_member_decorate = 75, k_op_decorate_id = 332, k_op_decorate_string = 5632,
-              k_op_member_decorate_string = 5633;
+    constexpr u32 k_op_entry_point = 15;
+    constexpr u32 k_op_function = 54;
+    constexpr u32 k_op_variable = 59;
+    constexpr u32 k_op_decorate = 71;
+    constexpr u32 k_op_member_decorate = 72, k_op_decoration_group = 73, k_op_group_decorate = 74,
+                  k_op_group_member_decorate = 75, k_op_decorate_id = 332, k_op_decorate_string = 5632,
+                  k_op_member_decorate_string = 5633;
 
-constexpr u32 k_dec_builtin = 11;
-constexpr u32 k_dec_invariant = 18;
-constexpr u32 k_builtin_position = 0;
+    constexpr u32 k_dec_builtin = 11;
+    constexpr u32 k_dec_invariant = 18;
+    constexpr u32 k_builtin_position = 0;
 
-constexpr u32 k_sc_output = 3;
-constexpr u32 k_model_vertex = 0, k_model_tess_eval = 2, k_model_geometry = 3;
+    constexpr u32 k_sc_output = 3;
+    constexpr u32 k_model_vertex = 0, k_model_tess_eval = 2, k_model_geometry = 3;
 
-// Instructions of the annotation section: the decorations, which the module layout keeps contiguous
-// between the debug instructions and the types.
-bool IsAnnotationOp(u32 op)
-{
-    return k_op_decorate == op || k_op_member_decorate == op || k_op_decoration_group == op ||
-           k_op_group_decorate == op || k_op_group_member_decorate == op || k_op_decorate_id == op ||
-           k_op_decorate_string == op || k_op_member_decorate_string == op;
-}
+    // Instructions of the annotation section: the decorations, which the module layout keeps contiguous
+    // between the debug instructions and the types.
+    bool IsAnnotationOp(u32 op)
+    {
+        return k_op_decorate == op || k_op_member_decorate == op || k_op_decoration_group == op ||
+               k_op_group_decorate == op || k_op_group_member_decorate == op || k_op_decorate_id == op ||
+               k_op_decorate_string == op || k_op_member_decorate_string == op;
+    }
 } // namespace
 
 bool r5_spirv_invariant_position(const u32* words, size_t count, xr_vector<u32>& out)

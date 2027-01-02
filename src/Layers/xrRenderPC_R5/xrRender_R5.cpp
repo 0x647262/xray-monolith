@@ -7,31 +7,32 @@
 
 BOOL DllMainXrRenderR5(HANDLE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
 {
-	switch (ul_reason_for_call)
-	{
-	case DLL_PROCESS_ATTACH:
-		::Render = &RImplementationR5;
-		::RenderFactory = &RenderFactoryImpl;
-		::DU = &DUImplR5;
-		UIRender = &UIRenderImplR5;
-		DRender = &DebugRenderImplR5;
-		r5_fill_vid_mode_list();
-		r5_initconsole();
-		RendererLog(ELogCategory::Control, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "xrRender_R5: Vulkan renderer attached");
-		break;
-	case DLL_THREAD_ATTACH:
-	case DLL_THREAD_DETACH:
-	case DLL_PROCESS_DETACH:
-		break;
-	}
-	return TRUE;
+    switch (ul_reason_for_call)
+    {
+    case DLL_PROCESS_ATTACH:
+        ::Render = &RImplementationR5;
+        ::RenderFactory = &RenderFactoryImpl;
+        ::DU = &DUImplR5;
+        UIRender = &UIRenderImplR5;
+        DRender = &DebugRenderImplR5;
+        r5_fill_vid_mode_list();
+        r5_initconsole();
+        RendererLog(ELogCategory::Control, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly, "xrRender_R5: Vulkan renderer attached");
+        break;
+    case DLL_THREAD_ATTACH:
+    case DLL_THREAD_DETACH:
+    case DLL_PROCESS_DETACH:
+        break;
+    }
+    return TRUE;
 }
 
-extern "C" {
-bool SupportsVulkanRendering();
+extern "C"
+{
+    bool SupportsVulkanRendering();
 };
 
 bool SupportsVulkanRendering()
 {
-	return VK_HW::test_hw() ? true : false;
+    return VK_HW::test_hw() ? true : false;
 }

@@ -18,10 +18,10 @@ inline std::atomic<DWORD> g_vk_engine_thread_id{0};
 
 inline void vk_engine_thread_mark_current()
 {
-	g_vk_engine_thread_id.store(::GetCurrentThreadId(), std::memory_order_relaxed);
+    g_vk_engine_thread_id.store(::GetCurrentThreadId(), std::memory_order_relaxed);
 }
 
 inline bool vk_on_engine_thread()
 {
-	return ::GetCurrentThreadId() == g_vk_engine_thread_id.load(std::memory_order_relaxed);
+    return ::GetCurrentThreadId() == g_vk_engine_thread_id.load(std::memory_order_relaxed);
 }

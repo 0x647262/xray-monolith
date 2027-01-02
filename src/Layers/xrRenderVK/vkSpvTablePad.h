@@ -24,55 +24,70 @@
 
 namespace r5_spv_table
 {
-constexpr uint32_t k_magic = 0x07230203u;
-constexpr size_t k_header_words = 5; // magic, version, generator, bound, schema
-constexpr uint32_t k_op_type_int = 21, k_op_type_float = 22, k_op_type_vector = 23, k_op_type_array = 28;
-constexpr uint32_t k_op_type_pointer = 32, k_op_constant = 43, k_op_constant_composite = 44, k_op_constant_null = 46;
-constexpr uint32_t k_op_function = 54, k_op_function_call = 57, k_op_variable = 59, k_op_load = 61, k_op_store = 62;
-constexpr uint32_t k_op_copy_memory = 63, k_op_copy_memory_sized = 64, k_op_access_chain = 65;
-constexpr uint32_t k_op_in_bounds_access_chain = 66, k_op_copy_object = 83;
-constexpr uint32_t k_storage_function = 7;
-constexpr uint32_t k_small_bytes = 32; // the largest constant that gets a section for its size
-constexpr uint32_t k_max_members = 0xFFFF - 3; // the most an OpConstantComposite has room for
+    constexpr uint32_t k_magic = 0x07230203u;
+    constexpr size_t k_header_words = 5; // magic, version, generator, bound, schema
+    constexpr uint32_t k_op_type_int = 21, k_op_type_float = 22, k_op_type_vector = 23, k_op_type_array = 28;
+    constexpr uint32_t k_op_type_pointer = 32, k_op_constant = 43, k_op_constant_composite = 44, k_op_constant_null = 46;
+    constexpr uint32_t k_op_function = 54, k_op_function_call = 57, k_op_variable = 59, k_op_load = 61, k_op_store = 62;
+    constexpr uint32_t k_op_copy_memory = 63, k_op_copy_memory_sized = 64, k_op_access_chain = 65;
+    constexpr uint32_t k_op_in_bounds_access_chain = 66, k_op_copy_object = 83;
+    constexpr uint32_t k_storage_function = 7;
+    constexpr uint32_t k_small_bytes = 32;         // the largest constant that gets a section for its size
+    constexpr uint32_t k_max_members = 0xFFFF - 3; // the most an OpConstantComposite has room for
 
-struct Numeric { uint32_t id, components; bool integer; }; // a 32-bit scalar or a vector of them
-struct Constant { uint32_t id, type, value; };          // a one-word OpConstant, or a null scalar
-struct Array
-{
-    uint32_t id, element, length_type, padded_length;
-    bool string_only;                                   // too long for a size section: a table only if it is a string
-};
-struct Pointer { uint32_t id; size_t array; };
-struct Table { uint32_t id; size_t array, at; };        // an OpConstantComposite at word `at`
-struct Local
-{
-    uint32_t id;
-    size_t array, at;                                   // the OpVariable at word `at`
-    size_t store_at, table;                             // its only OpStore and what that writes; store_at 0 = none yet
-    bool other_use;
-};
-
-template <class T>
-const T* find(const std::vector<T>& items, uint32_t id)
-{
-    for (const T& item : items)
-        if (item.id == id)
-            return &item;
-    return nullptr;
-}
-
-// What LLVM puts in a string section: the last member of the OpConstantComposite is zero and no other is.
-inline bool is_string(const std::vector<Constant>& constants, const uint32_t* composite)
-{
-    const uint32_t last = (composite[0] >> 16) - 1;
-    for (uint32_t k = 3; k <= last; ++k)
+    struct Numeric
     {
-        const Constant* c = find(constants, composite[k]);
-        if ((c && 0 == c->value) != (k == last))
-            return false;
+        uint32_t id, components;
+        bool integer;
+    }; // a 32-bit scalar or a vector of them
+    struct Constant
+    {
+        uint32_t id, type, value;
+    }; // a one-word OpConstant, or a null scalar
+    struct Array
+    {
+        uint32_t id, element, length_type, padded_length;
+        bool string_only; // too long for a size section: a table only if it is a string
+    };
+    struct Pointer
+    {
+        uint32_t id;
+        size_t array;
+    };
+    struct Table
+    {
+        uint32_t id;
+        size_t array, at;
+    }; // an OpConstantComposite at word `at`
+    struct Local
+    {
+        uint32_t id;
+        size_t array, at;       // the OpVariable at word `at`
+        size_t store_at, table; // its only OpStore and what that writes; store_at 0 = none yet
+        bool other_use;
+    };
+
+    template <class T>
+    const T* find(const std::vector<T>& items, uint32_t id)
+    {
+        for (const T& item : items)
+            if (item.id == id)
+                return &item;
+        return nullptr;
     }
-    return true;
-}
+
+    // What LLVM puts in a string section: the last member of the OpConstantComposite is zero and no other is.
+    inline bool is_string(const std::vector<Constant>& constants, const uint32_t* composite)
+    {
+        const uint32_t last = (composite[0] >> 16) - 1;
+        for (uint32_t k = 3; k <= last; ++k)
+        {
+            const Constant* c = find(constants, composite[k]);
+            if ((c && 0 == c->value) != (k == last))
+                return false;
+        }
+        return true;
+    }
 } // namespace r5_spv_table
 
 // Rewrites `words` into `out`. It looks at function-local arrays of 32-bit scalars or vectors that one OpStore fills with
@@ -177,7 +192,8 @@ bool r5_spv_pad_small_tables(const uint32_t* words, size_t count, Vec& out)
             //	The whole array is read or passed on, so its type is part of another instruction. An access chain
             //	without an index is a pointer to all of it.
             const uint32_t first = (k_op_copy_memory == op || k_op_copy_memory_sized == op) ? 1 : 3;
-            const uint32_t last = k_op_load == op ? 4 : k_op_copy_memory_sized == op ? 3 : n;
+            const uint32_t last = k_op_load == op ? 4 : (k_op_copy_memory == op || k_op_copy_memory_sized == op) ? 3
+                                                                                                                 : n;
             for (uint32_t k = first; k < last && k < n; ++k)
                 for (Local& local : locals)
                     if (local.id == w[k])

@@ -670,8 +670,9 @@ namespace gpu_timeline
                           return median[a] > median[b];
                       });
 
-            Msg("* [gpu_timeline] %u %s read since the last log, %u dropped unready, %u disjoint, %u %s dropped, "
-                "%u %s off the render thread, peak %u %s per frame, %u timestamps in the largest frame, %ux%u",
+            Msg("* [gpu_timeline] %u %s read since the last log, %u dropped unready; "
+                "totals: %u disjoint, %u %s dropped, %u %s off the render thread, "
+                "peak %u %s per frame, %u timestamps in the largest frame, %ux%u",
                 log_frames, noun(log_frames, "frame", "frames"), log_dropped, frames_disjoint, scopes_dropped, noun(scopes_dropped, "scope", "scopes"),
                 scopes_foreign, noun(scopes_foreign, "scope", "scopes"), peak_scopes, noun(peak_scopes, "scope", "scopes"), 2 * peak_scopes + 2,
                 Device.dwWidth, Device.dwHeight);
@@ -1093,12 +1094,17 @@ namespace gpu_timeline
                 draw_tooltip(bars[hovered]);
 
             ImGui::TextDisabled("Elapsed GPU scopes, not additive  |  Offsets from frame start  |  Freeze to hold a frame");
-            if (const u32 omitted = hidden_bars + scopes_dropped)
+            if (hidden_bars)
             {
                 ImGui::SameLine();
-                ImGui::TextDisabled(" |  %u %s omitted", omitted, noun(omitted, "event", "events"));
+                ImGui::TextDisabled(" |  %u %s hidden", hidden_bars, noun(hidden_bars, "event", "events"));
             }
-            ImGui::TextDisabled("Stats over %u %s, %.2fs  |  Peak %u %s per frame  |  %u %s dropped unready  |  Window CPU %.3fms",
+            if (scopes_dropped)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled(" |  %u %s dropped (total)", scopes_dropped, noun(scopes_dropped, "scope", "scopes"));
+            }
+            ImGui::TextDisabled("Stats over %u %s, %.2fs  |  Peak %u %s per frame (all time)  |  %u %s dropped unready (total)  |  Window CPU %.3fms",
                                 window_n, noun(window_n, "frame", "frames"), window_s, peak_scopes, noun(peak_scopes, "scope", "scopes"), frames_dropped,
                                 noun(frames_dropped, "frame", "frames"), draw_ms);
         }

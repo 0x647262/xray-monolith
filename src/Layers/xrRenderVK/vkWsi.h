@@ -8,14 +8,14 @@
 //	proxies, which must see every swapchain and present call. Call these, never the vk* names directly.
 struct VK_WsiCalls
 {
-	PFN_vkCreateWin32SurfaceKHR CreateWin32SurfaceKHR;
-	PFN_vkDestroySurfaceKHR DestroySurfaceKHR;
-	PFN_vkCreateSwapchainKHR CreateSwapchainKHR;
-	PFN_vkDestroySwapchainKHR DestroySwapchainKHR;
-	PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR;
-	PFN_vkAcquireNextImageKHR AcquireNextImageKHR;
-	PFN_vkQueuePresentKHR QueuePresentKHR;
-	PFN_vkDeviceWaitIdle DeviceWaitIdle;
+    PFN_vkCreateWin32SurfaceKHR CreateWin32SurfaceKHR;
+    PFN_vkDestroySurfaceKHR DestroySurfaceKHR;
+    PFN_vkCreateSwapchainKHR CreateSwapchainKHR;
+    PFN_vkDestroySwapchainKHR DestroySwapchainKHR;
+    PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR;
+    PFN_vkAcquireNextImageKHR AcquireNextImageKHR;
+    PFN_vkQueuePresentKHR QueuePresentKHR;
+    PFN_vkDeviceWaitIdle DeviceWaitIdle;
 };
 //	Holds the native functions from program load.
 extern VK_WsiCalls WsiVK;

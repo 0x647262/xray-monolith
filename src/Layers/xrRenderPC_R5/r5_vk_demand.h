@@ -19,21 +19,21 @@ struct ShaderElement;
 // formula reads the frame stamp, projected pixels and flags, never a path.
 enum class EVkDemandPath : u32
 {
-	Static,        // render_scene_static's main sorted static walk - walls/floors/level architecture
-	Dynamic,       // add_Dynamic's leaf-draw site for ordinary dynamics/skinned/opaque smap casters
-	Particles,     // add_Dynamic's SAME leaf-draw site, V->Type==MT_PARTICLE_EFFECT (group unwrap lands here)
-	SmapStatic,    // static shadow-caster walks/replays (fresh gather + frozen cache replay)
-	SmapCasterTsh, // translucent/strict-B2F sun-cascade shadow-caster stash drain
-	Distort,       // render_scene_distort's DistortEntry stash drain
-	Water,         // render_scene_water's WaterEntry stash drain
-	Emissive,      // bloom + accumulator self-illumination (E[4]) stash drains
-	Forward,       // forward-blend stash drains, incl. cam-attached buckets
-	ScopeHud,      // 3DSS scope-lens / ordinary HUD entry replay
-	Details,       // CDetailManager grass/detail instances
-	Lods,          // flora LOD billboard batches (render_scene_lods)
-	// Wallmark draws are issued from the render-target wallmark phase, which has no admitted-draw call
-	// site to attach a path to, so they carry no demand stamp.
-	Count
+    Static,        // render_scene_static's main sorted static walk - walls/floors/level architecture
+    Dynamic,       // add_Dynamic's leaf-draw site for ordinary dynamics/skinned/opaque smap casters
+    Particles,     // add_Dynamic's SAME leaf-draw site, V->Type==MT_PARTICLE_EFFECT (group unwrap lands here)
+    SmapStatic,    // static shadow-caster walks/replays (fresh gather + frozen cache replay)
+    SmapCasterTsh, // translucent/strict-B2F sun-cascade shadow-caster stash drain
+    Distort,       // render_scene_distort's DistortEntry stash drain
+    Water,         // render_scene_water's WaterEntry stash drain
+    Emissive,      // bloom + accumulator self-illumination (E[4]) stash drains
+    Forward,       // forward-blend stash drains, incl. cam-attached buckets
+    ScopeHud,      // 3DSS scope-lens / ordinary HUD entry replay
+    Details,       // CDetailManager grass/detail instances
+    Lods,          // flora LOD billboard batches (render_scene_lods)
+    // Wallmark draws are issued from the render-target wallmark phase, which has no admitted-draw call
+    // site to attach a path to, so they carry no demand stamp.
+    Count
 };
 
 // Touches every texture in `pass`'s texture list (SPass::T): sets vk_demand_frame to Device.dwFrame,

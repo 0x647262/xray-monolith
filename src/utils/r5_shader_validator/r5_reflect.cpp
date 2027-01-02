@@ -17,6 +17,8 @@
 
 #include <cstdarg>
 
+static_assert(r5v::MAX_DRAW_DESCRIPTORS == R5_MaxDescriptorWrites, "validator and engine descriptor caps differ");
+
 namespace r5v
 {
 
@@ -121,6 +123,9 @@ namespace r5v
         return false;
     }
 
+    // Matches k_max_block_bytes in vkConstantTable.cpp (u16 member offsets; 64 KiB UBO limit).
+    static constexpr uint32_t MAX_CBUFFER_BYTES = 65536;
+
     bool ReflectSpirv(const std::vector<uint8_t>& spv, R5_VK_StageOrdinal stage, StageInfo& out, std::string& err)
     {
         SpvReflectShaderModule module;
@@ -157,6 +162,13 @@ namespace r5v
                              Fmt("reflection drops uniform block '%s': binding %u outside the stage window %u..%u "
                                  "(check the register / -fvk-b-shift)",
                                  name, b->binding, bBase, bBase + R5_VK_SHIFT_B_STRIDE - 1));
+                }
+                else if (b->block.padded_size > MAX_CBUFFER_BYTES)
+                {
+                    AddIssue(out, SEV_FAIL,
+                             Fmt("uniform block '%s' is %u bytes, over the %u byte limit the engine accepts "
+                                 "(k_max_block_bytes, vkConstantTable.cpp)",
+                                 name, b->block.padded_size, MAX_CBUFFER_BYTES));
                 }
                 continue;
             }

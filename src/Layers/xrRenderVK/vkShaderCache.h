@@ -28,12 +28,12 @@ typedef xr_vector<VK_IncludeRef> VK_IncludeClosure;
 typedef xr_vector<std::pair<xr_string, xr_string>> VK_RecipeDefines;
 struct VK_ShaderRecipe
 {
-    u64 id = 0;         // hash of every field below; the dedupe/drop handle
-    xr_string name;     // exactly the `name` handed to Prepare (the shim's name-gated rules and every key read it)
-    xr_string source;   // file name under r3\ without extension (name up to '(' for a resource-manager shader)
-    xr_string ext;      // ".vs" / ".ps" / ...
-    xr_string target;   // "ps_5_0"
-    xr_string entry;    // "main" or a legacy "main_vs_1_1"
+    u64 id = 0;                                      // hash of every field below; the dedupe/drop handle
+    xr_string name;                                  // exactly the `name` handed to Prepare (the shim's name-gated rules and every key read it)
+    xr_string source;                                // file name under r3\ without extension (name up to '(' for a resource-manager shader)
+    xr_string ext;                                   // ".vs" / ".ps" / ...
+    xr_string target;                                // "ps_5_0"
+    xr_string entry;                                 // "main" or a legacy "main_vs_1_1"
     std::shared_ptr<const VK_RecipeDefines> defines; // shared between recipes with the same set; never null
 };
 
