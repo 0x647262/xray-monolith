@@ -25,75 +25,75 @@ struct VK_StageReflection;
 // (not ParseProfile, not the ctor), so it is dead there too.
 struct R5FluidEmitter
 {
-	enum EmitterType
-	{
-		Gaussian = 0, // "SimpleGaussian"
-		Draught = 1, // "SimpleDraught"
-	};
+    enum EmitterType
+    {
+        Gaussian = 0, // "SimpleGaussian"
+        Draught = 1,  // "SimpleDraught"
+    };
 
-	EmitterType type = Gaussian;
+    EmitterType type = Gaussian;
 
-	// dx10's m_vPosition is always "in fluid space": grid-relative, via a WorldToFluid transform built from
-	// the simulation grid's texture dimensions (FluidManager::GetTexture{Width,Height,Depth}) and this
-	// volume's inverse transform. That transform is NOT computed here: the grid dimensions belong to the
-	// sim side, not the parser. The ini-authored value is stored as written, tagged with which key
-	// produced it: world_space true means the sim side must apply its own WorldToFluid before use; false
-	// means the value is already fluid-space, as dx10 leaves an ini-authored "Position" key untouched.
-	bool world_space = false;
-	Fvector position = {};
-	float radius = 0.f;
+    // dx10's m_vPosition is always "in fluid space": grid-relative, via a WorldToFluid transform built from
+    // the simulation grid's texture dimensions (FluidManager::GetTexture{Width,Height,Depth}) and this
+    // volume's inverse transform. That transform is NOT computed here: the grid dimensions belong to the
+    // sim side, not the parser. The ini-authored value is stored as written, tagged with which key
+    // produced it: world_space true means the sim side must apply its own WorldToFluid before use; false
+    // means the value is already fluid-space, as dx10 leaves an ini-authored "Position" key untouched.
+    bool world_space = false;
+    Fvector position = {};
+    float radius = 0.f;
 
-	// FlowVelocity = FlowDirection * FlowSpeed, pre-multiplied at parse time as dx10 does (no grid
-	// dependency).
-	Fvector flow_velocity = {};
+    // FlowVelocity = FlowDirection * FlowSpeed, pre-multiplied at parse time as dx10 does (no grid
+    // dependency).
+    Fvector flow_velocity = {};
 
-	float density = 0.f;
-	bool apply_density = false;
-	bool apply_impulse = false;
+    float density = 0.f;
+    bool apply_density = false;
+    bool apply_impulse = false;
 
-	// Draught-only (type == Draught); left zero for Gaussian, matching dx10's ZeroMemory of the whole
-	// emitter before the union is conditionally filled.
-	float draught_period = 0.f;
-	float draught_phase = 0.f;
-	float draught_amp = 0.f;
+    // Draught-only (type == Draught); left zero for Gaussian, matching dx10's ZeroMemory of the whole
+    // emitter before the union is conditionally filled.
+    float draught_period = 0.f;
+    float draught_phase = 0.f;
+    float draught_amp = 0.f;
 };
 
 // The "volume" ini section: dx103DFluidData::Settings' fields under R5-native names.
 struct R5FluidSettings
 {
-	enum SimulationType
-	{
-		Fog = 0,
-		Fire = 1,
-	};
+    enum SimulationType
+    {
+        Fog = 0,
+        Fire = 1,
+    };
 
-	SimulationType sim_type = Fog;
-	float hemi = 0.2f;
-	float confinement_scale = 0.06f;
-	float decay = 0.994f;
-	float gravity_buoyancy = 0.f;
+    SimulationType sim_type = Fog;
+    float hemi = 0.2f;
+    float confinement_scale = 0.06f;
+    float decay = 0.994f;
+    float gravity_buoyancy = 0.f;
 };
 
 // One level.fog_vol record: the binary payload (profile name, transform, obstacle matrices) plus the
 // profile ini it names, parsed. r5_fluid.cpp carries the field-by-field wire table.
 struct R5FluidVolume
 {
-	xr_string profile;
-	Fmatrix transform;
-	xr_vector<Fmatrix> obstacles;
+    xr_string profile;
+    Fmatrix transform;
+    xr_vector<Fmatrix> obstacles;
 
-	R5FluidSettings settings;
-	xr_vector<R5FluidEmitter> emitters;
+    R5FluidSettings settings;
+    xr_vector<R5FluidEmitter> emitters;
 
-	// Sector attach, ID only: R4 hangs the loaded dx103DFluidVolume off its containing sector's root visual
-	// (FHierrarhyVisual::children); the sim and draw gates here need only the ID. -1 when
-	// RImplementation.detectSector found no containing sector (an out-of-bounds volume, or a dedicated
-	// server; see r5_sectors.h), which is CRender::translateSector's own null-in contract.
-	int sector_id = -1;
+    // Sector attach, ID only: R4 hangs the loaded dx103DFluidVolume off its containing sector's root visual
+    // (FHierrarhyVisual::children); the sim and draw gates here need only the ID. -1 when
+    // RImplementation.detectSector found no containing sector (an out-of-bounds volume, or a dedicated
+    // server; see r5_sectors.h), which is CRender::translateSector's own null-in contract.
+    int sector_id = -1;
 
-	// Reads one wire-format volume from `data`, positioned at the record's first byte, then parses the
-	// profile ini it names.
-	void Load(IReader* data);
+    // Reads one wire-format volume from `data`, positioned at the record's first byte, then parses the
+    // profile ini it names.
+    void Load(IReader* data);
 };
 
 // Parses $level$\level.fog_vol (gated on RImplementation.o.volumetricfog) into the level-scoped volume
@@ -173,8 +173,8 @@ BOOL r5_fluid_sim_view(u32 index, ref_texture& out_color);
 // world-space bounds.
 struct R5FluidDraw
 {
-	float dist_sq;
-	u32 index;
+    float dist_sq;
+    u32 index;
 };
 
 // This frame's drawable volumes (r5_fluid_visible, under RImplementation.o.volumetricfog), farthest first: the

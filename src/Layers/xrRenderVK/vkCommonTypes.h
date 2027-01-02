@@ -27,7 +27,7 @@ struct VkImage_T;
 struct VkBuffer_T;
 
 static_assert(sizeof(void*) == 8,
-    "vkCommonTypes aliases the non-dispatchable handle pointee; that identity holds on 64-bit only");
+              "vkCommonTypes aliases the non-dispatchable handle pointee; that identity holds on 64-bit only");
 
 // --- shader objects ---------------------------------------------------------
 // All six stages are one Vulkan type. The shared headers keep six distinct
@@ -67,15 +67,15 @@ typedef VkImage_T ID3DTexture3D;
 // allocation behind a heap buffer is freed.
 struct R5_Buffer
 {
-	VkBuffer_T* handle = nullptr; // == VkBuffer
-	u32 size = 0;                 // bytes, for the memory statistics
-	std::atomic<s32> refs{1};
-	//	FALSE for the wrapper a dynamic stream embeds: that allocation belongs
-	//	to VK_DynBuffer and dies with it, so a stray Release must not free it.
-	bool heap = true;
+    VkBuffer_T* handle = nullptr; // == VkBuffer
+    u32 size = 0;                 // bytes, for the memory statistics
+    std::atomic<s32> refs{1};
+    //	FALSE for the wrapper a dynamic stream embeds: that allocation belongs
+    //	to VK_DynBuffer and dies with it, so a stray Release must not free it.
+    bool heap = true;
 
-	void AddRef();
-	void Release();
+    void AddRef();
+    void Release();
 };
 
 typedef R5_Buffer ID3DBuffer;
@@ -86,9 +86,9 @@ typedef R5_Buffer ID3DIndexBuffer;
 // shared source file needs more, not ahead of one.
 struct D3D_TEXTURE2D_DESC
 {
-	u32 Width = 0;
-	u32 Height = 0;
-	u32 MipLevels = 0;
+    u32 Width = 0;
+    u32 Height = 0;
+    u32 MipLevels = 0;
 };
 
 // --- primitive topology -----------------------------------------------------
@@ -97,12 +97,12 @@ struct D3D_TEXTURE2D_DESC
 // with the PSO cache. Only the members shared code actually names are listed.
 enum D3D_PRIMITIVE_TOPOLOGY
 {
-	D3D_PRIMITIVE_TOPOLOGY_UNDEFINED = 0,
-	D3D_PRIMITIVE_TOPOLOGY_POINTLIST = 1,
-	D3D_PRIMITIVE_TOPOLOGY_LINELIST = 2,
-	D3D_PRIMITIVE_TOPOLOGY_LINESTRIP = 3,
-	D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST = 4,
-	D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP = 5,
+    D3D_PRIMITIVE_TOPOLOGY_UNDEFINED = 0,
+    D3D_PRIMITIVE_TOPOLOGY_POINTLIST = 1,
+    D3D_PRIMITIVE_TOPOLOGY_LINELIST = 2,
+    D3D_PRIMITIVE_TOPOLOGY_LINESTRIP = 3,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST = 4,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP = 5,
 };
 
 // --- comparison functions ---------------------------------------------------
@@ -111,14 +111,14 @@ enum D3D_PRIMITIVE_TOPOLOGY
 // vkSamplerCache decodes the same numbering, so they pass through unconverted.
 enum D3D_COMPARISON_FUNC
 {
-	D3D_COMPARISON_NEVER = 1,
-	D3D_COMPARISON_LESS = 2,
-	D3D_COMPARISON_EQUAL = 3,
-	D3D_COMPARISON_LESS_EQUAL = 4,
-	D3D_COMPARISON_GREATER = 5,
-	D3D_COMPARISON_NOT_EQUAL = 6,
-	D3D_COMPARISON_GREATER_EQUAL = 7,
-	D3D_COMPARISON_ALWAYS = 8,
+    D3D_COMPARISON_NEVER = 1,
+    D3D_COMPARISON_LESS = 2,
+    D3D_COMPARISON_EQUAL = 3,
+    D3D_COMPARISON_LESS_EQUAL = 4,
+    D3D_COMPARISON_GREATER = 5,
+    D3D_COMPARISON_NOT_EQUAL = 6,
+    D3D_COMPARISON_GREATER_EQUAL = 7,
+    D3D_COMPARISON_ALWAYS = 8,
 };
 
 // --- shader resource dimension and return type -------------------------------
@@ -129,26 +129,26 @@ enum D3D_COMPARISON_FUNC
 // USE_VK translation unit (D3D_PRIMITIVE_TOPOLOGY above would already collide).
 enum D3D_SRV_DIMENSION
 {
-	D3D_SRV_DIMENSION_UNKNOWN = 0,
-	D3D_SRV_DIMENSION_BUFFER = 1,
-	D3D_SRV_DIMENSION_TEXTURE1D = 2,
-	D3D_SRV_DIMENSION_TEXTURE1DARRAY = 3,
-	D3D_SRV_DIMENSION_TEXTURE2D = 4,
-	D3D_SRV_DIMENSION_TEXTURE2DARRAY = 5,
-	D3D_SRV_DIMENSION_TEXTURE2DMS = 6,
-	D3D_SRV_DIMENSION_TEXTURE2DMSARRAY = 7,
-	D3D_SRV_DIMENSION_TEXTURE3D = 8,
-	D3D_SRV_DIMENSION_TEXTURECUBE = 9,
-	D3D_SRV_DIMENSION_TEXTURECUBEARRAY = 10,
+    D3D_SRV_DIMENSION_UNKNOWN = 0,
+    D3D_SRV_DIMENSION_BUFFER = 1,
+    D3D_SRV_DIMENSION_TEXTURE1D = 2,
+    D3D_SRV_DIMENSION_TEXTURE1DARRAY = 3,
+    D3D_SRV_DIMENSION_TEXTURE2D = 4,
+    D3D_SRV_DIMENSION_TEXTURE2DARRAY = 5,
+    D3D_SRV_DIMENSION_TEXTURE2DMS = 6,
+    D3D_SRV_DIMENSION_TEXTURE2DMSARRAY = 7,
+    D3D_SRV_DIMENSION_TEXTURE3D = 8,
+    D3D_SRV_DIMENSION_TEXTURECUBE = 9,
+    D3D_SRV_DIMENSION_TEXTURECUBEARRAY = 10,
 };
 
 // D3D_RESOURCE_RETURN_TYPE: the element class of a typed texture or buffer. 0 is
 // "none" (a structured buffer has no return type).
 enum D3D_RESOURCE_RETURN_TYPE
 {
-	D3D_RETURN_TYPE_SINT = 3,
-	D3D_RETURN_TYPE_UINT = 4,
-	D3D_RETURN_TYPE_FLOAT = 5,
+    D3D_RETURN_TYPE_SINT = 3,
+    D3D_RETURN_TYPE_UINT = 4,
+    D3D_RETURN_TYPE_FLOAT = 5,
 };
 
 // --- state ------------------------------------------------------------------

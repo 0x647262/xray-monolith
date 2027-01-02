@@ -122,13 +122,13 @@ void vk_compute_chain_end();
 // ---------------------------------------------------------------------------
 struct VK_TexelBufferBinding
 {
-	VkBufferView view = VK_NULL_HANDLE;
-	// The buffer behind `view`, for the barriers the dispatch records.
-	VkBuffer buffer = VK_NULL_HANDLE;
-	// Unique per buffer creation, never reused: a recycled VkBufferView handle
-	// compares equal to the one it replaced, the token does not, so the
-	// descriptor assembly cache fingerprints (view, token).
-	u64 token = 0;
+    VkBufferView view = VK_NULL_HANDLE;
+    // The buffer behind `view`, for the barriers the dispatch records.
+    VkBuffer buffer = VK_NULL_HANDLE;
+    // Unique per buffer creation, never reused: a recycled VkBufferView handle
+    // compares equal to the one it replaced, the token does not, so the
+    // descriptor assembly cache fingerprints (view, token).
+    u64 token = 0;
 };
 
 typedef bool (*VK_TexelBufferResolver)(LPCSTR alias_name, LPCSTR hlsl_name, VkDescriptorType type, u32 elem,

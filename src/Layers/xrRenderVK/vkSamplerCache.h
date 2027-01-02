@@ -11,8 +11,8 @@
 // Simple sampler description struct (mirrors D3D11_SAMPLER_DESC semantics)
 struct VK_SamplerDesc
 {
-    u32 filter = 0x15;     // D3D_FILTER_MIN_MAG_MIP_LINEAR - R4 parity (dx10State::InitSamplers)
-    u32 addressU = 3;      // D3D11_TEXTURE_ADDRESS_CLAMP
+    u32 filter = 0x15; // D3D_FILTER_MIN_MAG_MIP_LINEAR - R4 parity (dx10State::InitSamplers)
+    u32 addressU = 3;  // D3D11_TEXTURE_ADDRESS_CLAMP
     u32 addressV = 3;
     u32 addressW = 3;
     float mipLodBias = 0.0f;
@@ -82,7 +82,10 @@ public:
 
     // Bumped by every effective SetMaxAnisotropy/SetMipLodBias. The draw path
     // compares it with the generation it last swept states for.
-    u32 Generation() const { return m_generation.load(std::memory_order_acquire); }
+    u32 Generation() const
+    {
+        return m_generation.load(std::memory_order_acquire);
+    }
 
     // Samplers that no live state references any more, after a sweep. Removed from the lookup
     // immediately and destroyed once the GPU timeline passes the frame that may still have recorded them
@@ -90,7 +93,10 @@ public:
     void RetireSuperseded(const VkSampler* samplers, u32 count);
 
     // True while retired samplers await GPU completion.
-    bool HasRetired() const { return m_retired_count.load(std::memory_order_relaxed) != 0; }
+    bool HasRetired() const
+    {
+        return m_retired_count.load(std::memory_order_relaxed) != 0;
+    }
 
     // Destroys retired samplers the GPU is done with; `force` (device idle or
     // teardown) destroys them all. Cheap no-op when nothing is retired.
@@ -109,7 +115,10 @@ public:
     // VK_NULL_HANDLE while none could be made. Render thread only. A new handle
     // follows every effective SetMaxAnisotropy/SetMipLodBias, so a command
     // buffer's cached binding compares by handle.
-    VkDescriptorSet CanonSet() const { return m_canon_set; }
+    VkDescriptorSet CanonSet() const
+    {
+        return m_canon_set;
+    }
 
     // Rebuilds the set when `generation` (SamplerCacheVK.Generation(), read by
     // the caller before this) moved, or none exists yet. Render thread only;

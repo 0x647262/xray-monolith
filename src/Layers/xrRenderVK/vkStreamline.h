@@ -44,15 +44,15 @@ void vk_sl_adapter_chosen(VkPhysicalDevice physical_device);
 //	take the others down. Without the base layer's needs Streamline is not given the device at all.
 struct VK_SlDeviceFacts
 {
-	VkInstance instance = VK_NULL_HANDLE;
-	VkPhysicalDevice physical_device = VK_NULL_HANDLE;
-	VkDevice device = VK_NULL_HANDLE;
-	u32 graphics_queue_family = 0;
-	u32 graphics_queue_index = 0;
-	const xr_vector<const char*>* instance_extensions = nullptr; //	names passed to vkCreateInstance
-	const xr_vector<const char*>* device_extensions = nullptr;   //	names passed to vkCreateDevice
-	const VkPhysicalDeviceVulkan12Features* features12 = nullptr; //	as enabled, not as wanted
-	const VkPhysicalDeviceVulkan13Features* features13 = nullptr;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    u32 graphics_queue_family = 0;
+    u32 graphics_queue_index = 0;
+    const xr_vector<const char*>* instance_extensions = nullptr;  //	names passed to vkCreateInstance
+    const xr_vector<const char*>* device_extensions = nullptr;    //	names passed to vkCreateDevice
+    const VkPhysicalDeviceVulkan12Features* features12 = nullptr; //	as enabled, not as wanted
+    const VkPhysicalDeviceVulkan13Features* features13 = nullptr;
 };
 void vk_sl_device_created(const VK_SlDeviceFacts& facts);
 
@@ -63,18 +63,18 @@ void vk_sl_shutdown();
 //	The values are the ssfx_upscaler_resolution token ids, so the console's number converts by a cast.
 enum class VK_DlssQuality : u32
 {
-	NativeAA = 0,
-	Quality = 2,
-	Balanced = 3,
-	Performance = 4,
-	UltraPerformance = 5,
+    NativeAA = 0,
+    Quality = 2,
+    Balanced = 3,
+    Performance = 4,
+    UltraPerformance = 5,
 };
 struct VK_DlssOptions
 {
-	VK_DlssQuality quality = VK_DlssQuality::NativeAA;
-	u32 preset = 0; //	ssfx_dlss_preset id, which is Streamline's preset number
-	VkExtent2D output_size = {};
-	bool hdr = false;
+    VK_DlssQuality quality = VK_DlssQuality::NativeAA;
+    u32 preset = 0; //	ssfx_dlss_preset id, which is Streamline's preset number
+    VkExtent2D output_size = {};
+    bool hdr = false;
 };
 bool vk_dlss_available();
 bool vk_dlss_set_options(const VK_DlssOptions& options);
@@ -87,20 +87,20 @@ void vk_dlss_release_resources();
 //	Reflex. The values are the ssfx_reflex token ids.
 enum class VK_ReflexMode : u32
 {
-	Off = 0,
-	On = 1,
-	Boost = 2,
+    Off = 0,
+    On = 1,
+    Boost = 2,
 };
 bool vk_reflex_available();
 bool vk_reflex_set_mode(VK_ReflexMode mode);
 
 //	Latency markers, called from the threads the engine marks them on (xrEngine/device.cpp does the same
 //	for R4). All are no-ops unless Streamline is active.
-void vk_sl_frame_begin();                    //	once per engine frame: takes the frame token the calls below use
-void vk_sl_sleep();                          //	Reflex's sleep, before the simulation starts
-void vk_sl_marker(u32 pcl_marker);           //	numeric value of Streamline's PCLMarker, the type the engine already passes
+void vk_sl_frame_begin();          //	once per engine frame: takes the frame token the calls below use
+void vk_sl_sleep();                //	Reflex's sleep, before the simulation starts
+void vk_sl_marker(u32 pcl_marker); //	numeric value of Streamline's PCLMarker, the type the engine already passes
 //	For a present made on another thread: the render thread takes the frame's token when it hands the present
 //	over, and the presenting thread marks against it, since the engine may have taken the next one by then.
-const void* vk_sl_frame_token();             //	null when there is nothing to mark
+const void* vk_sl_frame_token(); //	null when there is nothing to mark
 void vk_sl_frame_marker(u32 pcl_marker, const void* frame_token);
 bool vk_sl_is_ping_message(u32 window_message); //	the window message that asks for a latency ping

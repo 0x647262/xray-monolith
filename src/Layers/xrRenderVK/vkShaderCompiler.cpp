@@ -32,7 +32,7 @@ CShaderCompilerVK ShaderCompilerVK;
 // text that was compiled (tag*): the .hlsl and .spv of one permutation share it and permutations never overwrite each other.
 // Writes are serialized; the name is length-bounded.
 static void r5_disasm_dump(LPCSTR shaderName, LPCSTR targetProfile, LPCSTR suffix,
-    const void* tagData, size_t tagSize, const void* data, size_t size)
+                           const void* tagData, size_t tagSize, const void* data, size_t size)
 {
     static const bool enabled = Core.ParamsData.test(ECoreParams::disasm);
     if (!enabled || !shaderName || !targetProfile || !targetProfile[0] || !data || !size)
@@ -41,12 +41,24 @@ static void r5_disasm_dump(LPCSTR shaderName, LPCSTR targetProfile, LPCSTR suffi
     LPCSTR stage = "";
     switch (targetProfile[0])
     {
-    case 'v': stage = ".vs"; break;
-    case 'p': stage = ".ps"; break;
-    case 'g': stage = ".gs"; break;
-    case 'h': stage = ".hs"; break;
-    case 'd': stage = ".ds"; break;
-    case 'c': stage = ".cs"; break;
+    case 'v':
+        stage = ".vs";
+        break;
+    case 'p':
+        stage = ".ps";
+        break;
+    case 'g':
+        stage = ".gs";
+        break;
+    case 'h':
+        stage = ".hs";
+        break;
+    case 'd':
+        stage = ".ds";
+        break;
+    case 'c':
+        stage = ".cs";
+        break;
     }
 
     // Shader names are VFS-style; anything a file name cannot carry becomes '_'.
@@ -58,7 +70,7 @@ static void r5_disasm_dump(LPCSTR shaderName, LPCSTR targetProfile, LPCSTR suffi
 
     string_path dname;
     xr_sprintf(dname, sizeof(dname), "disasm\\%.380s.%08x%s%s", safe_name,
-        crc32(tagData, (u32)tagSize), stage, suffix);
+               crc32(tagData, (u32)tagSize), stage, suffix);
 
     static xrCriticalSection s_disasm_guard;
     xrCriticalSectionGuard guard(s_disasm_guard);
@@ -94,8 +106,8 @@ static BOOL r5_source_is_blank(LPCSTR source, UINT len)
 static void r5_report_blank_source(LPCSTR shaderName, LPCSTR targetProfile, xr_string* pOutErrors)
 {
     RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-        "VK DXC: shader '%s' (%s) is empty or whitespace-only - DXC skipped, no shader module is created for it",
-        shaderName ? shaderName : "?", targetProfile ? targetProfile : "?");
+                "VK DXC: shader '%s' (%s) is empty or whitespace-only - DXC skipped, no shader module is created for it",
+                shaderName ? shaderName : "?", targetProfile ? targetProfile : "?");
     if (pOutErrors)
         *pOutErrors = "source is empty or whitespace-only; DXC skipped";
 }
@@ -115,17 +127,17 @@ static void r5_note_unformatted_storage_refused(LPCSTR what)
     const u32 prior = s_recipeRefusals.fetch_add(1, std::memory_order_relaxed);
     if (0 == prior)
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK DXC: a background recipe needs an unformatted storage image this dxcompiler.dll cannot accept "
-            "(DXC 1.9 and newer); not counted as a hard failure. First seen on '%s'; later ones are not logged "
-            "individually",
-            what ? what : "?");
+                    "VK DXC: a background recipe needs an unformatted storage image this dxcompiler.dll cannot accept "
+                    "(DXC 1.9 and newer); not counted as a hard failure. First seen on '%s'; later ones are not logged "
+                    "individually",
+                    what ? what : "?");
 #if XR_PROFILER_ENABLED
     // The first few only, as r5_note_hard_failure does: a downgraded DXC refuses many recipes in a row.
     if (prior < 8)
     {
         char buf[256];
         xr_sprintf(buf, sizeof(buf), "VK DXC: recipe refused (unformatted storage image, not a hard failure): %.160s",
-            what ? what : "?");
+                   what ? what : "?");
         PROF_MSG_C(buf, 0xFFA500);
     }
 #endif
@@ -138,21 +150,31 @@ static void r5_note_unformatted_storage_refused(LPCSTR what)
 HRESULT STDMETHODCALLTYPE CIncludeHandlerVK::QueryInterface(REFIID riid, void** ppv)
 {
     if (riid == __uuidof(IDxcIncludeHandler) || riid == __uuidof(IUnknown))
-        { *ppv = this; AddRef(); return S_OK; }
+    {
+        *ppv = this;
+        AddRef();
+        return S_OK;
+    }
     return E_NOINTERFACE;
 }
-ULONG STDMETHODCALLTYPE CIncludeHandlerVK::AddRef() { return InterlockedIncrement(&m_refCount); }
+ULONG STDMETHODCALLTYPE CIncludeHandlerVK::AddRef()
+{
+    return InterlockedIncrement(&m_refCount);
+}
 ULONG STDMETHODCALLTYPE CIncludeHandlerVK::Release()
 {
     ULONG res = InterlockedDecrement(&m_refCount);
-    if (res == 0) delete this;
+    if (res == 0)
+        delete this;
     return res;
 }
 
 HRESULT STDMETHODCALLTYPE CIncludeHandlerVK::LoadSource(LPCWSTR pFilename, IDxcBlob** ppIncludeSource)
 {
-    if (ppIncludeSource) *ppIncludeSource = nullptr;
-    if (!pFilename || !ppIncludeSource) return E_INVALIDARG;
+    if (ppIncludeSource)
+        *ppIncludeSource = nullptr;
+    if (!pFilename || !ppIncludeSource)
+        return E_INVALIDARG;
     string_path asciiPath;
     if (WideCharToMultiByte(CP_UTF8, 0, pFilename, -1, asciiPath, sizeof(asciiPath), nullptr, nullptr) == 0)
         return E_INVALIDARG;
@@ -175,7 +197,8 @@ HRESULT STDMETHODCALLTYPE CIncludeHandlerVK::LoadSource(LPCWSTR pFilename, IDxcB
     //	Search order (r3/ -> root, as R4's includer) lives in VK_ShaderCache::ResolveInclude, shared with the manifest's include
     //	re-validation so the two cannot resolve a name differently.
     const bool found = VK_ShaderCache::ResolveInclude(relPath, fullPath);
-    if (found) file = FS.r_open(fullPath);
+    if (found)
+        file = FS.r_open(fullPath);
     if (!file)
     {
         // Found by the VFS search but not readable: an I/O fault, not a missing include.
@@ -191,7 +214,11 @@ HRESULT STDMETHODCALLTYPE CIncludeHandlerVK::LoadSource(LPCWSTR pFilename, IDxcB
     {
         bool known = false;
         for (const VK_IncludeRef& inc : *m_closure)
-            if (inc.path == relPath) { known = true; break; }
+            if (inc.path == relPath)
+            {
+                known = true;
+                break;
+            }
         if (!known)
         {
             VK_IncludeRef ref;
@@ -218,10 +245,10 @@ HRESULT STDMETHODCALLTYPE CIncludeHandlerVK::LoadSource(LPCWSTR pFilename, IDxcB
             r5_note_unformatted_storage_refused(relPath);
             if (R5_FIRST_TIME())
                 RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                    "VK Shader Include '%s' declares %s with no [[vk::image_format]], and this dxcompiler.dll "
-                    "does not accept -fspv-use-unknown-image-format (DXC 1.9 and newer) - every shader that "
-                    "includes it is refused rather than compiled against a guessed format",
-                    relPath, declaredType.c_str());
+                            "VK Shader Include '%s' declares %s with no [[vk::image_format]], and this dxcompiler.dll "
+                            "does not accept -fspv-use-unknown-image-format (DXC 1.9 and newer) - every shader that "
+                            "includes it is refused rather than compiled against a guessed format",
+                            relPath, declaredType.c_str());
             if (S_OK == m_environmentalFailure)
                 m_environmentalFailure = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
@@ -333,11 +360,11 @@ static u32 r5_dxc_option_fingerprint(BOOL unknownImageFormatAccepted)
 
     // Length-prefixed like the wide arguments above, for the same reason.
     const char* const stamps[] =
-    {
-        CShaderShimVK::BuildStamp(),
-        r5_spirv_passes_build_stamp(),
-        R5_XFORM_HASH_COMPILER, // this unit: Prepare/Compile/CompilePrepared and the include handler
-    };
+        {
+            CShaderShimVK::BuildStamp(),
+            r5_spirv_passes_build_stamp(),
+            R5_XFORM_HASH_COMPILER, // this unit: Prepare/Compile/CompilePrepared and the include handler
+        };
     for (const char* stamp : stamps)
     {
         const size_t len = strlen(stamp);
@@ -347,7 +374,7 @@ static u32 r5_dxc_option_fingerprint(BOOL unknownImageFormatAccepted)
 
     // The profile prefix picks which stage's shift row Compile emits; the mapping lives in vkConstantTable.h, which is not
     // content-hashed.
-    for (const char* profile : { "ps_", "vs_", "gs_", "hs_", "ds_", "cs_" })
+    for (const char* profile : {"ps_", "vs_", "gs_", "hs_", "ds_", "cs_"})
     {
         R5_VK_StageOrdinal stage;
         const u32 mapped = r5_vk_stage_from_profile(profile, stage) ? u32(stage) : ~0u;
@@ -371,21 +398,26 @@ static u32 r5_dxc_option_fingerprint(BOOL unknownImageFormatAccepted)
 // TRUE when the probe kernel compiles. outDiagnostic carries DXC's text for the log only: the decision reads compile status,
 // never message wording, so a localised or reworded DXC cannot change which branch is taken.
 static BOOL r5_dxc_probe_compiles(IDxcCompiler3* compiler, IDxcUtils* utils,
-    BOOL withUnknownImageFormat, xr_string& outDiagnostic)
+                                  BOOL withUnknownImageFormat, xr_string& outDiagnostic)
 {
     outDiagnostic.clear();
 
     IDxcBlobEncoding* probeBlob = nullptr;
     if (FAILED(utils->CreateBlob(g_DxcProbeSource, (UINT32)(sizeof(g_DxcProbeSource) - 1),
-            DXC_CP_UTF8, &probeBlob)) || !probeBlob)
+                                 DXC_CP_UTF8, &probeBlob)) ||
+        !probeBlob)
         return FALSE;
 
     xr_vector<LPCWSTR> args;
     args.reserve(std::size(g_DxcCanonArgs) + 6);
-    args.push_back(L"-T"); args.push_back(L"cs_5_0");
-    args.push_back(L"-E"); args.push_back(L"main");
-    for (LPCWSTR a : g_DxcCanonArgs) args.push_back(a);
-    if (withUnknownImageFormat) args.push_back(g_DxcUnknownImageFormatArg);
+    args.push_back(L"-T");
+    args.push_back(L"cs_5_0");
+    args.push_back(L"-E");
+    args.push_back(L"main");
+    for (LPCWSTR a : g_DxcCanonArgs)
+        args.push_back(a);
+    if (withUnknownImageFormat)
+        args.push_back(g_DxcUnknownImageFormatArg);
 
     DxcBuffer srcBuf;
     srcBuf.Ptr = probeBlob->GetBufferPointer();
@@ -394,7 +426,7 @@ static BOOL r5_dxc_probe_compiles(IDxcCompiler3* compiler, IDxcUtils* utils,
 
     IDxcResult* pResult = nullptr;
     const HRESULT hr = compiler->Compile(&srcBuf, args.data(), (UINT32)args.size(), nullptr,
-        __uuidof(IDxcResult), (LPVOID*)&pResult);
+                                         __uuidof(IDxcResult), (LPVOID*)&pResult);
     probeBlob->Release();
 
     // An unknown argument is answered either way depending on the DXC build: a failing HRESULT with no result object, or a result
@@ -408,7 +440,8 @@ static BOOL r5_dxc_probe_compiles(IDxcCompiler3* compiler, IDxcUtils* utils,
     pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
     if (pErrors && pErrors->GetStringLength() > 0)
         outDiagnostic.assign(pErrors->GetStringPointer(), pErrors->GetStringLength());
-    if (pErrors) pErrors->Release();
+    if (pErrors)
+        pErrors->Release();
     pResult->Release();
 
     return SUCCEEDED(hr) && SUCCEEDED(status);
@@ -421,7 +454,7 @@ static BOOL r5_dxc_probe_compiles(IDxcCompiler3* compiler, IDxcUtils* utils,
 // among it), so no shader will ever compile and the module is unusable. outAccepted is the flag answer otherwise; outFailure
 // receives the user-facing explanation on FALSE.
 static BOOL r5_dxc_probe_capabilities(IDxcCompiler3* compiler, IDxcUtils* utils, LPCSTR dxcDir,
-    BOOL& outAccepted, xr_string& outFailure)
+                                      BOOL& outAccepted, xr_string& outFailure)
 {
     outAccepted = FALSE;
     outFailure.clear();
@@ -430,7 +463,7 @@ static BOOL r5_dxc_probe_capabilities(IDxcCompiler3* compiler, IDxcUtils* utils,
     if (r5_dxc_probe_compiles(compiler, utils, TRUE, diagnostic))
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-            "VK DXC: -fspv-use-unknown-image-format accepted, storage images with no format attribute declare Unknown");
+                    "VK DXC: -fspv-use-unknown-image-format accepted, storage images with no format attribute declare Unknown");
         outAccepted = TRUE;
         return TRUE;
     }
@@ -438,9 +471,9 @@ static BOOL r5_dxc_probe_capabilities(IDxcCompiler3* compiler, IDxcUtils* utils,
     if (r5_dxc_probe_compiles(compiler, utils, FALSE, diagnostic))
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-            "VK DXC: this dxcompiler.dll rejects -fspv-use-unknown-image-format (DXC 1.9 and newer only) - "
-            "ordinary shaders compile without it, and a shader declaring RWTexture/RWBuffer with no "
-            "[[vk::image_format]] is refused rather than built against a format DXC invents");
+                    "VK DXC: this dxcompiler.dll rejects -fspv-use-unknown-image-format (DXC 1.9 and newer only) - "
+                    "ordinary shaders compile without it, and a shader declaring RWTexture/RWBuffer with no "
+                    "[[vk::image_format]] is refused rather than built against a format DXC invents");
         return TRUE;
     }
 
@@ -466,12 +499,15 @@ static BOOL r5_dxc_probe_capabilities(IDxcCompiler3* compiler, IDxcUtils* utils,
 static BOOL r5_hlsl_unformatted_storage_decl(LPCSTR text, size_t len, xr_string& outType)
 {
     static LPCSTR s_storageTypes[] =
-    {
-        "RWTexture", "RWBuffer",
-        "RasterizerOrderedTexture", "RasterizerOrderedBuffer",
-    };
+        {
+            "RWTexture",
+            "RWBuffer",
+            "RasterizerOrderedTexture",
+            "RasterizerOrderedBuffer",
+        };
 
-    auto is_ident = [](char c) {
+    auto is_ident = [](char c)
+    {
         return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || '_' == c;
     };
 
@@ -483,13 +519,15 @@ static BOOL r5_hlsl_unformatted_storage_decl(LPCSTR text, size_t len, xr_string&
         if ('/' == c && i + 1 < len && '/' == text[i + 1])
         {
             i += 2;
-            while (i < len && '\n' != text[i]) ++i;
+            while (i < len && '\n' != text[i])
+                ++i;
             continue;
         }
         if ('/' == c && i + 1 < len && '*' == text[i + 1])
         {
             i += 2;
-            while (i + 1 < len && !('*' == text[i] && '/' == text[i + 1])) ++i;
+            while (i + 1 < len && !('*' == text[i] && '/' == text[i + 1]))
+                ++i;
             i = (i + 1 < len) ? i + 2 : len;
             continue;
         }
@@ -529,7 +567,8 @@ static BOOL r5_hlsl_unformatted_storage_decl(LPCSTR text, size_t len, xr_string&
         }
 
         const size_t tokenStart = i;
-        while (i < len && is_ident(text[i])) ++i;
+        while (i < len && is_ident(text[i]))
+            ++i;
         const size_t tokenLen = i - tokenStart;
 
         // The attribute's own identifier. Nothing else in HLSL is spelled this way, so matching the bare token marks the declaration.
@@ -545,7 +584,8 @@ static BOOL r5_hlsl_unformatted_storage_decl(LPCSTR text, size_t len, xr_string&
         // variable whose name merely starts the same way.
         size_t after = i;
         while (after < len && (' ' == text[after] || '\t' == text[after] ||
-               '\r' == text[after] || '\n' == text[after])) ++after;
+                               '\r' == text[after] || '\n' == text[after]))
+            ++after;
         if (after >= len || '<' != text[after])
             continue;
 
@@ -616,13 +656,16 @@ static bool r5_text_names_identifier(std::string_view text, std::string_view nee
     for (;;)
     {
         hit = std::search(hit, text.end(), needle.begin(), needle.end(),
-            [](char a, char b) { return char(::tolower(u8(a))) == b; });
+                          [](char a, char b)
+                          {
+                              return char(::tolower(u8(a))) == b;
+                          });
         if (hit == text.end())
             return false;
         const size_t at = size_t(hit - text.begin());
         const size_t end = at + needle.size();
         const bool whole = (0 == at || !r5_is_identifier_char(text[at - 1])) &&
-            (end == text.size() || !r5_is_identifier_char(text[end]));
+                           (end == text.size() || !r5_is_identifier_char(text[end]));
         const size_t newline = text.rfind('\n', at);
         size_t first = (std::string_view::npos == newline) ? 0 : newline + 1;
         while (first < at && (' ' == text[first] || '\t' == text[first]))
@@ -658,7 +701,8 @@ static void r5_build_codegen_args(
     BOOL unknownImageFormatAccepted,
     xr_vector<LPCWSTR>& args, R5_WideArgPool& pool)
 {
-    auto makeArg = [&](LPCSTR prefix, LPCSTR value) {
+    auto makeArg = [&](LPCSTR prefix, LPCSTR value)
+    {
         args.push_back(r5_pool_wide(pool, prefix, value));
     };
     makeArg("-T", targetProfile);
@@ -668,8 +712,10 @@ static void r5_build_codegen_args(
     // VK_ShaderCache hashes the same condition.
     if (0 != strcmp(entryPoint, "main"))
         args.push_back(L"-fspv-entrypoint-name=main");
-    for (LPCWSTR f : g_DxcCanonArgs) args.push_back(f);
-    if (unknownImageFormatAccepted) args.push_back(g_DxcUnknownImageFormatArg);
+    for (LPCWSTR f : g_DxcCanonArgs)
+        args.push_back(f);
+    if (unknownImageFormatAccepted)
+        args.push_back(g_DxcUnknownImageFormatArg);
 
     auto append_shift = [&](LPCWSTR flag, u32 binding)
     {
@@ -779,9 +825,11 @@ R5_DxcInstance* CShaderCompilerVK::ThreadInstance()
     if (FAILED(hr) || !compiler || !utils)
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK: could not create a DXC instance for this thread (0x%08X)", hr);
-        if (utils) utils->Release();
-        if (compiler) compiler->Release();
+                    "VK: could not create a DXC instance for this thread (0x%08X)", hr);
+        if (utils)
+            utils->Release();
+        if (compiler)
+            compiler->Release();
         return nullptr;
     }
 
@@ -810,21 +858,44 @@ BOOL CShaderCompilerVK::Initialize()
 {
     // Serialised, then re-checked: workers that all find the compiler not yet loaded queue here and the later ones return at once.
     xrCriticalSectionGuard guard(m_instanceGuard);
-    if (IsLoaded()) return TRUE;
+    if (IsLoaded())
+        return TRUE;
     string_path dxcDir;
     // A module already found unable to generate SPIR-V stays that way for the life of the process, and every shader would
     // otherwise reload and re-probe it: answer at once without repeating the log.
-    if (m_unusableDxc.load(std::memory_order_acquire)) return FALSE;
+    if (m_unusableDxc.load(std::memory_order_acquire))
+        return FALSE;
     HMODULE dxc = r5_load_dxcompiler(dxcDir);
-    if (!dxc) { RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: dxcompiler.dll not found - neither beside the executable nor on the process DLL search path"); return FALSE; }
+    if (!dxc)
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: dxcompiler.dll not found - neither beside the executable nor on the process DLL search path");
+        return FALSE;
+    }
     auto DxcCreateInstance = (DxcCreateInstanceProc)GetProcAddress(dxc, "DxcCreateInstance");
-    if (!DxcCreateInstance) { RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DxcCreateInstance not exported"); FreeLibrary(dxc); return FALSE; }
+    if (!DxcCreateInstance)
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DxcCreateInstance not exported");
+        FreeLibrary(dxc);
+        return FALSE;
+    }
 
-    IDxcCompiler3* compiler = nullptr; IDxcUtils* utils = nullptr;
+    IDxcCompiler3* compiler = nullptr;
+    IDxcUtils* utils = nullptr;
     HRESULT hr = DxcCreateInstance(CLSID_DxcCompiler, __uuidof(IDxcCompiler3), (LPVOID*)&compiler);
-    if (FAILED(hr) || !compiler) { RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: IDxcCompiler3 failed (0x%08X)", hr); FreeLibrary(dxc); return FALSE; }
+    if (FAILED(hr) || !compiler)
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: IDxcCompiler3 failed (0x%08X)", hr);
+        FreeLibrary(dxc);
+        return FALSE;
+    }
     hr = DxcCreateInstance(CLSID_DxcUtils, __uuidof(IDxcUtils), (LPVOID*)&utils);
-    if (FAILED(hr) || !utils) { RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: IDxcUtils failed (0x%08X)", hr); compiler->Release(); FreeLibrary(dxc); return FALSE; }
+    if (FAILED(hr) || !utils)
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: IDxcUtils failed (0x%08X)", hr);
+        compiler->Release();
+        FreeLibrary(dxc);
+        return FALSE;
+    }
 
     // MainAndDedicated, not DedicatedOnly: DedicatedOnly records print only under the debug gate, and the configuration this line
     // answers for is a default run where a stale dxcompiler.dll elsewhere on PATH answered instead of the copy shipped beside the
@@ -855,11 +926,11 @@ BOOL CShaderCompilerVK::Initialize()
     ::InterlockedExchange(&m_optionFingerprint, (LONG)fingerprint);
     if (identity)
         RendererLog(ELogCategory::Resource, ELogSeverity::Info, ERendererLogVisibility::MainAndDedicated,
-            "VK DXC: compiler identity %08X (%u bytes hashed), option fingerprint %08X - folded into the shader cache key",
-            identity, hashedBytes, fingerprint);
+                    "VK DXC: compiler identity %08X (%u bytes hashed), option fingerprint %08X - folded into the shader cache key",
+                    identity, hashedBytes, fingerprint);
     else
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-            "VK DXC: could not hash dxcompiler.dll for a cache-key identity - the on-disk shader cache is disabled this session");
+                    "VK DXC: could not hash dxcompiler.dll for a cache-key identity - the on-disk shader cache is disabled this session");
 
     m_dxcModule = dxc;
     m_createInstance = DxcCreateInstance;
@@ -895,13 +966,19 @@ void CShaderCompilerVK::Destroy()
     // none is in use.
     for (R5_DxcInstance* inst : m_instances)
     {
-        if (inst->utils) inst->utils->Release();
-        if (inst->compiler) inst->compiler->Release();
+        if (inst->utils)
+            inst->utils->Release();
+        if (inst->compiler)
+            inst->compiler->Release();
         delete inst;
     }
     m_instances.clear();
     m_createInstance = nullptr;
-    if (m_dxcModule) { FreeLibrary(m_dxcModule); m_dxcModule = nullptr; }
+    if (m_dxcModule)
+    {
+        FreeLibrary(m_dxcModule);
+        m_dxcModule = nullptr;
+    }
     // The answer belongs to the module that was just unloaded: a later Initialize may find a different dxcompiler.dll and must
     // probe again.
     ::InterlockedExchange(&m_unknownImageFormat, 0);
@@ -943,27 +1020,30 @@ static void r5_publish_spirv(IDxcBlob* blob, void** ppOutData, u32* pOutSize)
 // A DXC compile on the main thread stalls a frame; load-time worker compiles are expected and stay quiet.
 namespace
 {
-struct R5_DxcMainThreadStall
-{
-    LPCSTR name;
-    LPCSTR entry;
-    LPCSTR profile;
-    CTimer timer;
-
-    R5_DxcMainThreadStall(LPCSTR n, LPCSTR e, LPCSTR p) : name(n), entry(e), profile(p) { timer.Start(); }
-    ~R5_DxcMainThreadStall()
+    struct R5_DxcMainThreadStall
     {
-        const float ms = timer.GetElapsed_ms_f();
-        if (ms < 2.0f || !xrProfiler::IsConnected())
-            return;
-        if (!vk_on_engine_thread())
-            return;
-        char buf[256];
-        xr_sprintf(buf, sizeof(buf), "DXC compile %.1f ms on main thread: %.120s (%.40s %.20s)", ms,
-            name ? name : "?", entry ? entry : "?", profile ? profile : "?");
-        PROF_MSG_C(buf, 0xFFA500);
-    }
-};
+        LPCSTR name;
+        LPCSTR entry;
+        LPCSTR profile;
+        CTimer timer;
+
+        R5_DxcMainThreadStall(LPCSTR n, LPCSTR e, LPCSTR p) : name(n), entry(e), profile(p)
+        {
+            timer.Start();
+        }
+        ~R5_DxcMainThreadStall()
+        {
+            const float ms = timer.GetElapsed_ms_f();
+            if (ms < 2.0f || !xrProfiler::IsConnected())
+                return;
+            if (!vk_on_engine_thread())
+                return;
+            char buf[256];
+            xr_sprintf(buf, sizeof(buf), "DXC compile %.1f ms on main thread: %.120s (%.40s %.20s)", ms,
+                       name ? name : "?", entry ? entry : "?", profile ? profile : "?");
+            PROF_MSG_C(buf, 0xFFA500);
+        }
+    };
 }
 #endif
 
@@ -972,13 +1052,17 @@ struct R5_DxcMainThreadStall
 // status and DXC's diagnostic text. *ppResult is the result object (the caller releases it) and stays null when the source
 // blob or the result could not be made; the returned HRESULT then says why. `operation` names the step in the log line.
 static HRESULT r5_dxc_run(const R5_DxcInstance& dxc, LPCSTR operation, LPCSTR shaderName, LPCSTR source, UINT32 sourceLen,
-    xr_vector<LPCWSTR>& args, IDxcIncludeHandler* pInclude, IDxcResult** ppResult, xr_string* pOutErrors)
+                          xr_vector<LPCWSTR>& args, IDxcIncludeHandler* pInclude, IDxcResult** ppResult, xr_string* pOutErrors)
 {
     IDxcBlobEncoding* pSourceBlob = nullptr;
     HRESULT hr = dxc.utils->CreateBlob(source, sourceLen, DXC_CP_UTF8, &pSourceBlob);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr))
+        return hr;
 
-    DxcBuffer srcBuf; srcBuf.Ptr = pSourceBlob->GetBufferPointer(); srcBuf.Size = pSourceBlob->GetBufferSize(); srcBuf.Encoding = DXC_CP_UTF8;
+    DxcBuffer srcBuf;
+    srcBuf.Ptr = pSourceBlob->GetBufferPointer();
+    srcBuf.Size = pSourceBlob->GetBufferSize();
+    srcBuf.Encoding = DXC_CP_UTF8;
 
     IDxcResult* pResult = nullptr;
     hr = dxc.compiler->Compile(&srcBuf, args.data(), (UINT32)args.size(), pInclude, __uuidof(IDxcResult), (LPVOID*)&pResult);
@@ -1002,7 +1086,8 @@ static HRESULT r5_dxc_run(const R5_DxcInstance& dxc, LPCSTR operation, LPCSTR sh
     pResult->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (LPVOID*)&pErrors, nullptr);
     if (pErrors && pErrors->GetStringLength() > 0 && pOutErrors)
         pOutErrors->assign(pErrors->GetStringPointer(), pErrors->GetStringLength());
-    if (pErrors) pErrors->Release();
+    if (pErrors)
+        pErrors->Release();
 
     *ppResult = pResult;
     return status;
@@ -1011,7 +1096,7 @@ static HRESULT r5_dxc_run(const R5_DxcInstance& dxc, LPCSTR operation, LPCSTR sh
 // A successful codegen result's SPIR-V, into *ppOutData (xr_malloc) and *pOutSize; `status` turns into a failure when DXC
 // produced no object. `source` tags the -disasm dump.
 static void r5_dxc_take_spirv(IDxcResult* pResult, LPCSTR shaderName, LPCSTR targetProfile, LPCSTR source, size_t sourceLen,
-    void** ppOutData, u32* pOutSize, HRESULT& status)
+                              void** ppOutData, u32* pOutSize, HRESULT& status)
 {
     IDxcBlob* pSpirv = nullptr;
     const HRESULT outHr = pResult->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (LPVOID*)&pSpirv, nullptr);
@@ -1025,7 +1110,8 @@ static void r5_dxc_take_spirv(IDxcResult* pResult, LPCSTR shaderName, LPCSTR tar
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC reported success but produced no object for %s", shaderName);
         status = FAILED(outHr) ? outHr : E_FAIL;
     }
-    if (pSpirv) pSpirv->Release();
+    if (pSpirv)
+        pSpirv->Release();
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,10 +1123,12 @@ HRESULT CShaderCompilerVK::Compile(
 {
     std::shared_lock<std::shared_mutex> moduleLock(m_moduleLock);
     R5_DxcInstance* dxc = IsLoaded() ? ThreadInstance() : nullptr;
-    if (!dxc) return R5_E_NO_COMPILER;
+    if (!dxc)
+        return R5_E_NO_COMPILER;
     PROF_EVENT("VK::CompileDXC", PROF_CAT(Rendering));
 #if XR_PROFILER_ENABLED
-    if (shaderName) ZoneText(shaderName, strlen(shaderName));
+    if (shaderName)
+        ZoneText(shaderName, strlen(shaderName));
     R5_DxcMainThreadStall mainThreadStall(shaderName, entryPoint, targetProfile);
 #endif
 
@@ -1052,8 +1140,10 @@ HRESULT CShaderCompilerVK::Compile(
         return E_INVALIDARG;
     }
 
-    if (ppOutData) *ppOutData = nullptr;
-    if (pOutSize) *pOutSize = 0;
+    if (ppOutData)
+        *ppOutData = nullptr;
+    if (pOutSize)
+        *pOutSize = 0;
 
     if (r5_source_is_blank(source, sourceLen))
     {
@@ -1064,7 +1154,7 @@ HRESULT CShaderCompilerVK::Compile(
     xr_string shimmedSource;
     CShaderShimVK::Apply(shaderName, source, sourceLen, true, shimmedSource);
     r5_disasm_dump(shaderName, targetProfile, ".hlsl", shimmedSource.c_str(), shimmedSource.size(),
-        shimmedSource.c_str(), shimmedSource.size());
+                   shimmedSource.c_str(), shimmedSource.size());
 
     // Refused before a single argument is built: on a DXC without g_DxcUnknownImageFormatArg the only alternative is a module
     // whose storage image carries a format DXC guessed from the element type, which no descriptor write can be trusted against.
@@ -1087,7 +1177,8 @@ HRESULT CShaderCompilerVK::Compile(
     }
 
     R5_WideArgPool pool;
-    xr_vector<LPCWSTR> args; args.reserve(128);
+    xr_vector<LPCWSTR> args;
+    args.reserve(128);
     r5_build_codegen_args(entryPoint, targetProfile, stage, UnknownImageFormatAccepted(), args, pool);
     r5_build_defines(defines, args, pool);
 
@@ -1095,14 +1186,15 @@ HRESULT CShaderCompilerVK::Compile(
 
     IDxcResult* pResult = nullptr;
     HRESULT compileStatus = r5_dxc_run(*dxc, "DXC", shaderName, shimmedSource.c_str(), (UINT32)shimmedSource.size(), args,
-        pInclude, &pResult, pOutErrors);
+                                       pInclude, &pResult, pOutErrors);
     const HRESULT includeFailure = pInclude->EnvironmentalFailure();
     pInclude->Release();
-    if (!pResult) return compileStatus;
+    if (!pResult)
+        return compileStatus;
 
     if (SUCCEEDED(compileStatus) && ppOutData && pOutSize)
         r5_dxc_take_spirv(pResult, shaderName, targetProfile, shimmedSource.c_str(), shimmedSource.size(), ppOutData, pOutSize,
-            compileStatus);
+                          compileStatus);
     pResult->Release();
 
     // DXC reports a failed include as diagnostic text; the handler remembers when it was not the source's fault.
@@ -1126,10 +1218,12 @@ HRESULT CShaderCompilerVK::Prepare(
     xr_string& outPrepared, xr_string* pOutErrors, VK_IncludeClosure* pOutIncludes)
 {
     outPrepared.clear();
-    if (pOutIncludes) pOutIncludes->clear();
+    if (pOutIncludes)
+        pOutIncludes->clear();
     std::shared_lock<std::shared_mutex> moduleLock(m_moduleLock);
     R5_DxcInstance* dxc = IsLoaded() ? ThreadInstance() : nullptr;
-    if (!dxc) return R5_E_NO_COMPILER;
+    if (!dxc)
+        return R5_E_NO_COMPILER;
 
     R5_VK_StageOrdinal stage;
     if (!r5_vk_stage_from_profile(targetProfile, stage))
@@ -1171,7 +1265,8 @@ HRESULT CShaderCompilerVK::Prepare(
     }
 
     R5_WideArgPool pool;
-    xr_vector<LPCWSTR> args; args.reserve(64);
+    xr_vector<LPCWSTR> args;
+    args.reserve(64);
     // Keep preprocessing and codegen options aligned. Apply caller defines only here; replaying them over the retained text would
     // undo #undef.
     r5_build_codegen_args(entryPoint, targetProfile, stage, UnknownImageFormatAccepted(), args, pool);
@@ -1182,10 +1277,11 @@ HRESULT CShaderCompilerVK::Prepare(
 
     IDxcResult* pResult = nullptr;
     HRESULT status = r5_dxc_run(*dxc, "DXC preprocessing", shaderName, shimmedSource.c_str(), (UINT32)shimmedSource.size(), args,
-        pInclude, &pResult, pOutErrors);
+                                pInclude, &pResult, pOutErrors);
     const HRESULT includeFailure = pInclude->EnvironmentalFailure();
     pInclude->Release();
-    if (!pResult) return status;
+    if (!pResult)
+        return status;
 
     if (SUCCEEDED(status))
     {
@@ -1197,14 +1293,15 @@ HRESULT CShaderCompilerVK::Prepare(
         {
             outPrepared.assign(pHlsl->GetStringPointer(), pHlsl->GetStringLength());
             r5_disasm_dump(shaderName, targetProfile, ".hlsl", outPrepared.c_str(), outPrepared.size(),
-                outPrepared.c_str(), outPrepared.size());
+                           outPrepared.c_str(), outPrepared.size());
         }
         else
         {
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK: DXC reported success but produced no preprocessed output for %s", shaderName);
             status = FAILED(outHr) ? outHr : E_FAIL;
         }
-        if (pHlsl) pHlsl->Release();
+        if (pHlsl)
+            pHlsl->Release();
     }
 
     pResult->Release();
@@ -1229,10 +1326,12 @@ HRESULT CShaderCompilerVK::CompilePrepared(
 {
     std::shared_lock<std::shared_mutex> moduleLock(m_moduleLock);
     R5_DxcInstance* dxc = IsLoaded() ? ThreadInstance() : nullptr;
-    if (!dxc) return R5_E_NO_COMPILER;
+    if (!dxc)
+        return R5_E_NO_COMPILER;
     PROF_EVENT("VK::CompileDXC", PROF_CAT(Rendering));
 #if XR_PROFILER_ENABLED
-    if (shaderName) ZoneText(shaderName, strlen(shaderName));
+    if (shaderName)
+        ZoneText(shaderName, strlen(shaderName));
     R5_DxcMainThreadStall mainThreadStall(shaderName, entryPoint, targetProfile);
 #endif
 
@@ -1244,20 +1343,24 @@ HRESULT CShaderCompilerVK::CompilePrepared(
         return E_INVALIDARG;
     }
 
-    if (ppOutData) *ppOutData = nullptr;
-    if (pOutSize) *pOutSize = 0;
+    if (ppOutData)
+        *ppOutData = nullptr;
+    if (pOutSize)
+        *pOutSize = 0;
 
     string16 raisedProfile;
     R5_WideArgPool pool;
-    xr_vector<LPCWSTR> args; args.reserve(64);
+    xr_vector<LPCWSTR> args;
+    args.reserve(64);
     r5_build_codegen_args(entryPoint, r5_profile_for_prepared(preparedSource, preparedLen, targetProfile, raisedProfile),
-        stage, UnknownImageFormatAccepted(), args, pool);
+                          stage, UnknownImageFormatAccepted(), args, pool);
 
     // No include handler: preparedSource carries no #include left to resolve; Prepare() flattened every one.
     IDxcResult* pResult = nullptr;
     HRESULT compileStatus = r5_dxc_run(*dxc, "DXC", shaderName, preparedSource, preparedLen, args, nullptr, &pResult,
-        pOutErrors);
-    if (!pResult) return compileStatus;
+                                       pOutErrors);
+    if (!pResult)
+        return compileStatus;
 
     if (SUCCEEDED(compileStatus) && ppOutData && pOutSize)
         r5_dxc_take_spirv(pResult, shaderName, targetProfile, preparedSource, preparedLen, ppOutData, pOutSize, compileStatus);

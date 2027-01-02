@@ -409,11 +409,11 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
                        //if (RImplementation.o.HW_smap)	C.r_Pass	("shadow_direct_base","dumb",	FALSE,TRUE,TRUE,FALSE);
                        //else							C.r_Pass	("shadow_direct_base","shadow_direct_base",FALSE);
 #if RENDER == R_R4 || defined(USE_VK)
-        if (RImplementation.o.ssfx_terrain)
-        {
-            C.r_Pass("shadow_direct_terrain", "dumb", FALSE, TRUE, TRUE, FALSE);
-        }
-        else
+                       if (RImplementation.o.ssfx_terrain)
+                       {
+                           C.r_Pass("shadow_direct_terrain", "dumb", FALSE, TRUE, TRUE, FALSE);
+                       }
+                       else
 #endif
         {
             // Vanilla

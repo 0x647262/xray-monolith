@@ -9,25 +9,25 @@
 
 enum class ELogSeverity : u8
 {
-	Info,
-	Warning,
-	Error,
+    Info,
+    Warning,
+    Error,
 };
 
 enum class ELogCategory : u8
 {
-	Control,
-	Debug,
-	Stats,
-	Validation,
-	Device,
-	Memory,
-	Resource,
-	Pipeline,
-	Descriptor,
-	Synchronization,
-	Presentation,
-	Gap,
+    Control,
+    Debug,
+    Stats,
+    Validation,
+    Device,
+    Memory,
+    Resource,
+    Pipeline,
+    Descriptor,
+    Synchronization,
+    Presentation,
+    Gap,
 };
 
 // DedicatedOnly:     a diagnostic record, printed only while VkLogSinkEnabled() (-dxdebug / -vkdebug);
@@ -37,8 +37,8 @@ enum class ELogCategory : u8
 //                       a correctness-degrading fallback, fatal/assert paths, an explicit console-requested report.
 enum class ERendererLogVisibility : u8
 {
-	DedicatedOnly,
-	MainAndDedicated,
+    DedicatedOnly,
+    MainAndDedicated,
 };
 
 // True while diagnostic records are printed (RenderDebug::Enabled()).

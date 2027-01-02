@@ -76,14 +76,14 @@ void r5_texture_idle_signal();
 template <class Done>
 inline void r5_texture_sleep_until(Done&& done)
 {
-	for (;;)
-	{
-		// Read before the check, so a signal that lands after the check is not lost.
-		const LONG ticket = r5_texture_idle_ticket();
-		if (done())
-			return;
-		r5_texture_idle_wait(ticket);
-	}
+    for (;;)
+    {
+        // Read before the check, so a signal that lands after the check is not lost.
+        const LONG ticket = r5_texture_idle_ticket();
+        if (done())
+            return;
+        r5_texture_idle_wait(ticket);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -94,10 +94,10 @@ void r5_texture_load_on_demand(CTexture* t);
 
 enum class R5TexImage : u8
 {
-	Ready,   // it has an image
-	Loading, // none yet; a load is under way or will be asked for again
-	Failed,  // the last load or image creation failed (retried after the backoff), or a loaded video, GIF,
-	         // frame sequence (.seq), $null, or $user$ texture has no image (not retried)
+    Ready,   // it has an image
+    Loading, // none yet; a load is under way or will be asked for again
+    Failed,  // the last load or image creation failed (retried after the backoff), or a loaded video, GIF,
+             // frame sequence (.seq), $null, or $user$ texture has no image (not retried)
 };
 // For an owner that shows something else until the image is there: call each frame while not Ready. Does not wait
 // for a loader thread. The loader reads the file and makes the image; a payload parked by another load is made into
@@ -135,8 +135,8 @@ void vk_texture_set_ram_first(bool enabled);
 // evictor (CResourceManager::EvictStalledTextures).
 inline bool r5_texture_sized_by_ui(const CTexture* t)
 {
-	LPCSTR name = t->cName.c_str();
-	return name && (0 == strncmp(name, "ui\\", 3) || 0 == strncmp(name, "ui/", 3));
+    LPCSTR name = t->cName.c_str();
+    return name && (0 == strncmp(name, "ui\\", 3) || 0 == strncmp(name, "ui/", 3));
 }
 
 // Bare store: `t` was evaluated for a shader descriptor this draw/dispatch. Called from vkDraw.cpp's
@@ -147,7 +147,10 @@ inline bool r5_texture_sized_by_ui(const CTexture* t)
 // CHANGE, so a texture that stays bound across many frames would otherwise never refresh
 // dwLastUsedFrame and would read as stale to CResourceManager::EvictStalledTextures' age test. One field
 // store, no lock, no branch beyond the caller's own null check.
-inline void MarkUsedThisFrame(CTexture* t) { t->dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed); }
+inline void MarkUsedThisFrame(CTexture* t)
+{
+    t->dwLastUsedFrame.store(Device.dwFrame, std::memory_order_relaxed);
+}
 
 // Re-admits the load of a texture something other than a draw bind wants back (the shader bus lane pass,
 // the model texture warm-up, the sky), under apply_load's own gate: the failed-load backoff (r5_texture_retry_due)

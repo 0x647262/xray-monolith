@@ -260,6 +260,7 @@ namespace r5v
         return shared->unknownImageFormat;
     }
 
+    // Mirrors resource_factory::FindVSEntry / FindPSEntry in src/Layers/xrRenderVK/ResourceManagerFactories.h.
     const char* EntryPointFor(const std::string& key, const std::string& source)
     {
         const char* entry = "main";

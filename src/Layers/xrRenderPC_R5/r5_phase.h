@@ -7,71 +7,71 @@
 // Frame phases. Each slot names one GPU timeline entry (gpu_timeline window, `VK gpu` line) and one Tracy zone.
 enum eR5Phase
 {
-	R5P_hom,        // HOM.MT_RENDER - occluder rasterisation
-	R5P_sky_layer,  // phase_sky_begin + RenderSky/RenderClouds (the fog layer)
-	R5P_sky_mv,     // the velocity-only RenderSky(true) draw into rt_MotionVectors
-	R5P_scene_begin,// CRenderTarget::phase_scene_begin: the RT clears/binds, outside render_scene_static;
-	                // the "scene begin" scope starts here, not at R5P_flat
-	R5P_flat,       // render_scene_static: walk, admission, state sort and the sorted draw loop
-	R5P_fluid,      // r5_fluid_update over visible volumetricfog volumes,
-	                //   between render_scene_static and render_scene_dynamic
-	R5P_dynamic,    // render_scene_dynamic
-	R5P_part_gb,    // render_scene_particles_gbuffer
-	R5P_hud,        // g_hud->Render_Last (the viewmodel into the G-buffer)
-	R5P_lods,       // render_scene_lods
-	R5P_details,    // CDetailManager::Render (grass)
-	R5P_prehud_snap,// gbuffer_prehud_snapshot: the pre-HUD position/depth copies
-	R5P_wmarks,     // phase_wallmarks + the engine wallmark draw
-	R5P_ssfx_data,  // SSS24 special-position draw + terrain height map update
-	R5P_smap,       // render_scene_smap (bracketed by its own VK_GpuPhaseScope, not an R5_PHASE scope)
-	R5P_rain,       // render_rain_smap + phase_rain
-	R5P_ssfx_sss,   // phase_ssfx_sss
-	R5P_water,      // render_scene_water
-	R5P_distort,    // render_scene_distort
-	R5P_accum,      // phase_accumulate
-	R5P_smap_spot,  //   per-pack spot shadow depth pass, nested in R5P_accum: CRender::render_spot_smap per tile
-	R5P_smap_point, //   point shadow depth walk, nested in phase_accumulate's point branch:
-	                //   CRender::render_point_smap. One timer covers all six faces, as R5P_smap_spot
-	                //   covers one light's walk regardless of caster count.
-	R5P_vol_spot,   //   per-light volumetric cone march, spot and point, nested in R5P_accum
-	                //   (CRenderTarget::phase_accumulate)
-	R5P_vol_blur,   // phase_ssfx_volumetric_blur
-	R5P_vol_combine,// phase_volumetric_spot: the combine draw of the local cones
-	R5P_emissive,   // render_scene_emissive
-	R5P_ssao,       // phase_ssao
-	R5P_ssfx_ao,    //   SSFX AO build and history save, nested in R5P_ssao
-	R5P_ssfx_ao_blur, // its four blur passes
-	R5P_ssfx_il,    //   SSFX indirect light, build and blur, nested in R5P_ssao
-	R5P_composite,  // phase_composite
-	R5P_ssfx_ssr,   // phase_ssfx_ssr
-	R5P_ssfx_water, // phase_ssfx_water_blur + phase_ssfx_water_waves
-	R5P_ssfx_rain,  // phase_ssfx_rain, R4's slot: right before the frame's Environment().RenderLast() call
-	R5P_forward,    // phase_forward_begin + RenderLast + forward + particles
-	R5P_volsun,     // phase_volumetric_sun
-	R5P_shafts,     // phase_sunshafts
-	R5P_lum,        // phase_luminance, all three stages (nested in phase_bloom)
-	R5P_bloom,      // phase_bloom MINUS phase_luminance
-	R5P_ssfx_fog,   // phase_ssfx_fog_scattering
-	R5P_ssfx_mblur, // phase_ssfx_motion_blur, R4's slot: right after fog scattering, before the
-	                // blur-pyramid rebuild (R5P_ppchain)
-	R5P_3dss_reticle, // phase_3DSSReticle (3D shader scopes), R4's slots: vanilla path, between motion
-	                // blur and the pp chain; o.ssfx_core path, after TAA together with the
-	                // upscaled-position pass (phase_ssfx_upscale_pos). The reticle is gated on
-	                // scope_3D_fake_enabled as in R4; the position pass runs while something reads it.
-	R5P_ppchain,    // phase_pp_chain (blur/pp_bloom/dof/lut/gasmask/nightvision/heatvision/fakescope),
-	                // R4's slot: before phase_smaa on the vanilla path, after TAA and the 3DSS stages
-	                // on the o.ssfx_core path
-	R5P_smaa,       // phase_smaa (vanilla path only)
-	R5P_ssfx_taa,   // phase_ssfx_taa, R4's slot: first stage of the o.ssfx_core path, before the pp chain
-	R5P_upscale,    // phase_ssfx_upscale / phase_ssfx_upscale_blit: the same slot while an upscaler
-	                // is active, in place of TAA
-	R5P_prevpos,    // ssfx_prevpos_update: rt_Position -> rt_ssfx_prevPos copy
-	R5P_combine2,   // phase_combine_final
-	R5P_flares,     // RenderFlares
-	R5P_pp,         // phase_pp
-	R5P_ui3d,       // the HUD item / cam-attached 3D UI tail
-	R5P_ppui,       // OnRenderPPUI_main (menu, PP UI)
-	R5P_COUNT
+    R5P_hom,          // HOM.MT_RENDER - occluder rasterisation
+    R5P_sky_layer,    // phase_sky_begin + RenderSky/RenderClouds (the fog layer)
+    R5P_sky_mv,       // the velocity-only RenderSky(true) draw into rt_MotionVectors
+    R5P_scene_begin,  // CRenderTarget::phase_scene_begin: the RT clears/binds, outside render_scene_static;
+                      // the "scene begin" scope starts here, not at R5P_flat
+    R5P_flat,         // render_scene_static: walk, admission, state sort and the sorted draw loop
+    R5P_fluid,        // r5_fluid_update over visible volumetricfog volumes,
+                      //   between render_scene_static and render_scene_dynamic
+    R5P_dynamic,      // render_scene_dynamic
+    R5P_part_gb,      // render_scene_particles_gbuffer
+    R5P_hud,          // g_hud->Render_Last (the viewmodel into the G-buffer)
+    R5P_lods,         // render_scene_lods
+    R5P_details,      // CDetailManager::Render (grass)
+    R5P_prehud_snap,  // gbuffer_prehud_snapshot: the pre-HUD position/depth copies
+    R5P_wmarks,       // phase_wallmarks + the engine wallmark draw
+    R5P_ssfx_data,    // SSS24 special-position draw + terrain height map update
+    R5P_smap,         // render_scene_smap (bracketed by its own VK_GpuPhaseScope, not an R5_PHASE scope)
+    R5P_rain,         // render_rain_smap + phase_rain
+    R5P_ssfx_sss,     // phase_ssfx_sss
+    R5P_water,        // render_scene_water
+    R5P_distort,      // render_scene_distort
+    R5P_accum,        // phase_accumulate
+    R5P_smap_spot,    //   per-pack spot shadow depth pass, nested in R5P_accum: CRender::render_spot_smap per tile
+    R5P_smap_point,   //   point shadow depth walk, nested in phase_accumulate's point branch:
+                      //   CRender::render_point_smap. One timer covers all six faces, as R5P_smap_spot
+                      //   covers one light's walk regardless of caster count.
+    R5P_vol_spot,     //   per-light volumetric cone march, spot and point, nested in R5P_accum
+                      //   (CRenderTarget::phase_accumulate)
+    R5P_vol_blur,     // phase_ssfx_volumetric_blur
+    R5P_vol_combine,  // phase_volumetric_spot: the combine draw of the local cones
+    R5P_emissive,     // render_scene_emissive
+    R5P_ssao,         // phase_ssao
+    R5P_ssfx_ao,      //   SSFX AO build and history save, nested in R5P_ssao
+    R5P_ssfx_ao_blur, // its four blur passes
+    R5P_ssfx_il,      //   SSFX indirect light, build and blur, nested in R5P_ssao
+    R5P_composite,    // phase_composite
+    R5P_ssfx_ssr,     // phase_ssfx_ssr
+    R5P_ssfx_water,   // phase_ssfx_water_blur + phase_ssfx_water_waves
+    R5P_ssfx_rain,    // phase_ssfx_rain, R4's slot: right before the frame's Environment().RenderLast() call
+    R5P_forward,      // phase_forward_begin + RenderLast + forward + particles
+    R5P_volsun,       // phase_volumetric_sun
+    R5P_shafts,       // phase_sunshafts
+    R5P_lum,          // phase_luminance, all three stages (nested in phase_bloom)
+    R5P_bloom,        // phase_bloom MINUS phase_luminance
+    R5P_ssfx_fog,     // phase_ssfx_fog_scattering
+    R5P_ssfx_mblur,   // phase_ssfx_motion_blur, R4's slot: right after fog scattering, before the
+                      // blur-pyramid rebuild (R5P_ppchain)
+    R5P_3dss_reticle, // phase_3DSSReticle (3D shader scopes), R4's slots: vanilla path, between motion
+                      // blur and the pp chain; o.ssfx_core path, after TAA together with the
+                      // upscaled-position pass (phase_ssfx_upscale_pos). The reticle is gated on
+                      // scope_3D_fake_enabled as in R4; the position pass runs while something reads it.
+    R5P_ppchain,      // phase_pp_chain (blur/pp_bloom/dof/lut/gasmask/nightvision/heatvision/fakescope),
+                      // R4's slot: before phase_smaa on the vanilla path, after TAA and the 3DSS stages
+                      // on the o.ssfx_core path
+    R5P_smaa,         // phase_smaa (vanilla path only)
+    R5P_ssfx_taa,     // phase_ssfx_taa, R4's slot: first stage of the o.ssfx_core path, before the pp chain
+    R5P_upscale,      // phase_ssfx_upscale / phase_ssfx_upscale_blit: the same slot while an upscaler
+                      // is active, in place of TAA
+    R5P_prevpos,      // ssfx_prevpos_update: rt_Position -> rt_ssfx_prevPos copy
+    R5P_combine2,     // phase_combine_final
+    R5P_flares,       // RenderFlares
+    R5P_pp,           // phase_pp
+    R5P_ui3d,         // the HUD item / cam-attached 3D UI tail
+    R5P_ppui,         // OnRenderPPUI_main (menu, PP UI)
+    R5P_COUNT
 };
 
 // Per-bucket-allocation census for the spot/point shadow-map size-bucket cache.
@@ -103,23 +103,25 @@ const xrProfiler::SrcLoc* r5_phase_srcloc(u32 id);
 
 struct R5ProfPhase
 {
-	// First member: opened before and closed after the GPU bracket.
-	xrProfiler::ScopedSrcZone cpu_zone;
-	VkCommandBuffer cmd;
-	// Defined in r5.cpp: this header is precompiled and must not need vkFrameLoop.h.
-	explicit R5ProfPhase(u32 i);
-	ICF ~R5ProfPhase()
-	{
-		if (VK_NULL_HANDLE != cmd)
-			vkGpuProfiler::LeavePhase(cmd);
-	}
-	R5ProfPhase(const R5ProfPhase&) = delete;
-	R5ProfPhase& operator=(const R5ProfPhase&) = delete;
+    // First member: opened before and closed after the GPU bracket.
+    xrProfiler::ScopedSrcZone cpu_zone;
+    VkCommandBuffer cmd;
+    // Defined in r5.cpp: this header is precompiled and must not need vkFrameLoop.h.
+    explicit R5ProfPhase(u32 i);
+    ICF ~R5ProfPhase()
+    {
+        if (VK_NULL_HANDLE != cmd)
+            vkGpuProfiler::LeavePhase(cmd);
+    }
+    R5ProfPhase(const R5ProfPhase&) = delete;
+    R5ProfPhase& operator=(const R5ProfPhase&) = delete;
 };
 #else
 struct R5ProfPhase
 {
-	ICF explicit R5ProfPhase(u32) {}
+    ICF explicit R5ProfPhase(u32)
+    {
+    }
 };
 #endif
 
@@ -129,21 +131,21 @@ struct R5ProfPhase
 //	constructor and the destructor acts on the latched value only: Enter and Leave cannot diverge.
 struct R5PhaseScope
 {
-	bool gpu_timed;
-	R5ProfPhase prof;
-	ICF R5PhaseScope(u32 i)
-	    : gpu_timed(RenderDebug::Enabled() || 0 != ps_r__gpu_timeline), prof(i)
-	{
-		if (RenderDebug::MarkersEnabled())
-			r5_phase_marker(i);
-		if (gpu_timed)
-			GpuPhaseTimerVK.Enter(i, r5_phase_wname(i));
-	}
-	ICF ~R5PhaseScope()
-	{
-		if (gpu_timed)
-			GpuPhaseTimerVK.Leave();
-	}
+    bool gpu_timed;
+    R5ProfPhase prof;
+    ICF R5PhaseScope(u32 i)
+        : gpu_timed(RenderDebug::Enabled() || 0 != ps_r__gpu_timeline), prof(i)
+    {
+        if (RenderDebug::MarkersEnabled())
+            r5_phase_marker(i);
+        if (gpu_timed)
+            GpuPhaseTimerVK.Enter(i, r5_phase_wname(i));
+    }
+    ICF ~R5PhaseScope()
+    {
+        if (gpu_timed)
+            GpuPhaseTimerVK.Leave();
+    }
 };
 
 #define R5_PHASE(slot) R5PhaseScope _r5_phase_scope(slot)

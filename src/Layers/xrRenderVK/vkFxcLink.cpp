@@ -16,104 +16,104 @@
 // ---------------------------------------------------------------------------
 namespace
 {
-bool StartsWithSV(const xr_string& s)
-{
-    return s.size() >= 3 && (s[0] == 'S' || s[0] == 's') && (s[1] == 'V' || s[1] == 'v') && s[2] == '_';
-}
-
-xr_string UpperCase(const char* s)
-{
-    xr_string r = s ? s : "";
-    for (char& c : r)
-        if (c >= 'a' && c <= 'z')
-            c = char(c - 'a' + 'A');
-    return r;
-}
-
-xr_string KeyName(const xr_string& sem, u32 index)
-{
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%u", index);
-    return sem + buf;
-}
-
-bool SameSemanticSlot(const R5IfaceSlot& a, const R5IfaceSlot& b)
-{
-    return a.var->semantic == b.var->semantic && a.var->sem_index + a.offset == b.var->sem_index + b.offset &&
-        a.var->width == b.var->width && a.var->base == b.var->base;
-}
-
-void BitsOf(u8 mask, u32 bits[4], u32& n)
-{
-    n = 0;
-    for (u32 c = 0; c < 4; ++c)
-        if ((mask >> c) & 1u)
-            bits[n++] = c;
-}
-
-// DX11 source of a (register, component): the FXC producer output element
-// covering it and whether the producer writes it.
-struct FxcSource
-{
-    enum State : u8
+    bool StartsWithSV(const xr_string& s)
     {
-        None = 0,
-        Written,
-        Unwritten,
-        SystemValue
-    };
-    State state = None;
-    const R5FxcElement* element = nullptr;
-    u32 k = 0; // component index inside the element's declared mask
-};
+        return s.size() >= 3 && (s[0] == 'S' || s[0] == 's') && (s[1] == 'V' || s[1] == 'v') && s[2] == '_';
+    }
 
-class FxcRegisterMap
-{
-public:
-    explicit FxcRegisterMap(const R5FxcSignature& sig)
+    xr_string UpperCase(const char* s)
     {
-        u32 top = 0;
-        for (const R5FxcElement& e : sig.out)
-            if (0 == e.stream)
-                top = std::max(top, e.reg + 1);
-        if (top > 64)
-            return;
-        m_map.assign(size_t(top) * 4, FxcSource());
-        for (const R5FxcElement& e : sig.out)
+        xr_string r = s ? s : "";
+        for (char& c : r)
+            if (c >= 'a' && c <= 'z')
+                c = char(c - 'a' + 'A');
+        return r;
+    }
+
+    xr_string KeyName(const xr_string& sem, u32 index)
+    {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%u", index);
+        return sem + buf;
+    }
+
+    bool SameSemanticSlot(const R5IfaceSlot& a, const R5IfaceSlot& b)
+    {
+        return a.var->semantic == b.var->semantic && a.var->sem_index + a.offset == b.var->sem_index + b.offset &&
+               a.var->width == b.var->width && a.var->base == b.var->base;
+    }
+
+    void BitsOf(u8 mask, u32 bits[4], u32& n)
+    {
+        n = 0;
+        for (u32 c = 0; c < 4; ++c)
+            if ((mask >> c) & 1u)
+                bits[n++] = c;
+    }
+
+    // DX11 source of a (register, component): the FXC producer output element
+    // covering it and whether the producer writes it.
+    struct FxcSource
+    {
+        enum State : u8
         {
-            if (e.stream != 0)
-                continue;
-            const u32 written = e.mask & ~e.rw & 15u;
-            u32 bits[4], n;
-            BitsOf(e.mask, bits, n);
-            for (u32 k = 0; k < n; ++k)
+            None = 0,
+            Written,
+            Unwritten,
+            SystemValue
+        };
+        State state = None;
+        const R5FxcElement* element = nullptr;
+        u32 k = 0; // component index inside the element's declared mask
+    };
+
+    class FxcRegisterMap
+    {
+    public:
+        explicit FxcRegisterMap(const R5FxcSignature& sig)
+        {
+            u32 top = 0;
+            for (const R5FxcElement& e : sig.out)
+                if (0 == e.stream)
+                    top = std::max(top, e.reg + 1);
+            if (top > 64)
+                return;
+            m_map.assign(size_t(top) * 4, FxcSource());
+            for (const R5FxcElement& e : sig.out)
             {
-                FxcSource& s = m_map[size_t(e.reg) * 4 + bits[k]];
-                s.element = &e;
-                s.k = k;
-                s.state = (e.sysval && StartsWithSV(e.semantic)) ? FxcSource::SystemValue
-                    : ((written >> bits[k]) & 1u)               ? FxcSource::Written
-                                                                : FxcSource::Unwritten;
+                if (e.stream != 0)
+                    continue;
+                const u32 written = e.mask & ~e.rw & 15u;
+                u32 bits[4], n;
+                BitsOf(e.mask, bits, n);
+                for (u32 k = 0; k < n; ++k)
+                {
+                    FxcSource& s = m_map[size_t(e.reg) * 4 + bits[k]];
+                    s.element = &e;
+                    s.k = k;
+                    s.state = (e.sysval && StartsWithSV(e.semantic)) ? FxcSource::SystemValue
+                              : ((written >> bits[k]) & 1u)          ? FxcSource::Written
+                                                                     : FxcSource::Unwritten;
+                }
             }
         }
-    }
-    FxcSource Get(u32 reg, u32 comp) const
+        FxcSource Get(u32 reg, u32 comp) const
+        {
+            const size_t i = size_t(reg) * 4 + comp;
+            return i < m_map.size() ? m_map[i] : FxcSource();
+        }
+
+    private:
+        xr_vector<FxcSource> m_map;
+    };
+
+    const R5FxcElement* FindFxc(const xr_vector<R5FxcElement>& list, const xr_string& sem, u32 index)
     {
-        const size_t i = size_t(reg) * 4 + comp;
-        return i < m_map.size() ? m_map[i] : FxcSource();
+        for (const R5FxcElement& e : list)
+            if (0 == e.stream && e.index == index && e.semantic == sem)
+                return &e;
+        return nullptr;
     }
-
-private:
-    xr_vector<FxcSource> m_map;
-};
-
-const R5FxcElement* FindFxc(const xr_vector<R5FxcElement>& list, const xr_string& sem, u32 index)
-{
-    for (const R5FxcElement& e : list)
-        if (0 == e.stream && e.index == index && e.semantic == sem)
-            return &e;
-    return nullptr;
-}
 } // namespace
 
 bool r5_fxc_skips_define(const char* name)
@@ -132,7 +132,8 @@ bool r5_fxc_parse_signature(const void* dxbc, size_t size, R5FxcSignature& out)
 {
     out = R5FxcSignature();
     const u8* b = static_cast<const u8*>(dxbc);
-    auto rd32 = [&](size_t at, u32& v) {
+    auto rd32 = [&](size_t at, u32& v)
+    {
         if (at + 4 > size)
             return false;
         memcpy(&v, b + at, 4);
@@ -222,11 +223,13 @@ bool r5_fxc_parse_signature(const void* dxbc, size_t size, R5FxcSignature& out)
 void r5_fxc_serialise_signature(const R5FxcSignature& sig, xr_vector<u8>& out)
 {
     out.clear();
-    auto put32 = [&](u32 v) {
+    auto put32 = [&](u32 v)
+    {
         const u8* p = reinterpret_cast<const u8*>(&v);
         out.insert(out.end(), p, p + 4);
     };
-    auto put_list = [&](const xr_vector<R5FxcElement>& l) {
+    auto put_list = [&](const xr_vector<R5FxcElement>& l)
+    {
         put32(u32(l.size()));
         for (const R5FxcElement& e : l)
         {
@@ -247,14 +250,16 @@ bool r5_fxc_deserialise_signature(const u8* data, size_t size, R5FxcSignature& o
 {
     out = R5FxcSignature();
     size_t at = 0;
-    auto get32 = [&](u32& v) {
+    auto get32 = [&](u32& v)
+    {
         if (at + 4 > size)
             return false;
         memcpy(&v, data + at, 4);
         at += 4;
         return true;
     };
-    auto get_list = [&](xr_vector<R5FxcElement>& l) {
+    auto get_list = [&](xr_vector<R5FxcElement>& l)
+    {
         u32 n;
         if (!get32(n) || n > 256)
             return false;
@@ -281,115 +286,118 @@ bool r5_fxc_deserialise_signature(const u8* data, size_t size, R5FxcSignature& o
 
 namespace
 {
-// d3dcommon.h's ID3DInclude / D3D_SHADER_MACRO / ID3DBlob by layout. The header is not included: the
-// engine's own D3D alias headers (xrD3DDefs.h) name some of the same enums, and nothing here links against
-// d3dcompiler.
-struct R5FxcMacro
-{
-    LPCSTR Name;
-    LPCSTR Definition;
-};
-
-struct R5FxcIncludeIface
-{
-    virtual HRESULT STDMETHODCALLTYPE Open(int include_type, LPCSTR name, LPCVOID parent, LPCVOID* data,
-                                           UINT* bytes) = 0;
-    virtual HRESULT STDMETHODCALLTYPE Close(LPCVOID data) = 0;
-};
-
-struct R5FxcBlob : public IUnknown
-{
-    virtual LPVOID STDMETHODCALLTYPE GetBufferPointer() = 0;
-    virtual SIZE_T STDMETHODCALLTYPE GetBufferSize() = 0;
-};
-
-typedef HRESULT(WINAPI* PFN_R5_D3DCOMPILE)(LPCVOID, SIZE_T, LPCSTR, const R5FxcMacro*, R5FxcIncludeIface*, LPCSTR,
-                                           LPCSTR, UINT, UINT, R5FxcBlob**, R5FxcBlob**);
-PFN_R5_D3DCOMPILE s_d3dcompile = nullptr;
-uint64_t s_fxc_identity = 0;
-std::once_flag s_fxc_once;
-
-void LoadFxc()
-{
-    HMODULE m = ::LoadLibraryW(L"d3dcompiler_47.dll");
-    if (!m)
-        return;
-    PFN_R5_D3DCOMPILE fn = reinterpret_cast<PFN_R5_D3DCOMPILE>(::GetProcAddress(m, "D3DCompile"));
-    if (!fn)
+    // d3dcommon.h's ID3DInclude / D3D_SHADER_MACRO / ID3DBlob by layout. The header is not included: the
+    // engine's own D3D alias headers (xrD3DDefs.h) name some of the same enums, and nothing here links against
+    // d3dcompiler.
+    struct R5FxcMacro
     {
-        ::FreeLibrary(m);
-        return;
-    }
-    // The compiler's build identity from its PE headers. The headers sit in the first region of the mapped
-    // image: read them only when e_lfanew leaves the NT headers inside that region, else the identity
-    // stays 1.
-    uint64_t id = 1;
-    MEMORY_BASIC_INFORMATION mbi;
-    const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(m);
-    if (::VirtualQuery(m, &mbi, sizeof(mbi)) && IMAGE_DOS_SIGNATURE == dos->e_magic &&
-        dos->e_lfanew >= LONG(sizeof(IMAGE_DOS_HEADER)) &&
-        size_t(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS) <= mbi.RegionSize)
-    {
-        const IMAGE_NT_HEADERS* nt =
-            reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const u8*>(m) + dos->e_lfanew);
-        if (IMAGE_NT_SIGNATURE == nt->Signature)
-            id = (uint64_t(nt->FileHeader.TimeDateStamp) << 32) | uint64_t(nt->OptionalHeader.SizeOfImage);
-    }
-    s_fxc_identity = id;
-    s_d3dcompile = fn;
-}
+        LPCSTR Name;
+        LPCSTR Definition;
+    };
 
-// What the includer resolves an include name by: the same file whatever the case or slash direction, and
-// (as in R4's `includer` class, r4.cpp) whatever file included it.
-xr_string NormalizeIncludeName(const char* name)
-{
-    xr_string key = name ? name : "";
-    for (char& c : key)
+    struct R5FxcIncludeIface
     {
-        if ('\\' == c)
-            c = '/';
-        else if (c >= 'A' && c <= 'Z')
-            c = char(c - 'A' + 'a');
-    }
-    return key;
-}
+        virtual HRESULT STDMETHODCALLTYPE Open(int include_type, LPCSTR name, LPCVOID parent, LPCVOID* data,
+                                               UINT* bytes) = 0;
+        virtual HRESULT STDMETHODCALLTYPE Close(LPCVOID data) = 0;
+    };
 
-// R4's includer (class `includer` in r4.cpp), over a caller-supplied file source. A header included from
-// several places is read and hashed once per compile and recorded in the closure once; every later Open
-// hands FXC the same buffer, which lives until the includer does.
-class FxcIncluder final : public R5FxcIncludeIface
-{
-public:
-    FxcIncluder(R5FxcIncludeSource& src, xr_vector<std::pair<xr_string, uint64_t>>& closure)
-        : m_src(src), m_closure(closure)
+    struct R5FxcBlob : public IUnknown
     {
-    }
+        virtual LPVOID STDMETHODCALLTYPE GetBufferPointer() = 0;
+        virtual SIZE_T STDMETHODCALLTYPE GetBufferSize() = 0;
+    };
 
-    HRESULT STDMETHODCALLTYPE Open(int, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override
+    typedef HRESULT(WINAPI* PFN_R5_D3DCOMPILE)(LPCVOID, SIZE_T, LPCSTR, const R5FxcMacro*, R5FxcIncludeIface*, LPCSTR,
+                                               LPCSTR, UINT, UINT, R5FxcBlob**, R5FxcBlob**);
+    PFN_R5_D3DCOMPILE s_d3dcompile = nullptr;
+    uint64_t s_fxc_identity = 0;
+    std::once_flag s_fxc_once;
+
+    void LoadFxc()
     {
-        const xr_string key = NormalizeIncludeName(name);
-        auto it = m_files.find(key);
-        if (it == m_files.end())
+        HMODULE m = ::LoadLibraryW(L"d3dcompiler_47.dll");
+        if (!m)
+            return;
+        PFN_R5_D3DCOMPILE fn = reinterpret_cast<PFN_R5_D3DCOMPILE>(::GetProcAddress(m, "D3DCompile"));
+        if (!fn)
         {
-            xr_vector<char> file;
-            if (!m_src.Read(name, file))
-                return E_FAIL;
-            const uint64_t hash = r5_fxc_hash(R5_FXC_HASH_SEED, file.data(), file.size());
-            file.push_back(0); // NUL-terminated, as every buffer handed to FXC has been
-            m_closure.emplace_back(xr_string(name), hash);
-            it = m_files.emplace(key, std::move(file)).first;
+            ::FreeLibrary(m);
+            return;
         }
-        *data = it->second.data();
-        *bytes = UINT(it->second.size() - 1);
-        return S_OK;
+        // The compiler's build identity from its PE headers. The headers sit in the first region of the mapped
+        // image: read them only when e_lfanew leaves the NT headers inside that region, else the identity
+        // stays 1.
+        uint64_t id = 1;
+        MEMORY_BASIC_INFORMATION mbi;
+        const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(m);
+        if (::VirtualQuery(m, &mbi, sizeof(mbi)) && IMAGE_DOS_SIGNATURE == dos->e_magic &&
+            dos->e_lfanew >= LONG(sizeof(IMAGE_DOS_HEADER)) &&
+            size_t(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS) <= mbi.RegionSize)
+        {
+            const IMAGE_NT_HEADERS* nt =
+                reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const u8*>(m) + dos->e_lfanew);
+            if (IMAGE_NT_SIGNATURE == nt->Signature)
+                id = (uint64_t(nt->FileHeader.TimeDateStamp) << 32) | uint64_t(nt->OptionalHeader.SizeOfImage);
+        }
+        s_fxc_identity = id;
+        s_d3dcompile = fn;
     }
-    HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
 
-private:
-    R5FxcIncludeSource& m_src;
-    xr_vector<std::pair<xr_string, uint64_t>>& m_closure;
-    std::map<xr_string, xr_vector<char>> m_files; // node-based: the buffers FXC holds never move
-};
+    // What the includer resolves an include name by: the same file whatever the case or slash direction, and
+    // (as in R4's `includer` class, r4.cpp) whatever file included it.
+    xr_string NormalizeIncludeName(const char* name)
+    {
+        xr_string key = name ? name : "";
+        for (char& c : key)
+        {
+            if ('\\' == c)
+                c = '/';
+            else if (c >= 'A' && c <= 'Z')
+                c = char(c - 'A' + 'a');
+        }
+        return key;
+    }
+
+    // R4's includer (class `includer` in r4.cpp), over a caller-supplied file source. A header included from
+    // several places is read and hashed once per compile and recorded in the closure once; every later Open
+    // hands FXC the same buffer, which lives until the includer does.
+    class FxcIncluder final : public R5FxcIncludeIface
+    {
+    public:
+        FxcIncluder(R5FxcIncludeSource& src, xr_vector<std::pair<xr_string, uint64_t>>& closure)
+            : m_src(src), m_closure(closure)
+        {
+        }
+
+        HRESULT STDMETHODCALLTYPE Open(int, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override
+        {
+            const xr_string key = NormalizeIncludeName(name);
+            auto it = m_files.find(key);
+            if (it == m_files.end())
+            {
+                xr_vector<char> file;
+                if (!m_src.Read(name, file))
+                    return E_FAIL;
+                const uint64_t hash = r5_fxc_hash(R5_FXC_HASH_SEED, file.data(), file.size());
+                file.push_back(0); // NUL-terminated, as every buffer handed to FXC has been
+                m_closure.emplace_back(xr_string(name), hash);
+                it = m_files.emplace(key, std::move(file)).first;
+            }
+            *data = it->second.data();
+            *bytes = UINT(it->second.size() - 1);
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE Close(LPCVOID) override
+        {
+            return S_OK;
+        }
+
+    private:
+        R5FxcIncludeSource& m_src;
+        xr_vector<std::pair<xr_string, uint64_t>>& m_closure;
+        std::map<xr_string, xr_vector<char>> m_files; // node-based: the buffers FXC holds never move
+    };
 } // namespace
 
 bool r5_fxc_available()
@@ -507,7 +515,8 @@ u32 r5_iface_fxc_gate(const R5StageIface& producer, const R5StageIface& ps)
 xr_string r5_iface_gate_describe(u32 gate)
 {
     xr_string text;
-    auto add = [&](u32 bit, const char* name) {
+    auto add = [&](u32 bit, const char* name)
+    {
         if (!(gate & bit))
             return;
         if (!text.empty())
@@ -561,7 +570,8 @@ void r5_fxc_plan_link(const R5StageIface& producer, const R5StageIface& ps, cons
         if (v.aggregate || v.location >= 32)
             producer_fillable = false;
 
-    auto note = [&](const R5IfaceVar& v, const char* why) {
+    auto note = [&](const R5IfaceVar& v, const char* why)
+    {
         char buf[192];
         snprintf(buf, sizeof(buf), "%s Location %u: %s", KeyName(v.semantic, v.sem_index).c_str(), v.location, why);
         plan.unresolved.push_back(buf);
@@ -631,8 +641,7 @@ void r5_fxc_plan_link(const R5StageIface& producer, const R5StageIface& ps, cons
                 snprintf(text, sizeof(text), "FXC feeds it from the producer's %s, which has no Location",
                          KeyName(system_value->semantic, system_value->index).c_str());
                 if (v.fillable && producer_fillable)
-                    parkable.push_back(Parkable{&v, "(parked: " + KeyName(system_value->semantic, system_value->index) +
-                                                        " has no Location)",
+                    parkable.push_back(Parkable{&v, "(parked: " + KeyName(system_value->semantic, system_value->index) + " has no Location)",
                                                 xr_string(text), 0, false});
                 else
                     note(v, text);
@@ -672,13 +681,15 @@ void r5_fxc_plan_link(const R5StageIface& producer, const R5StageIface& ps, cons
     // input is parked at a free Location (below 32, none of the producer's); every other collision drops
     // the moves that take part in it, until none does.
 
-    auto mover_of = [&](const R5IfaceVar* v) -> Tentative* {
+    auto mover_of = [&](const R5IfaceVar* v) -> Tentative*
+    {
         for (Tentative& t : tent)
             if (t.alive && t.var == v)
                 return &t;
         return nullptr;
     };
-    auto parkable_of = [&](const R5IfaceVar* v) -> Parkable* {
+    auto parkable_of = [&](const R5IfaceVar* v) -> Parkable*
+    {
         for (Parkable& p : parkable)
             if (!p.parked && p.var == v)
                 return &p;
@@ -709,7 +720,8 @@ void r5_fxc_plan_link(const R5StageIface& producer, const R5StageIface& ps, cons
             if (vslots[loc].var)
                 taken |= 1u << loc;
         std::sort(occupied.begin(), occupied.end(),
-                  [](const std::pair<u32, const R5IfaceVar*>& a, const std::pair<u32, const R5IfaceVar*>& b) {
+                  [](const std::pair<u32, const R5IfaceVar*>& a, const std::pair<u32, const R5IfaceVar*>& b)
+                  {
                       return a.first < b.first;
                   });
         for (size_t i = 1; i < occupied.size(); ++i)
@@ -756,7 +768,8 @@ void r5_fxc_plan_link(const R5StageIface& producer, const R5StageIface& ps, cons
             note(*p.var, p.unresolved.c_str());
 
     uint64_t digest = R5_FXC_HASH_SEED;
-    auto add_rewrite = [&](const R5IfaceVar& v, u32 to, const xr_string& source) {
+    auto add_rewrite = [&](const R5IfaceVar& v, u32 to, const xr_string& source)
+    {
         R5LocationRewrite rw;
         rw.id = v.id;
         rw.from = v.location;

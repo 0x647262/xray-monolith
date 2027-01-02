@@ -194,7 +194,7 @@ namespace r5v
 
     // Per-draw descriptors of one pass. Past the device's push limit the engine
     // allocates a set instead; past this it cannot write them all and refuses the
-    // pipeline. Keep equal to R5_MaxDescriptorWrites (vkPipeline.h).
+    // pipeline. r5_reflect.cpp asserts this equals R5_MaxDescriptorWrites (vkSpvSetRemap.h).
     static const uint32_t MAX_DRAW_DESCRIPTORS = 64;
 
     // ---------------------------------------------------------------------------

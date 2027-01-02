@@ -1997,8 +1997,12 @@ void CBlender_Compile::SetMapping()
 // The SAME registry above, applied to a table no blender recorded. The table's
 // entry vector is MOVED into a scratch compiler and moved back, so no constant
 // is copied, no refcount is touched, and there is exactly one name->handler
-// list in the engine. Only R_constant::handler fields change; entries, order,
-// block records and cbuffer records are left as found.
+// list in the engine. In `t`, only R_constant::handler fields change and the
+// cached binding plan is invalidated; entries, order, block records and cbuffer
+// records are left as found. SetMapping also
+// declares or refuses shader bus lanes (and creates their binders), calls
+// DEV->_CreateTexture for bus_ RC_dx10texture entries, and appends those
+// textures to the scratch compiler's c.passTextures.
 void CBlender_Compile::ApplyStandardMapping(R_constant_table& t)
 {
     // The borrow must be undone on every exit path, including an unwind out of

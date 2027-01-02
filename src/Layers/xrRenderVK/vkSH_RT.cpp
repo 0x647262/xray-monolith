@@ -26,85 +26,99 @@
 //	all three, fall back to the combined format the renderer already verified (HWVK.depth_stencil_format).
 static VkFormat r5_shadow_depth_format()
 {
-	constexpr VkFormatFeatureFlags k_need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
-		VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-	VkFormatProperties fp{};
-	vkGetPhysicalDeviceFormatProperties(HWVK.physical_device, VK_FORMAT_D32_SFLOAT, &fp);
-	if (k_need == (fp.optimalTilingFeatures & k_need))
-		return VK_FORMAT_D32_SFLOAT;
+    constexpr VkFormatFeatureFlags k_need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(HWVK.physical_device, VK_FORMAT_D32_SFLOAT, &fp);
+    if (k_need == (fp.optimalTilingFeatures & k_need))
+        return VK_FORMAT_D32_SFLOAT;
 
-	if (R5_FIRST_TIME())
-		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-		    "VK RT: D32_SFLOAT lacks attachment+sampled+filter_linear here (features 0x%X), shadow maps fall back to format %u",
-		    u32(fp.optimalTilingFeatures), u32(HWVK.depth_stencil_format));
-	return HWVK.depth_stencil_format;
+    if (R5_FIRST_TIME())
+        RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
+                    "VK RT: D32_SFLOAT lacks attachment+sampled+filter_linear here (features 0x%X), shadow maps fall back to format %u",
+                    u32(fp.optimalTilingFeatures), u32(HWVK.depth_stencil_format));
+    return HWVK.depth_stencil_format;
 }
 
 static VkFormat r5_d3dfmt_to_vk(D3DFORMAT f, BOOL& out_depth, BOOL& out_shadow)
 {
-	out_depth = FALSE;
-	out_shadow = FALSE;
-	switch (u32(f))
-	{
-	case D3DFMT_A8R8G8B8:
-	case D3DFMT_X8R8G8B8: return VK_FORMAT_B8G8R8A8_UNORM;
-	case D3DFMT_A8B8G8R8: return VK_FORMAT_R8G8B8A8_UNORM;
-	case D3DFMT_L8: return VK_FORMAT_R8_UNORM;
-	case D3DFMT_G16R16: return VK_FORMAT_R16G16_UNORM;
-	case D3DFMT_A16B16G16R16: return VK_FORMAT_R16G16B16A16_UNORM;
-	case D3DFMT_G16R16F: return VK_FORMAT_R16G16_SFLOAT;
-	case D3DFMT_A16B16G16R16F: return VK_FORMAT_R16G16B16A16_SFLOAT;
-	case D3DFMT_R16F: return VK_FORMAT_R16_SFLOAT;
-	case D3DFMT_R32F: return VK_FORMAT_R32_SFLOAT;
-	case D3DFMT_A32B32G32R32F: return VK_FORMAT_R32G32B32A32_SFLOAT;
-	//	D3D9's A2R10G10B10 token stands for DXGI R10G10B10A2_UNORM on the DX11 path (r4_rendertarget.cpp),
-	//	whose red channel is the low bits: Vulkan's A2B10G10R10. The A2R10G10B10 Vulkan format is not guaranteed
-	//	to be renderable.
-	case D3DFMT_A2R10G10B10: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-	//	As in dx10TextureUtils.cpp: V16U16 is the "11-11-10 HDR" token (DXGI R11G11B10_FLOAT), not a 16-bit snorm pair.
-	case D3DFMT_V16U16: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-	case D3DFMT_V8U8: return VK_FORMAT_R8G8_SNORM;
-	case D3DFMT_Q8W8V8U8: return VK_FORMAT_R8G8B8A8_SNORM;
+    out_depth = FALSE;
+    out_shadow = FALSE;
+    switch (u32(f))
+    {
+    case D3DFMT_A8R8G8B8:
+    case D3DFMT_X8R8G8B8:
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    case D3DFMT_A8B8G8R8:
+        return VK_FORMAT_R8G8B8A8_UNORM;
+    case D3DFMT_L8:
+        return VK_FORMAT_R8_UNORM;
+    case D3DFMT_G16R16:
+        return VK_FORMAT_R16G16_UNORM;
+    case D3DFMT_A16B16G16R16:
+        return VK_FORMAT_R16G16B16A16_UNORM;
+    case D3DFMT_G16R16F:
+        return VK_FORMAT_R16G16_SFLOAT;
+    case D3DFMT_A16B16G16R16F:
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case D3DFMT_R16F:
+        return VK_FORMAT_R16_SFLOAT;
+    case D3DFMT_R32F:
+        return VK_FORMAT_R32_SFLOAT;
+    case D3DFMT_A32B32G32R32F:
+        return VK_FORMAT_R32G32B32A32_SFLOAT;
+    //	D3D9's A2R10G10B10 token stands for DXGI R10G10B10A2_UNORM on the DX11 path (r4_rendertarget.cpp),
+    //	whose red channel is the low bits: Vulkan's A2B10G10R10. The A2R10G10B10 Vulkan format is not guaranteed
+    //	to be renderable.
+    case D3DFMT_A2R10G10B10:
+        return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    //	As in dx10TextureUtils.cpp: V16U16 is the "11-11-10 HDR" token (DXGI R11G11B10_FLOAT), not a 16-bit snorm pair.
+    case D3DFMT_V16U16:
+        return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case D3DFMT_V8U8:
+        return VK_FORMAT_R8G8_SNORM;
+    case D3DFMT_Q8W8V8U8:
+        return VK_FORMAT_R8G8B8A8_SNORM;
 
-	case D3DFMT_D24S8:
-	case D3DFMT_D24X8:
-	case D3DFMT_D32:
-		out_depth = TRUE;
-		return HWVK.depth_stencil_format;
-	case D3DFMT_D32F_LOCKABLE:
-		out_depth = TRUE;
-		out_shadow = TRUE;
-		return r5_shadow_depth_format();
-	case D3DFMT_D16:
-	case D3DFMT_D16_LOCKABLE:
-		out_depth = TRUE;
-		return VK_FORMAT_D16_UNORM;
-	default:
-		return VK_FORMAT_UNDEFINED;
-	}
+    case D3DFMT_D24S8:
+    case D3DFMT_D24X8:
+    case D3DFMT_D32:
+        out_depth = TRUE;
+        return HWVK.depth_stencil_format;
+    case D3DFMT_D32F_LOCKABLE:
+        out_depth = TRUE;
+        out_shadow = TRUE;
+        return r5_shadow_depth_format();
+    case D3DFMT_D16:
+    case D3DFMT_D16_LOCKABLE:
+        out_depth = TRUE;
+        return VK_FORMAT_D16_UNORM;
+    default:
+        return VK_FORMAT_UNDEFINED;
+    }
 }
 
 CRT::CRT()
 {
-	pSurface = nullptr;
-	pRT = nullptr;
-	pZRT = nullptr;
-	dwWidth = 0;
-	dwHeight = 0;
-	fmt = D3DFMT_UNKNOWN;
-	sampleCount = 1;
-	m_use_uav = false;
-	m_mip_chain = false;
-	_order = CPU::GetCLK();
+    pSurface = nullptr;
+    pRT = nullptr;
+    pZRT = nullptr;
+    dwWidth = 0;
+    dwHeight = 0;
+    fmt = D3DFMT_UNKNOWN;
+    sampleCount = 1;
+    m_use_uav = false;
+    m_mip_chain = false;
+    _order = CPU::GetCLK();
 }
 
 CRT::~CRT()
 {
-	destroy();
+    destroy();
 
-	// unregister from the resource manager
-	if (DEV)
-		DEV->_DeleteRT(this);
+    // unregister from the resource manager
+    if (DEV)
+        DEV->_DeleteRT(this);
 }
 
 //	SSS24 and the shader bus ask for a mip chain through the sample count
@@ -116,86 +130,86 @@ static constexpr u32 k_full_mip_chain = 32;
 
 void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
-	if (pRT || pZRT)
-		return;
+    if (pRT || pZRT)
+        return;
 
-	R_ASSERT(HWVK.device && Name && Name[0] && w && h);
-	_order = CPU::GetCLK();
+    R_ASSERT(HWVK.device && Name && Name[0] && w && h);
+    _order = CPU::GetCLK();
 
-	if (k_mip_chain_request == SampleCount)
-	{
-		SampleCount = 1;
-		mips = true;
-	}
+    if (k_mip_chain_request == SampleCount)
+    {
+        SampleCount = 1;
+        mips = true;
+    }
 
-	dwWidth = w;
-	dwHeight = h;
-	fmt = f;
-	//	Remembered for reset_end(). The image is single-sampled (MSAA targets are not implemented), so SampleCount
-	//	is carried, not used. As in D3D11, only a single-sample target gets a mip chain.
-	sampleCount = SampleCount;
-	m_use_uav = useUAV;
-	m_mip_chain = mips && SampleCount <= 1;
+    dwWidth = w;
+    dwHeight = h;
+    fmt = f;
+    //	Remembered for reset_end(). The image is single-sampled (MSAA targets are not implemented), so SampleCount
+    //	is carried, not used. As in D3D11, only a single-sample target gets a mip chain.
+    sampleCount = SampleCount;
+    m_use_uav = useUAV;
+    m_mip_chain = mips && SampleCount <= 1;
 
-	BOOL is_depth = FALSE;
-	BOOL is_shadow = FALSE;
-	const VkFormat vkfmt = r5_d3dfmt_to_vk(f, is_depth, is_shadow);
-	if (VK_FORMAT_UNDEFINED == vkfmt)
-	{
-		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK RT: '%s' has unmapped D3DFORMAT %d", Name, int(f));
-		return;
-	}
+    BOOL is_depth = FALSE;
+    BOOL is_shadow = FALSE;
+    const VkFormat vkfmt = r5_d3dfmt_to_vk(f, is_depth, is_shadow);
+    if (VK_FORMAT_UNDEFINED == vkfmt)
+    {
+        RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated, "VK RT: '%s' has unmapped D3DFORMAT %d", Name, int(f));
+        return;
+    }
 
-	VkImageView view = RenderTargetsVK.Create(Name, w, h, vkfmt, is_depth, useUAV, is_shadow,
-		m_mip_chain ? k_full_mip_chain : 1);
-	if (VK_NULL_HANDLE == view)
-		return;
+    VkImageView view = RenderTargetsVK.Create(Name, w, h, vkfmt, is_depth, useUAV, is_shadow,
+                                              m_mip_chain ? k_full_mip_chain : 1);
+    if (VK_NULL_HANDLE == view)
+        return;
 
-	//	Depth targets travel as ID3DDepthStencilView (pZRT), colour ones as ID3DRenderTargetView (pRT); both alias
-	//	VkImageView, and u_setrt's signature expects the split.
-	if (is_depth)
-		pZRT = (ID3DDepthStencilView*)view;
-	else
-		pRT = (ID3DRenderTargetView*)view;
+    //	Depth targets travel as ID3DDepthStencilView (pZRT), colour ones as ID3DRenderTargetView (pRT); both alias
+    //	VkImageView, and u_setrt's signature expects the split.
+    if (is_depth)
+        pZRT = (ID3DDepthStencilView*)view;
+    else
+        pRT = (ID3DRenderTargetView*)view;
 
-	//	A target is also a texture: deferred phases sample the G-buffer by name. The CTexture holds the image so
-	//	surface_get/desc work, and the registry hands out the same view for the descriptor push.
-	pTexture.create(Name);
-	if (pTexture)
-		pTexture->surface_set((ID3DBaseTexture*)RenderTargetsVK.ImageOf(view));
+    //	A target is also a texture: deferred phases sample the G-buffer by name. The CTexture holds the image so
+    //	surface_get/desc work, and the registry hands out the same view for the descriptor push.
+    pTexture.create(Name);
+    if (pTexture)
+        pTexture->surface_set((ID3DBaseTexture*)RenderTargetsVK.ImageOf(view));
 }
 
 void CRT::destroy()
 {
-	if (pTexture)
-	{
-		pTexture->surface_set(nullptr);
-		pTexture.destroy();
-	}
-	if (pRT)
-	{
-		RenderTargetsVK.Destroy((VkImageView)pRT);
-		pRT = nullptr;
-	}
-	if (pZRT)
-	{
-		RenderTargetsVK.Destroy((VkImageView)pZRT);
-		pZRT = nullptr;
-	}
-	pSurface = nullptr;
+    if (pTexture)
+    {
+        pTexture->surface_set(nullptr);
+        pTexture.destroy();
+    }
+    if (pRT)
+    {
+        RenderTargetsVK.Destroy((VkImageView)pRT);
+        pRT = nullptr;
+    }
+    if (pZRT)
+    {
+        RenderTargetsVK.Destroy((VkImageView)pZRT);
+        pZRT = nullptr;
+    }
+    pSurface = nullptr;
 }
 
 void CRT::reset_begin()
 {
-	destroy();
+    destroy();
 }
 
 void CRT::reset_end()
 {
-	create(*cName, dwWidth, dwHeight, fmt, sampleCount, m_use_uav, m_mip_chain);
+    create(*cName, dwWidth, dwHeight, fmt, sampleCount, m_use_uav, m_mip_chain);
 }
 
 void resptrcode_crt::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool useUAV, bool mips)
 {
-	_set(DEV->_CreateRT(Name, w, h, f, SampleCount, useUAV, mips));
+    _set(DEV->_CreateRT(Name, w, h, f, SampleCount, useUAV, mips));
 }

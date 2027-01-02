@@ -46,25 +46,25 @@ using R5_SpvConsumer = std::function<HRESULT(const void* spv, u32 spv_size)>;
 // the shim has name-gated rules.
 struct R5_SpvRequest
 {
-	LPCSTR name;
-	LPCSTR source;
-	u32 source_len;
-	LPCSTR entry;
-	LPCSTR target;
-	const xr_vector<std::pair<shared_str, shared_str>>& defines;
+    LPCSTR name;
+    LPCSTR source;
+    u32 source_len;
+    LPCSTR entry;
+    LPCSTR target;
+    const xr_vector<std::pair<shared_str, shared_str>>& defines;
 };
 
 // What r5_acquire_spv did. Filled as it runs, so the consumer may read it.
 struct R5_SpvOutcome
 {
-	xr_string key;         // .spv cache key of the blob
-	xr_string prepare_log; // preprocessor text: errors if it failed, else warnings
-	xr_string compile_log; // the same for code generation
-	bool have_spv = false;       // the last blob handed over is the answer (cached or compiled)
-	bool from_manifest = false;  // it came off the include-closure manifest, with no preprocess
-	bool compiled = false;       // code generation ran
-	bool cache_rejected = false; // the consumer failed on a cached blob, which was recompiled
-	bool recorded = false;       // written to the manifest in memory; the caller flushes
+    xr_string key;               // .spv cache key of the blob
+    xr_string prepare_log;       // preprocessor text: errors if it failed, else warnings
+    xr_string compile_log;       // the same for code generation
+    bool have_spv = false;       // the last blob handed over is the answer (cached or compiled)
+    bool from_manifest = false;  // it came off the include-closure manifest, with no preprocess
+    bool compiled = false;       // code generation ran
+    bool cache_rejected = false; // the consumer failed on a cached blob, which was recompiled
+    bool recorded = false;       // written to the manifest in memory; the caller flushes
 };
 
 // The one cache and compile sequence: the include-closure manifest first (no DXC
