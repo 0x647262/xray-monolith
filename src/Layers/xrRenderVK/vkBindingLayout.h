@@ -48,9 +48,8 @@ static constexpr uint32_t R5_VK_SHIFT_SPAN = R5_VK_RESOURCE_SLOT_COUNT;
 
 constexpr uint32_t r5_vk_resource_class_base(R5_VK_ResourceClass resourceClass)
 {
-    return resourceClass == R5_VK_RESOURCE_TEXTURE ? R5_VK_RESOURCE_TEXTURE_BASE :
-           resourceClass == R5_VK_RESOURCE_SAMPLER ? R5_VK_RESOURCE_SAMPLER_BASE :
-                                                    R5_VK_RESOURCE_UAV_BASE;
+    return resourceClass == R5_VK_RESOURCE_TEXTURE ? R5_VK_RESOURCE_TEXTURE_BASE : resourceClass == R5_VK_RESOURCE_SAMPLER ? R5_VK_RESOURCE_SAMPLER_BASE
+                                                                                                                           : R5_VK_RESOURCE_UAV_BASE;
 }
 
 constexpr uint32_t r5_vk_resource_binding_base(R5_VK_ResourceClass resourceClass, R5_VK_StageOrdinal stage)
@@ -60,11 +59,11 @@ constexpr uint32_t r5_vk_resource_binding_base(R5_VK_ResourceClass resourceClass
 
 constexpr uint32_t r5_vk_b_stage_ordinal(R5_VK_StageOrdinal stage)
 {
-    return stage == R5_VK_STAGE_VERTEX ? 0 :
-           stage == R5_VK_STAGE_PIXEL ? 1 :
-           stage == R5_VK_STAGE_GEOMETRY ? 2 :
-           stage == R5_VK_STAGE_HULL ? 3 :
-           stage == R5_VK_STAGE_DOMAIN ? 4 : 5;
+    return stage == R5_VK_STAGE_VERTEX ? 0 : stage == R5_VK_STAGE_PIXEL  ? 1
+                                         : stage == R5_VK_STAGE_GEOMETRY ? 2
+                                         : stage == R5_VK_STAGE_HULL     ? 3
+                                         : stage == R5_VK_STAGE_DOMAIN   ? 4
+                                                                         : 5;
 }
 
 constexpr uint32_t r5_vk_b_binding_base(R5_VK_StageOrdinal stage)
@@ -81,13 +80,26 @@ inline bool r5_vk_stage_from_profile(const char* targetProfile, R5_VK_StageOrdin
 
     switch (targetProfile[0])
     {
-    case 'p': outStage = R5_VK_STAGE_PIXEL; return true;
-    case 'v': outStage = R5_VK_STAGE_VERTEX; return true;
-    case 'g': outStage = R5_VK_STAGE_GEOMETRY; return true;
-    case 'h': outStage = R5_VK_STAGE_HULL; return true;
-    case 'd': outStage = R5_VK_STAGE_DOMAIN; return true;
-    case 'c': outStage = R5_VK_STAGE_COMPUTE; return true;
-    default: return false;
+    case 'p':
+        outStage = R5_VK_STAGE_PIXEL;
+        return true;
+    case 'v':
+        outStage = R5_VK_STAGE_VERTEX;
+        return true;
+    case 'g':
+        outStage = R5_VK_STAGE_GEOMETRY;
+        return true;
+    case 'h':
+        outStage = R5_VK_STAGE_HULL;
+        return true;
+    case 'd':
+        outStage = R5_VK_STAGE_DOMAIN;
+        return true;
+    case 'c':
+        outStage = R5_VK_STAGE_COMPUTE;
+        return true;
+    default:
+        return false;
     }
 }
 

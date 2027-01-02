@@ -17,35 +17,66 @@
 
 namespace vkGpuProfiler
 {
-constexpr u32 no_scope = u32(-1);
+    constexpr u32 no_scope = u32(-1);
 
-// Init once the device, the graphics queue and the queue-family index exist. Destroy against an idle
-// device, before vkDestroyDevice.
-inline void Init() {}
-inline void Destroy() {}
+    // Init once the device, the graphics queue and the queue-family index exist. Destroy against an idle
+    // device, before vkDestroyDevice.
+    inline void Init()
+    {
+    }
+    inline void Destroy()
+    {
+    }
 
-// The frame's command buffer will not be submitted. The caller has idled the device.
-inline void AbandonFrame() {}
+    // The frame's command buffer will not be submitted. The caller has idled the device.
+    inline void AbandonFrame()
+    {
+    }
 
-// Frame end, after the last zone closed, outside a render pass and before vkEndCommandBuffer.
-// NoteSubmitted() follows once the command buffer has reached the queue.
-inline void Collect(VkCommandBuffer) {}
-inline void NoteSubmitted() {}
+    // Frame end, after the last zone closed, outside a render pass and before vkEndCommandBuffer.
+    // NoteSubmitted() follows once the command buffer has reached the queue.
+    inline void Collect(VkCommandBuffer)
+    {
+    }
+    inline void NoteSubmitted()
+    {
+    }
 
-// Named scopes. EndScope accepts no_scope.
-inline u32 BeginScope(VkCommandBuffer, LPCWSTR) { return no_scope; }
-inline void EndScope(VkCommandBuffer, u32) {}
+    // Named scopes. EndScope accepts no_scope.
+    inline u32 BeginScope(VkCommandBuffer, LPCWSTR)
+    {
+        return no_scope;
+    }
+    inline void EndScope(VkCommandBuffer, u32)
+    {
+    }
 
-// Per-frame counters.
-inline void NotePsoMiss() {}
-inline void NotePushDescriptor() {}
-inline void NoteSet0FallbackAlloc() {}
-inline void NoteBarrier() {}
-inline void NoteEmergencyEviction() {}
-inline void NoteRenderScope() {}
-inline void NoteUndefinedTransitions(const VkImageMemoryBarrier2*, u32) {}
-// `kind` is VK_DrawStateCache::DescPush: 0 none, 1 buffers, 2 all.
-inline void NoteDescriptorPush(u32) {}
+    // Per-frame counters.
+    inline void NotePsoMiss()
+    {
+    }
+    inline void NotePushDescriptor()
+    {
+    }
+    inline void NoteSet0FallbackAlloc()
+    {
+    }
+    inline void NoteBarrier()
+    {
+    }
+    inline void NoteEmergencyEviction()
+    {
+    }
+    inline void NoteRenderScope()
+    {
+    }
+    inline void NoteUndefinedTransitions(const VkImageMemoryBarrier2*, u32)
+    {
+    }
+    // `kind` is VK_DrawStateCache::DescPush: 0 none, 1 buffers, 2 all.
+    inline void NoteDescriptorPush(u32)
+    {
+    }
 } // namespace vkGpuProfiler
 
 // A GPU sub-zone inside the open phase, for the profiler only: no capture label and no r__gpu_timeline row.

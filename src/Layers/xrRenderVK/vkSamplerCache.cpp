@@ -6,53 +6,53 @@
 #include "vkLog.h"
 #include "vkPipeline.h" // r5_compare_op
 #include "../xrRenderVK/vkDebugGate.h"
-#include "../xrRender/xrRender_console.h"   // ps_r__tf_Anisotropic
+#include "../xrRender/xrRender_console.h" // ps_r__tf_Anisotropic
 
 VK_SamplerCache SamplerCacheVK;
 
 VK_SamplerCache::VK_SamplerCache()
 {
-	// R4 applies the console default at device setup (dxRenderDeviceRender.cpp SetupStates); R5 reads it
-	// once here because every VkSampler is created through this cache. The console variable is
-	// constant-initialized, so the read is safe whatever the static-init order.
-	int aniso = ps_r__tf_Anisotropic;
-	clamp(aniso, 1, 16);
-	m_maxAnisotropy = aniso;
-	//	The console clamps r__tf_mipbias to +-3; the device limit is applied in GetOrCreate.
-	m_mipLodBias = ps_r__tf_Mipbias;
+    // R4 applies the console default at device setup (dxRenderDeviceRender.cpp SetupStates); R5 reads it
+    // once here because every VkSampler is created through this cache. The console variable is
+    // constant-initialized, so the read is safe whatever the static-init order.
+    int aniso = ps_r__tf_Anisotropic;
+    clamp(aniso, 1, 16);
+    m_maxAnisotropy = aniso;
+    //	The console clamps r__tf_mipbias to +-3; the device limit is applied in GetOrCreate.
+    m_mipLodBias = ps_r__tf_Mipbias;
 }
 
 bool VK_SamplerCache::SetMaxAnisotropy(u32 max_aniso)
 {
-	clamp(max_aniso, (u32)1, (u32)16);
-	xrCriticalSectionGuard guard(m_guard);
-	if (m_maxAnisotropy == max_aniso)
-		return false;
-	m_maxAnisotropy = max_aniso;
-	m_generation.fetch_add(1, std::memory_order_release);
-	return true;
+    clamp(max_aniso, (u32)1, (u32)16);
+    xrCriticalSectionGuard guard(m_guard);
+    if (m_maxAnisotropy == max_aniso)
+        return false;
+    m_maxAnisotropy = max_aniso;
+    m_generation.fetch_add(1, std::memory_order_release);
+    return true;
 }
 
 bool VK_SamplerCache::SetMipLodBias(float bias)
 {
-	xrCriticalSectionGuard guard(m_guard);
-	if (m_mipLodBias == bias)
-		return false;
-	m_mipLodBias = bias;
-	m_generation.fetch_add(1, std::memory_order_release);
-	return true;
+    xrCriticalSectionGuard guard(m_guard);
+    if (m_mipLodBias == bias)
+        return false;
+    m_mipLodBias = bias;
+    m_generation.fetch_add(1, std::memory_order_release);
+    return true;
 }
 
 u32 VK_SamplerCache::GetMaxAnisotropy() const
 {
-	xrCriticalSectionGuard guard(m_guard);
-	return m_maxAnisotropy;
+    xrCriticalSectionGuard guard(m_guard);
+    return m_maxAnisotropy;
 }
 
 float VK_SamplerCache::GetMipLodBias() const
 {
-	xrCriticalSectionGuard guard(m_guard);
-	return m_mipLodBias;
+    xrCriticalSectionGuard guard(m_guard);
+    return m_mipLodBias;
 }
 
 // D3D11_FILTER enum values (minimal subset we need)
@@ -93,25 +93,103 @@ static void r5_map_filter(u32 filter, VkFilter& mag, VkFilter& min, VkSamplerMip
     anisotropic = FALSE;
     switch (filter)
     {
-    case D3D_FILTER_MIN_MAG_MIP_POINT:       mag = VK_FILTER_NEAREST; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_MIN_MAG_POINT_MIP_LINEAR: mag = VK_FILTER_NEAREST; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT: mag = VK_FILTER_LINEAR; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_MIN_POINT_MAG_MIP_LINEAR: mag = VK_FILTER_LINEAR; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_MIN_LINEAR_MAG_MIP_POINT: mag = VK_FILTER_NEAREST; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR: mag = VK_FILTER_NEAREST; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_MIN_MAG_LINEAR_MIP_POINT: mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_MIN_MAG_MIP_LINEAR:       mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_ANISOTROPIC:              anisotropic = TRUE; mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_COMPARISON_MIN_MAG_MIP_POINT:       mag = VK_FILTER_NEAREST; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_COMPARISON_MIN_MAG_POINT_MIP_LINEAR: mag = VK_FILTER_NEAREST; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT: mag = VK_FILTER_LINEAR; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_COMPARISON_MIN_POINT_MAG_MIP_LINEAR: mag = VK_FILTER_LINEAR; min = VK_FILTER_NEAREST; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_COMPARISON_MIN_LINEAR_MAG_MIP_POINT: mag = VK_FILTER_NEAREST; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR: mag = VK_FILTER_NEAREST; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT: mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_NEAREST; break;
-    case D3D_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR:       mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    case D3D_FILTER_COMPARISON_ANISOTROPIC:              anisotropic = TRUE; mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
-    default: mag = VK_FILTER_LINEAR; min = VK_FILTER_LINEAR; mip = VK_SAMPLER_MIPMAP_MODE_LINEAR; break;
+    case D3D_FILTER_MIN_MAG_MIP_POINT:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_MIN_MAG_POINT_MIP_LINEAR:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_MIN_POINT_MAG_MIP_LINEAR:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_MIN_LINEAR_MAG_MIP_POINT:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_MIN_MAG_LINEAR_MIP_POINT:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_MIN_MAG_MIP_LINEAR:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_ANISOTROPIC:
+        anisotropic = TRUE;
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_MAG_MIP_POINT:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_MAG_POINT_MIP_LINEAR:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_POINT_MAG_MIP_LINEAR:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_NEAREST;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_LINEAR_MAG_MIP_POINT:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR:
+        mag = VK_FILTER_NEAREST;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        break;
+    case D3D_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    case D3D_FILTER_COMPARISON_ANISOTROPIC:
+        anisotropic = TRUE;
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
+    default:
+        mag = VK_FILTER_LINEAR;
+        min = VK_FILTER_LINEAR;
+        mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        break;
     }
 }
 
@@ -119,16 +197,22 @@ static VkSamplerAddressMode r5_map_address(u32 mode)
 {
     switch (mode)
     {
-    case D3D_ADDRESS_WRAP:        return VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    case D3D_ADDRESS_MIRROR:      return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
-    case D3D_ADDRESS_CLAMP:       return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    case D3D_ADDRESS_BORDER:      return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    case D3D_ADDRESS_WRAP:
+        return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    case D3D_ADDRESS_MIRROR:
+        return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+    case D3D_ADDRESS_CLAMP:
+        return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    case D3D_ADDRESS_BORDER:
+        return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     //	MIRROR_CLAMP_TO_EDGE needs the samplerMirrorClampToEdge feature
     //	(VUID-VkSamplerCreateInfo-addressModeU-01079); without it the closest
     //	legal mode is CLAMP_TO_EDGE.
-    case D3D_ADDRESS_MIRROR_ONCE: return HWVK.has_mirror_clamp_to_edge ? VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
-                                                                       : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    default:                     return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    case D3D_ADDRESS_MIRROR_ONCE:
+        return HWVK.has_mirror_clamp_to_edge ? VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
+                                             : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    default:
+        return VK_SAMPLER_ADDRESS_MODE_REPEAT;
     }
 }
 
@@ -193,20 +277,23 @@ static VkBorderColor r5_map_border_color(u32 argb)
 // ---------------------------------------------------------------------------
 namespace
 {
-struct R5_CanonEntry
-{
-    const char* name;
-    u32 filter, addressU, addressV, addressW;
-};
+    struct R5_CanonEntry
+    {
+        const char* name;
+        u32 filter, addressU, addressV, addressW;
+    };
 
-const R5_CanonEntry k_canon_samplers[R5_CANON_SAMPLER_COUNT] = {
-    {R5_SPV_CANON_SAMPLER_NAMES[0], D3D_FILTER_MIN_MAG_MIP_POINT,        D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP},
-    {R5_SPV_CANON_SAMPLER_NAMES[1], D3D_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP},
-};
+    const R5_CanonEntry k_canon_samplers[R5_CANON_SAMPLER_COUNT] = {
+        {R5_SPV_CANON_SAMPLER_NAMES[0], D3D_FILTER_MIN_MAG_MIP_POINT, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP},
+        {R5_SPV_CANON_SAMPLER_NAMES[1], D3D_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP, D3D_ADDRESS_CLAMP},
+    };
 
-//	Sets per pool. One is live, the rest are retired sets waiting for the GPU; a second pool only
-//	appears on a fault path, since console changes are rare.
-enum { R5_CANON_POOL_SETS = 8 };
+    //	Sets per pool. One is live, the rest are retired sets waiting for the GPU; a second pool only
+    //	appears on a fault path, since console changes are rare.
+    enum
+    {
+        R5_CANON_POOL_SETS = 8
+    };
 }
 
 int r5_canon_sampler_binding(const char* name)
@@ -260,7 +347,7 @@ VkDescriptorSetLayout VK_SamplerCache::CanonLayout(VkResult* out_result)
         r5_note_hard_failure("VK canon set: vkCreateDescriptorSetLayout");
         if (R5_FIRST_TIME())
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK canon set: vkCreateDescriptorSetLayout failed - graphics pipelines cannot be built");
+                        "VK canon set: vkCreateDescriptorSetLayout failed - graphics pipelines cannot be built");
         return VK_NULL_HANDLE;
     }
     m_canon_layout = layout;
@@ -272,7 +359,10 @@ void VK_SamplerCache::ReapCanonLocked(BOOL force)
     if (m_canon_retired.empty())
         return;
     vk_reap_retired(m_canon_retired, VK_RetireGate(force != FALSE),
-        [](RetiredSet& r) { vkFreeDescriptorSets(HWVK.device, r.pool, 1, &r.set); });
+                    [](RetiredSet& r)
+                    {
+                        vkFreeDescriptorSets(HWVK.device, r.pool, 1, &r.set);
+                    });
 }
 
 void VK_SamplerCache::RetireCurrentCanonLocked()
@@ -355,7 +445,7 @@ void VK_SamplerCache::SyncCanonSlow(u32 generation)
             r5_note_hard_failure("VK canon set: descriptor set allocation");
             if (::InterlockedIncrement(&s_reported) <= 4)
                 RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                    "VK canon set: could not allocate the sampler descriptor set - draws are skipped until it can");
+                            "VK canon set: could not allocate the sampler descriptor set - draws are skipped until it can");
             //	The set still current predates this generation: retire it and leave
             //	none, so the next bind retries instead of using stale samplers.
             RetireCurrentCanonLocked();
@@ -429,7 +519,7 @@ VkSampler VK_SamplerCache::GetOrCreate(const VK_SamplerDesc& desc)
         }
         else
         {
-            aniso = 1;   // device claims no anisotropy; do not request any
+            aniso = 1; // device claims no anisotropy; do not request any
         }
         if (aniso > 1)
             key.maxAnisotropy = aniso;
@@ -532,8 +622,8 @@ VkSampler VK_SamplerCache::GetOrCreate(const VK_SamplerDesc& desc)
         //	a capture's sampler list reads as the D3D state it came from.
         string128 sampler_name;
         xr_sprintf(sampler_name, sizeof(sampler_name), "sampler filter 0x%02X addr %u/%u/%u aniso %u%s",
-            key.filter, u32(key.addressU), u32(key.addressV), u32(key.addressW), u32(key.maxAnisotropy),
-            compare ? " cmp" : "");
+                   key.filter, u32(key.addressU), u32(key.addressV), u32(key.addressW), u32(key.maxAnisotropy),
+                   compare ? " cmp" : "");
         HWVK.SetObjectName(VK_OBJECT_TYPE_SAMPLER, (u64)sampler, sampler_name);
     }
 
@@ -603,7 +693,10 @@ void VK_SamplerCache::CollectGarbage(BOOL force)
         return;
     xrCriticalSectionGuard guard(m_guard);
     vk_reap_retired(m_retired, VK_RetireGate(force != FALSE),
-        [](Retired& r) { vkDestroySampler(HWVK.device, r.sampler, nullptr); });
+                    [](Retired& r)
+                    {
+                        vkDestroySampler(HWVK.device, r.sampler, nullptr);
+                    });
     m_retired_count.store(u32(m_retired.size()), std::memory_order_relaxed);
 }
 

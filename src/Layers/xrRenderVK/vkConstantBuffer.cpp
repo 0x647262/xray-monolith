@@ -6,8 +6,6 @@
 #include "vkLog.h"
 #include "../xrRender/r_constants.h"
 
-
-
 void VK_ConstantBufferShadow::Reserve(u32 bytes)
 {
     if (bytes <= m_size)
@@ -27,8 +25,8 @@ void VK_ConstantBufferShadow::LogRefused(u32 offset, u32 extent, LPCSTR who)
     m_overflow_logged = true;
     if (RenderDebug::Enabled())
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-        	"VK constants: '%s' writes %u..%u, past its declared size or the %u B block - dropped",
-            who ? who : "<unnamed>", offset, offset + extent, m_size);
+                    "VK constants: '%s' writes %u..%u, past its declared size or the %u B block - dropped",
+                    who ? who : "<unnamed>", offset, offset + extent, m_size);
 }
 
 void* VK_ConstantBufferShadow::Access(u32 offset, u32 extent, LPCSTR who)
@@ -55,7 +53,7 @@ void VK_ConstantBufferShadow::Write(u32 offset, const void* src, u32 bytes, LPCS
 }
 
 void VK_ConstantBufferShadow::WriteArray(const R_constant_load& L, u32 e, u32 stride, u32 count, const void* src,
-    LPCSTR who)
+                                         LPCSTR who)
 {
     if (!count)
         return;
@@ -75,24 +73,33 @@ void VK_ConstantBufferShadow::set(R_constant* C, R_constant_load& L, const Fmatr
     u32 rows = 0;
     switch (L.cls)
     {
-    case RC_2x4: rows = 2; break;
-    case RC_3x4: rows = 3; break;
-    case RC_4x4: rows = 4; break;
+    case RC_2x4:
+        rows = 2;
+        break;
+    case RC_3x4:
+        rows = 3;
+        break;
+    case RC_4x4:
+        rows = 4;
+        break;
     default:
         //	Budgeted per level (r5_report_once re-arms on level transition). RenderDebug::Enabled() first because
         //	r5_report_once spends a budget slot.
         if (RenderDebug::Enabled() && r5_report_once("VK constants: run-time class is not a matrix", 8))
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            	"VK constants: '%s' has run-time class %u, not a matrix", C->name.c_str(), u32(L.cls));
+                        "VK constants: '%s' has run-time class %u, not a matrix", C->name.c_str(), u32(L.cls));
         return;
     }
 
     // Transposed on the way in, as D3D11 does: the shader side is row-major (-Zpr), the engine's Fmatrix column-major.
     Fvector4 t[4];
     t[0].set(A._11, A._21, A._31, A._41);
-    if (rows > 1) t[1].set(A._12, A._22, A._32, A._42);
-    if (rows > 2) t[2].set(A._13, A._23, A._33, A._43);
-    if (rows > 3) t[3].set(A._14, A._24, A._34, A._44);
+    if (rows > 1)
+        t[1].set(A._12, A._22, A._32, A._42);
+    if (rows > 2)
+        t[2].set(A._13, A._23, A._33, A._43);
+    if (rows > 3)
+        t[3].set(A._14, A._24, A._34, A._44);
     Write(u32(L.index), t, rows * lineSize, C->name.c_str());
 }
 
@@ -103,10 +110,18 @@ void VK_ConstantBufferShadow::set(R_constant* C, R_constant_load& L, const Fvect
     u32 count = 4;
     switch (L.cls)
     {
-    case RC_1x1: count = 1; break;
-    case RC_1x2: count = 2; break;
-    case RC_1x3: count = 3; break;
-    case RC_1x4: count = 4; break;
+    case RC_1x1:
+        count = 1;
+        break;
+    case RC_1x2:
+        count = 2;
+        break;
+    case RC_1x3:
+        count = 3;
+        break;
+    case RC_1x4:
+        count = 4;
+        break;
     default:
         //	Budgeted per level, not per call. A run-time class that is not a vector (matrix, sampler, ...) is
         //	refused: L.cls is the reflected shader type, and writing four floats into a smaller slot would corrupt the
@@ -115,7 +130,7 @@ void VK_ConstantBufferShadow::set(R_constant* C, R_constant_load& L, const Fvect
         //	The shared `ssfx_wpn_dof_2` binder calls the scalar overload directly.
         if (RenderDebug::Enabled() && r5_report_once("VK constants: run-time class is not a vector", 8))
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            	"VK constants: '%s' has run-time class %u, not a vector", C->name.c_str(), u32(L.cls));
+                        "VK constants: '%s' has run-time class %u, not a vector", C->name.c_str(), u32(L.cls));
         return;
     }
 
@@ -144,21 +159,30 @@ void VK_ConstantBufferShadow::seta(R_constant* C, R_constant_load& L, u32 e, con
     u32 rows = 0;
     switch (L.cls)
     {
-    case RC_2x4: rows = 2; break;
-    case RC_3x4: rows = 3; break;
-    case RC_4x4: rows = 4; break;
+    case RC_2x4:
+        rows = 2;
+        break;
+    case RC_3x4:
+        rows = 3;
+        break;
+    case RC_4x4:
+        rows = 4;
+        break;
     default:
         if (RenderDebug::Enabled())
             RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            	"VK constants: '%s' has run-time class %u, not a matrix array", C->name.c_str(), u32(L.cls));
+                        "VK constants: '%s' has run-time class %u, not a matrix array", C->name.c_str(), u32(L.cls));
         return;
     }
 
     Fvector4 t[4];
     t[0].set(A._11, A._21, A._31, A._41);
-    if (rows > 1) t[1].set(A._12, A._22, A._32, A._42);
-    if (rows > 2) t[2].set(A._13, A._23, A._33, A._43);
-    if (rows > 3) t[3].set(A._14, A._24, A._34, A._44);
+    if (rows > 1)
+        t[1].set(A._12, A._22, A._32, A._42);
+    if (rows > 2)
+        t[2].set(A._13, A._23, A._33, A._43);
+    if (rows > 3)
+        t[3].set(A._14, A._24, A._34, A._44);
     WriteArray(L, e, rows * lineSize, 1, t, C->name.c_str());
 }
 

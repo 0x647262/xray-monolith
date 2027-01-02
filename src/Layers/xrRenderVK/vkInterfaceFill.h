@@ -120,16 +120,16 @@ bool r5_spirv_strip_fragment_outputs(const u32* words, size_t count, xr_vector<u
 // One user-defined (Location-decorated, non-BuiltIn) Input or Output variable.
 struct R5IfaceVar
 {
-    u32 id = 0;           // the OpVariable's result id
-    u32 location = 0;     // first Location
-    u32 slots = 1;        // Locations it covers (arrays and matrices cover several)
-    u32 component = 0;    // Component decoration
-    u8 width = 0;         // components of a 32-bit scalar/vector (or of the element of an array), 0 = not modelled
-    u8 base = 0;          // 0 float, 1 signed int, 2 unsigned int
+    u32 id = 0;             // the OpVariable's result id
+    u32 location = 0;       // first Location
+    u32 slots = 1;          // Locations it covers (arrays and matrices cover several)
+    u32 component = 0;      // Component decoration
+    u8 width = 0;           // components of a 32-bit scalar/vector (or of the element of an array), 0 = not modelled
+    u8 base = 0;            // 0 float, 1 signed int, 2 unsigned int
     bool aggregate = false; // an array or matrix: occupies `slots` Locations, never retargeted
-    xr_string semantic;   // upper-case name without the trailing index ("TEXCOORD"); empty = module carries none
-    u32 sem_index = 0;    // the trailing index, 0 when absent
-    u8 interp = 0;        // interpolation decorations: Flat 1, NoPerspective 2, Centroid 4, Sample 8
+    xr_string semantic;     // upper-case name without the trailing index ("TEXCOORD"); empty = module carries none
+    u32 sem_index = 0;      // the trailing index, 0 when absent
+    u8 interp = 0;          // interpolation decorations: Flat 1, NoPerspective 2, Centroid 4, Sample 8
     // Register-taking BuiltIn variables (position, clip/cull distance, layer,
     // viewport index, primitive id, front facing, sample id) the module declares
     // before this variable. FXC gives each of them a signature register in
@@ -142,8 +142,8 @@ struct R5IfaceVar
 
 struct R5StageIface
 {
-    u32 model = ~0u;         // execution model of the first entry point
-    bool modelled = false;   // every Location the module uses is accounted for in `vars`
+    u32 model = ~0u;            // execution model of the first entry point
+    bool modelled = false;      // every Location the module uses is accounted for in `vars`
     xr_vector<R5IfaceVar> vars; // in declaration (OpVariable) order
 };
 
@@ -157,13 +157,13 @@ bool r5_spirv_stage_interface(const u32* words, size_t count, bool outputs, R5St
 // One FXC signature element: what D3DGetBlobPart's signature blobs hold.
 struct R5FxcElement
 {
-    xr_string semantic;   // upper case, no index
+    xr_string semantic; // upper case, no index
     u32 index = 0;
     u32 reg = 0;
-    u32 sysval = 0;       // non-zero: a system value (SV_Position...)
+    u32 sysval = 0; // non-zero: a system value (SV_Position...)
     u32 stream = 0;
-    u8 mask = 0;          // declared components (bit 0 = x)
-    u8 rw = 0;            // input: components always read; output: components never written
+    u8 mask = 0; // declared components (bit 0 = x)
+    u8 rw = 0;   // input: components always read; output: components never written
 };
 
 struct R5FxcSignature
@@ -187,7 +187,9 @@ bool r5_fxc_deserialise_signature(const u8* data, size_t size, R5FxcSignature& o
 class R5FxcIncludeSource
 {
 public:
-    virtual ~R5FxcIncludeSource() {}
+    virtual ~R5FxcIncludeSource()
+    {
+    }
     virtual bool Read(const char* name, xr_vector<char>& bytes) = 0;
 };
 
@@ -227,19 +229,19 @@ static const uint64_t R5_FXC_HASH_SEED = vk_hash::kFnv64Offset;
 // register linkage delivers its data from.
 struct R5LocationRewrite
 {
-    u32 id = 0;           // pixel Input variable
+    u32 id = 0; // pixel Input variable
     u32 from = 0;
     u32 to = 0;
-    xr_string semantic;   // "TEXCOORD1", for logs
-    xr_string source;     // the producer element it now reads, "FOG0"
+    xr_string semantic; // "TEXCOORD1", for logs
+    xr_string source;   // the producer element it now reads, "FOG0"
 };
 
 struct R5LinkPlan
 {
     xr_vector<R5LocationRewrite> rewrites; // moves, and inputs parked at a free Location (source starts with "(parked")
-    xr_vector<xr_string> unresolved; // one line per input left as DXC numbered it
-    uint64_t digest = 0;             // 0 = no rewrite; else a hash of the rewrite set
-    u32 gate = 0;                    // R5_GATE_* reasons the cheap gate fired for this pair
+    xr_vector<xr_string> unresolved;       // one line per input left as DXC numbered it
+    uint64_t digest = 0;                   // 0 = no rewrite; else a hash of the rewrite set
+    u32 gate = 0;                          // R5_GATE_* reasons the cheap gate fired for this pair
 };
 
 // Why the cheap gate fires. SLOT: a pixel input has no same-semantic producer output at its Location.
@@ -310,7 +312,10 @@ bool r5_spirv_retarget_inputs(const u32* words, size_t count, const xr_vector<R5
 struct R5LinkStats
 {
     u32 ok = 0, a1 = 0, a1u = 0, a2 = 0, b = 0, c = 0;
-    u32 Disagree() const { return a1 + a1u + a2; }
+    u32 Disagree() const
+    {
+        return a1 + a1u + a2;
+    }
 };
 void r5_fxc_compare(const R5StageIface& producer, const R5StageIface& ps, const R5FxcSignature& producer_sig,
                     const R5FxcSignature& ps_sig, const xr_vector<R5LocationRewrite>* rewrites, R5LinkStats& stats,

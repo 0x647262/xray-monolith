@@ -25,27 +25,48 @@ static constexpr u32 VK_RecorderCount = 1;
 class VK_ConstantBufferShadow
 {
 public:
-        // Reflected block size, set once when the owning table parses the block. A write past it is a reflection
-        // bug and is dropped, never grown into.
-    void            Reserve(u32 bytes);
-    u32             Size() const { return m_size; }
-    const void*     Data() const { return m_data.data(); }
+    // Reflected block size, set once when the owning table parses the block. A write past it is a reflection
+    // bug and is dropped, never grown into.
+    void Reserve(u32 bytes);
+    u32 Size() const
+    {
+        return m_size;
+    }
+    const void* Data() const
+    {
+        return m_data.data();
+    }
 
-        // Set by a write that changed a byte or by a reallocation; a write of the value already held leaves it alone.
-    bool            Changed() const { return m_changed; }
+    // Set by a write that changed a byte or by a reallocation; a write of the value already held leaves it alone.
+    bool Changed() const
+    {
+        return m_changed;
+    }
 
-        // Bytes uploaded and bound for this block: the reflected block size.
-    u32             ActiveSize() const { return m_size; }
+    // Bytes uploaded and bound for this block: the reflected block size.
+    u32 ActiveSize() const
+    {
+        return m_size;
+    }
 
-        // Where this block last landed in the constant ring, and the engine frame of that upload. The ring restarts
-        // every frame, so an offset from an earlier frame names storage handed to someone else and must not be reused.
-    u32             RingOffset() const { return m_ring_offset; }
-    u32             RingFrame() const { return m_ring_frame; }
-        // The VkBuffer RingOffset() is relative to: VK_ConstantRing::buffer, or its spill buffer when the primary
-        // slice was full (VK_ConstantRing::Alloc's out_buffer). An offset is meaningful only with the buffer it came
-        // from; binding it against another buffer reads unrelated bytes.
-    VkBuffer        RingBuffer() const { return m_ring_buffer; }
-    void            MarkUploaded(VkBuffer buffer, u32 offset, u32 frame, u32 size)
+    // Where this block last landed in the constant ring, and the engine frame of that upload. The ring restarts
+    // every frame, so an offset from an earlier frame names storage handed to someone else and must not be reused.
+    u32 RingOffset() const
+    {
+        return m_ring_offset;
+    }
+    u32 RingFrame() const
+    {
+        return m_ring_frame;
+    }
+    // The VkBuffer RingOffset() is relative to: VK_ConstantRing::buffer, or its spill buffer when the primary
+    // slice was full (VK_ConstantRing::Alloc's out_buffer). An offset is meaningful only with the buffer it came
+    // from; binding it against another buffer reads unrelated bytes.
+    VkBuffer RingBuffer() const
+    {
+        return m_ring_buffer;
+    }
+    void MarkUploaded(VkBuffer buffer, u32 offset, u32 frame, u32 size)
     {
         m_ring_buffer = buffer;
         m_ring_offset = offset;
@@ -53,9 +74,12 @@ public:
         m_ring_size = size;
         m_changed = false;
     }
-        // Bytes the cached offset covers. A draw uploads again when this is short of ActiveSize(), so a bound
-        // range never ends in other draws' constants.
-    u32             RingSize() const { return m_ring_size; }
+    // Bytes the cached offset covers. A draw uploads again when this is short of ActiveSize(), so a bound
+    // range never ends in other draws' constants.
+    u32 RingSize() const
+    {
+        return m_ring_size;
+    }
 
     void set(R_constant* C, R_constant_load& L, const Fmatrix& A);
     void set(R_constant* C, R_constant_load& L, const Fvector4& A);
@@ -64,47 +88,47 @@ public:
     void seta(R_constant* C, R_constant_load& L, u32 e, const Fmatrix& A);
     void seta(R_constant* C, R_constant_load& L, u32 e, const Fvector4& A);
 
-        // Raw bytes over the declared size (Shader Bus lanes): min(bytes, L.size) of `data`, then zeros up to
-        // L.size. A write that leaves the shadow unchanged does not raise the dirty flag, because the bus rewrites
-        // every lane per draw (dx10ConstantBuffer::set_bytes always marks its block dirty). A constant that
-        // reflected with size 0 writes nothing.
+    // Raw bytes over the declared size (Shader Bus lanes): min(bytes, L.size) of `data`, then zeros up to
+    // L.size. A write that leaves the shadow unchanged does not raise the dirty flag, because the bus rewrites
+    // every lane per draw (dx10ConstantBuffer::set_bytes always marks its block dirty). A constant that
+    // reflected with size 0 writes nothing.
     void set_bytes(R_constant* C, R_constant_load& L, const void* data, u32 bytes);
 
-        // Writes row_count consecutive float4 elements from element `e` in one write: the same bytes as row_count calls
-        // of seta(C, L, e + i, rows[i]).
+    // Writes row_count consecutive float4 elements from element `e` in one write: the same bytes as row_count calls
+    // of seta(C, L, e + i, rows[i]).
     void seta_rows(R_constant* C, R_constant_load& L, u32 e, const Fvector4* rows, u32 row_count);
 
-        // Null when DataSize is larger than the declared constant or would leave the block.
+    // Null when DataSize is larger than the declared constant or would leave the block.
     void* AccessDirect(R_constant_load& L, u32 DataSize);
 
 private:
-        // Returns null when the write would leave the block, after logging once. dx10ConstantBuffer VERIFYs, a
-        // no-op in release; a shader mod whose reflection disagrees with the engine must not corrupt the heap.
+    // Returns null when the write would leave the block, after logging once. dx10ConstantBuffer VERIFYs, a
+    // no-op in release; a shader mod whose reflection disagrees with the engine must not corrupt the heap.
     void* Access(u32 offset, u32 extent, LPCSTR who);
 
-        // Stores `bytes` at `offset`; raises the dirty flag only when they differ from the shadow's bytes inside the
-        // bound block.
+    // Stores `bytes` at `offset`; raises the dirty flag only when they differ from the shadow's bytes inside the
+    // bound block.
     void Write(u32 offset, const void* src, u32 bytes, LPCSTR who);
 
-        // Writes `count` elements of `stride` bytes from element `e` of the array `L`, cut at its declared size: an
-        // element past it is dropped, and the last element of a narrower array takes only the bytes it owns.
+    // Writes `count` elements of `stride` bytes from element `e` of the array `L`, cut at its declared size: an
+    // element past it is dropped, and the last element of a narrower array takes only the bytes it owns.
     void WriteArray(const R_constant_load& L, u32 e, u32 stride, u32 count, const void* src, LPCSTR who);
 
-        // One log line per shadow for a refused write.
+    // One log line per shadow for a refused write.
     void LogRefused(u32 offset, u32 extent, LPCSTR who);
 
-    xr_vector<u8>   m_data;
-    u32             m_size = 0;
-    bool            m_changed = false;
+    xr_vector<u8> m_data;
+    u32 m_size = 0;
+    bool m_changed = false;
     // Bytes covered by the cached offset; see RingSize.
-    u32             m_ring_size = 0;
-        // Ring reuse bookkeeping; see MarkUploaded/RingBuffer. u32(-1) is "never uploaded", which no engine frame
-        // number matches. Only the VkBuffer handle is kept (the upload path never reads its data back), for the
-        // next draw's descriptor bind.
-    VkBuffer        m_ring_buffer = VK_NULL_HANDLE;
-    u32             m_ring_offset = 0;
-    u32             m_ring_frame = u32(-1);
-    bool            m_overflow_logged = false;
+    u32 m_ring_size = 0;
+    // Ring reuse bookkeeping; see MarkUploaded/RingBuffer. u32(-1) is "never uploaded", which no engine frame
+    // number matches. Only the VkBuffer handle is kept (the upload path never reads its data back), for the
+    // next draw's descriptor bind.
+    VkBuffer m_ring_buffer = VK_NULL_HANDLE;
+    u32 m_ring_offset = 0;
+    u32 m_ring_frame = u32(-1);
+    bool m_overflow_logged = false;
 
     static const u32 lineSize = sizeof(Fvector4);
 };

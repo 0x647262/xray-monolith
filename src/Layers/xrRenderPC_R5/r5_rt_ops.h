@@ -55,22 +55,25 @@ void r5_rt_mips(CRT* rt);
 class R5StagedTargets
 {
 public:
-	// `who_clear` and `who_restore` name the scissor writes (RCache.set_Scissor's `who`), literals.
-	R5StagedTargets(LPCSTR who_clear, LPCSTR who_restore);
-	~R5StagedTargets();
-	R5StagedTargets(const R5StagedTargets&) = delete;
-	R5StagedTargets& operator=(const R5StagedTargets&) = delete;
+    // `who_clear` and `who_restore` name the scissor writes (RCache.set_Scissor's `who`), literals.
+    R5StagedTargets(LPCSTR who_clear, LPCSTR who_restore);
+    ~R5StagedTargets();
+    R5StagedTargets(const R5StagedTargets&) = delete;
+    R5StagedTargets& operator=(const R5StagedTargets&) = delete;
 
-	void mark_touched() { m_touched = true; }
+    void mark_touched()
+    {
+        m_touched = true;
+    }
 
 private:
-	ID3DRenderTargetView* m_rt[4];
-	ID3DDepthStencilView* m_zb;
-	bool m_zb_read; // bound for depth tests only (CBackend::set_ZB_Read)
-	Irect m_scissor;
-	CBackend::ViewportOverride m_viewport_override;
-	LPCSTR m_who_restore;
-	bool m_scissor_on;
-	bool m_staged;
-	bool m_touched = false;
+    ID3DRenderTargetView* m_rt[4];
+    ID3DDepthStencilView* m_zb;
+    bool m_zb_read; // bound for depth tests only (CBackend::set_ZB_Read)
+    Irect m_scissor;
+    CBackend::ViewportOverride m_viewport_override;
+    LPCSTR m_who_restore;
+    bool m_scissor_on;
+    bool m_staged;
+    bool m_touched = false;
 };

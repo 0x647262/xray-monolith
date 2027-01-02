@@ -58,10 +58,10 @@
 // sides include, so there is one set of values.
 enum EVkDemandFlags : u32
 {
-	vkDemandLandscape = 1u << 0, // ShaderElement::flags.isLandscape was set at the call site (terrain)
-	vkDemandHUD       = 1u << 1, // drawn under the HUD/weapon/3DSS projection (m_in_hud, or a scope-lens/reticle entry)
-	vkDemandSkeleton  = 1u << 2, // dxRender_Visual::Type is a skeleton child mesh (MT_SKELETON_GEOMDEF_PM/_ST)
-	vkDemandEmissive  = 1u << 3, // drawn through the self-illumination (E[4]) element
+    vkDemandLandscape = 1u << 0, // ShaderElement::flags.isLandscape was set at the call site (terrain)
+    vkDemandHUD = 1u << 1,       // drawn under the HUD/weapon/3DSS projection (m_in_hud, or a scope-lens/reticle entry)
+    vkDemandSkeleton = 1u << 2,  // dxRender_Visual::Type is a skeleton child mesh (MT_SKELETON_GEOMDEF_PM/_ST)
+    vkDemandEmissive = 1u << 3,  // drawn through the self-illumination (E[4]) element
 };
 
 BOOL r5_vk_residency_request(LPCSTR texture_name, u32 skip);
@@ -76,13 +76,13 @@ BOOL r5_vk_residency_status(LPCSTR texture_name, LPSTR out, size_t out_size);
 // or texture storage.
 struct VK_ResidencySnapshot
 {
-	u32 original_mips = 0;
-	u32 requested_skip = 0;
-	u32 wanted_skip = 0;
-	u32 resident_skip = 0;
-	u32 pending_skip = 0;
-	u32 generation = 0;
-	LPCSTR state = "?";
+    u32 original_mips = 0;
+    u32 requested_skip = 0;
+    u32 wanted_skip = 0;
+    u32 resident_skip = 0;
+    u32 pending_skip = 0;
+    u32 generation = 0;
+    LPCSTR state = "?";
 };
 
 // FALSE with `out` untouched whenever there is no residency record to report: no live CTexture answers
@@ -135,13 +135,13 @@ void r5_vk_residency_unload_end(CTexture* t);
 // by its log lines and by r5_vk_residency_auto_status, not here.
 struct VK_ResidencyTelemetry
 {
-	u32 completion_count = 0;
-	u64 completion_bytes = 0;
-	u32 worker_count = 0;
-	u64 worker_bytes = 0;
-	// Distinct textures with an in-flight (admitted, not finished) residency worker, manual and auto
-	// combined.
-	u32 pending_worker_textures = 0;
+    u32 completion_count = 0;
+    u64 completion_bytes = 0;
+    u32 worker_count = 0;
+    u64 worker_bytes = 0;
+    // Distinct textures with an in-flight (admitted, not finished) residency worker, manual and auto
+    // combined.
+    u32 pending_worker_textures = 0;
 };
 void r5_vk_residency_telemetry(VK_ResidencyTelemetry& out);
 

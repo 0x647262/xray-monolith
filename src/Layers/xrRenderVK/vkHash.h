@@ -14,31 +14,31 @@
 
 namespace vk_hash
 {
-constexpr std::uint32_t kFnv32Offset = 2166136261u;
-constexpr std::uint32_t kFnv32Prime = 16777619u;
-constexpr std::uint64_t kFnv64Offset = 14695981039346656037ull;
-constexpr std::uint64_t kFnv64Prime = 1099511628211ull;
+    constexpr std::uint32_t kFnv32Offset = 2166136261u;
+    constexpr std::uint32_t kFnv32Prime = 16777619u;
+    constexpr std::uint64_t kFnv64Offset = 14695981039346656037ull;
+    constexpr std::uint64_t kFnv64Prime = 1099511628211ull;
 
-inline std::uint32_t Fnv1a32(const void* data, std::size_t size, std::uint32_t h = kFnv32Offset)
-{
-	const unsigned char* p = static_cast<const unsigned char*>(data);
-	for (std::size_t i = 0; i < size; ++i)
-		h = (h ^ p[i]) * kFnv32Prime;
-	return h;
-}
+    inline std::uint32_t Fnv1a32(const void* data, std::size_t size, std::uint32_t h = kFnv32Offset)
+    {
+        const unsigned char* p = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i)
+            h = (h ^ p[i]) * kFnv32Prime;
+        return h;
+    }
 
-inline std::uint64_t Fnv1a64(const void* data, std::size_t size, std::uint64_t h = kFnv64Offset)
-{
-	const unsigned char* p = static_cast<const unsigned char*>(data);
-	for (std::size_t i = 0; i < size; ++i)
-		h = (h ^ p[i]) * kFnv64Prime;
-	return h;
-}
+    inline std::uint64_t Fnv1a64(const void* data, std::size_t size, std::uint64_t h = kFnv64Offset)
+    {
+        const unsigned char* p = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i)
+            h = (h ^ p[i]) * kFnv64Prime;
+        return h;
+    }
 
-// Folds a whole 64-bit word per step instead of one byte. Faster, weaker
-// mixing; fine for in-memory lookup keys, never for anything persisted.
-inline std::uint64_t Fnv1a64Word(std::uint64_t h, std::uint64_t v)
-{
-	return (h ^ v) * kFnv64Prime;
-}
+    // Folds a whole 64-bit word per step instead of one byte. Faster, weaker
+    // mixing; fine for in-memory lookup keys, never for anything persisted.
+    inline std::uint64_t Fnv1a64Word(std::uint64_t h, std::uint64_t v)
+    {
+        return (h ^ v) * kFnv64Prime;
+    }
 } // namespace vk_hash

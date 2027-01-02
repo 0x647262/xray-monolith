@@ -64,10 +64,10 @@ static const long R5_CACHE_FILE_MAX_BYTES = 512L * 1024 * 1024;
 
 struct R5SpvCacheHeader
 {
-    u32 magic;      // R5_SPV_CACHE_MAGIC
-    u32 format;     // R5_SPV_CACHE_FORMAT
-    u32 size;       // payload bytes that follow
-    u32 hash;       // r5_spv_payload_hash of the payload
+    u32 magic;  // R5_SPV_CACHE_MAGIC
+    u32 format; // R5_SPV_CACHE_FORMAT
+    u32 size;   // payload bytes that follow
+    u32 hash;   // r5_spv_payload_hash of the payload
 };
 
 // Fixed FNV-1a-32 over the payload, not the exported crc32() (CPU-dependent algorithm; same reason as
@@ -175,7 +175,7 @@ static void r5_spv_touch(LPCSTR path, const FILETIME& written)
     if (r5_filetime_ticks(now) < r5_filetime_ticks(written) + R5_FILETIME_DAY)
         return;
     const HANDLE file = ::CreateFileA(path, FILE_WRITE_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (INVALID_HANDLE_VALUE == file)
         return;
     ::SetFileTime(file, nullptr, nullptr, &now);
@@ -186,7 +186,8 @@ static void r5_spv_touch(LPCSTR path, const FILETIME& written)
 void* VK_ShaderCache::Load(LPCSTR cacheKey, u32& outSize)
 {
     outSize = 0;
-    if (!cacheKey || !cacheKey[0]) return nullptr;
+    if (!cacheKey || !cacheKey[0])
+        return nullptr;
 
     string_path cachePath;
     FS.update_path(cachePath, "$app_data_root$", "shaders_cache\\vk\\");
@@ -208,7 +209,8 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
     // would report missing and every shader would recompile on every launch. update_path above only
     // resolves $app_data_root$.
     FILE* f = fopen(cachePath, "rb");
-    if (!f) return nullptr;
+    if (!f)
+        return nullptr;
 
     fseek(f, 0, SEEK_END);
     const long fileSize = ftell(f);
@@ -217,7 +219,7 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
     {
         fclose(f);
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK Cache: %s is %ld bytes, not a plausible cached module - recompiling", cacheKey, fileSize);
+                    "VK Cache: %s is %ld bytes, not a plausible cached module - recompiling", cacheKey, fileSize);
         return nullptr;
     }
 
@@ -226,7 +228,7 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
     {
         fclose(f);
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK Cache: out of memory reading %s (%ld bytes) - recompiling", cacheKey, fileSize);
+                    "VK Cache: out of memory reading %s (%ld bytes) - recompiling", cacheKey, fileSize);
         return nullptr;
     }
     const size_t got = fread(data, 1, (size_t)fileSize, f);
@@ -237,7 +239,7 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
     if (got != (size_t)fileSize)
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK Cache: short read of %s (%u of %u)", cacheKey, u32(got), u32(fileSize));
+                    "VK Cache: short read of %s (%u of %u)", cacheKey, u32(got), u32(fileSize));
         xr_free(data);
         return nullptr;
     }
@@ -277,7 +279,7 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
     if (reject)
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK Cache: rejected %s (%s) - recompiling", cacheKey, reject);
+                    "VK Cache: rejected %s (%s) - recompiling", cacheKey, reject);
         xr_free(data);
         return nullptr;
     }
@@ -290,7 +292,7 @@ void* VK_ShaderCache::LoadPath(LPCSTR cachePath, LPCSTR cacheKey, u32& outSize)
     outSize = header.size;
     VK_ConstantTable::StashModule(std::move(probe));
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK Cache: hit %s (%u bytes)", cacheKey, outSize);
+                "VK Cache: hit %s (%u bytes)", cacheKey, outSize);
     return data;
 }
 
@@ -327,11 +329,11 @@ bool VK_ShaderCache::Contains(LPCSTR cacheKey)
 // e.g. pipeline.cache); without it a power loss can leave a short file under the real name, which the
 // .spv header + hash check rejects as a miss.
 bool VK_ShaderCache::WriteFileAtomic(LPCSTR path, const void* head, u32 headSize,
-    const void* body, u32 bodySize, bool durable)
+                                     const void* body, u32 bodySize, bool durable)
 {
     string_path tmp;
     xr_sprintf(tmp, sizeof(tmp), "%s.tmp%lu.%lu", path,
-        (unsigned long)::GetCurrentProcessId(), (unsigned long)::GetCurrentThreadId());
+               (unsigned long)::GetCurrentProcessId(), (unsigned long)::GetCurrentThreadId());
 
     // Creates shaders_cache\vk\ when it is missing.
     VerifyPath(path);
@@ -347,7 +349,7 @@ bool VK_ShaderCache::WriteFileAtomic(LPCSTR path, const void* head, u32 headSize
 
     if (ok)
         ok = 0 != ::MoveFileExA(tmp, path,
-            durable ? (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) : MOVEFILE_REPLACE_EXISTING);
+                                durable ? (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) : MOVEFILE_REPLACE_EXISTING);
     if (!ok)
         ::DeleteFileA(tmp);
     return ok;
@@ -356,7 +358,8 @@ bool VK_ShaderCache::WriteFileAtomic(LPCSTR path, const void* head, u32 headSize
 // ---------------------------------------------------------------------------
 void VK_ShaderCache::Store(LPCSTR cacheKey, const void* data, u32 size)
 {
-    if (!cacheKey || !cacheKey[0] || !data || size == 0) return;
+    if (!cacheKey || !cacheKey[0] || !data || size == 0)
+        return;
 
     string_path cachePath;
     FS.update_path(cachePath, "$app_data_root$", "shaders_cache\\vk\\");
@@ -380,11 +383,11 @@ void VK_ShaderCache::StorePath(LPCSTR cachePath, LPCSTR cacheKey, const void* da
     if (!WriteFileAtomic(cachePath, &header, sizeof(header), data, size))
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK Cache: could not write %s - check appdata permissions", cachePath);
+                    "VK Cache: could not write %s - check appdata permissions", cachePath);
         return;
     }
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK Cache: stored %s (%u bytes)", cacheKey, size);
+                "VK Cache: stored %s (%u bytes)", cacheKey, size);
 }
 
 // ===========================================================================
@@ -405,13 +408,13 @@ struct R5ManifestHeader
 {
     u32 magic;
     u32 layout;
-    u32 spvFormat;       // R5_SPV_CACHE_FORMAT the entries were written under
+    u32 spvFormat;        // R5_SPV_CACHE_FORMAT the entries were written under
     u32 compilerIdentity; // ShaderCompilerVK.CompilerIdentity() it was written under
     u32 optionFingerprint;
     u32 count;
-    u32 payloadSize;     // bytes that follow the header
+    u32 payloadSize; // bytes that follow the header
     u32 reserved;
-    u64 payloadHash;     // vk_hash::Fnv1a64 of the payload
+    u64 payloadHash; // vk_hash::Fnv1a64 of the payload
 };
 
 struct R5ManifestEntry
@@ -546,7 +549,11 @@ static bool r5_include_hash(const xr_string& relPath, u64& outHash)
 // a failed allocation reads as a cache miss.
 struct R5XrFree
 {
-    void operator()(u8* p) const { void* raw = p; xr_free(raw); }
+    void operator()(u8* p) const
+    {
+        void* raw = p;
+        xr_free(raw);
+    }
 };
 using R5FileBuffer = std::unique_ptr<u8, R5XrFree>;
 
@@ -582,7 +589,7 @@ static void r5_manifest_load_locked()
     {
         fclose(f);
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK Cache: out of memory reading the manifest (%ld bytes) - starting cold", fileSize);
+                    "VK Cache: out of memory reading the manifest (%ld bytes) - starting cold", fileSize);
         return;
     }
     const size_t got = fread(bytes.get(), 1, byteCount, f);
@@ -640,7 +647,7 @@ static void r5_manifest_load_locked()
 
     s_manifest.swap(parsed);
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK manifest: loaded %u entries", header.count);
+                "VK manifest: loaded %u entries", header.count);
 }
 
 // ---------------------------------------------------------------------------
@@ -768,7 +775,7 @@ struct R5RecipeHeader
 {
     u32 magic;
     u32 layout;
-    u32 setCount;    // define sets in the payload
+    u32 setCount; // define sets in the payload
     u32 recipeCount;
     u32 payloadSize; // bytes that follow the header
     u32 session;     // layout 2: last session that loaded a level and wrote this file; layout 1: zero
@@ -833,12 +840,18 @@ static LPCSTR r5_recipe_ext_for_target(LPCSTR target)
         return nullptr;
     switch (target[0])
     {
-    case 'v': return ".vs";
-    case 'p': return ".ps";
-    case 'g': return ".gs";
-    case 'h': return ".hs";
-    case 'd': return ".ds";
-    case 'c': return ".cs";
+    case 'v':
+        return ".vs";
+    case 'p':
+        return ".ps";
+    case 'g':
+        return ".gs";
+    case 'h':
+        return ".hs";
+    case 'd':
+        return ".ds";
+    case 'c':
+        return ".cs";
     }
     return nullptr;
 }
@@ -851,9 +864,9 @@ static void r5_recipes_path(string_path& path)
 // Parses a verified payload. FALSE on anything out of range, leaving the outputs
 // to be discarded by the caller.
 static bool r5_recipes_parse(const R5RecipeHeader& header, const u8* payload, size_t payloadSize, u32 currentSession,
-    xr_unordered_map<u64, R5RecipeSlot>& outRecipes,
-    xr_unordered_map<u64, std::shared_ptr<const VK_RecipeDefines>>& outSets,
-    xr_unordered_map<u64, u32>& outStamps, u64& outMaxSeq)
+                             xr_unordered_map<u64, R5RecipeSlot>& outRecipes,
+                             xr_unordered_map<u64, std::shared_ptr<const VK_RecipeDefines>>& outSets,
+                             xr_unordered_map<u64, u32>& outStamps, u64& outMaxSeq)
 {
     size_t at = 0;
     auto take = [&](void* dst, size_t n) -> bool
@@ -908,7 +921,7 @@ static bool r5_recipes_parse(const R5RecipeHeader& header, const u8* payload, si
             return false;
         slot.recipe.defines = sets[setIndex];
         slot.recipe.id = r5_recipe_id(slot.recipe.name.c_str(), slot.recipe.source.c_str(), slot.recipe.ext.c_str(),
-            slot.recipe.target.c_str(), slot.recipe.entry.c_str(), r5_recipe_defines_hash(*slot.recipe.defines));
+                                      slot.recipe.target.c_str(), slot.recipe.entry.c_str(), r5_recipe_defines_hash(*slot.recipe.defines));
         outMaxSeq = std::max(outMaxSeq, slot.seq);
         R5RecipeSlot& dst = outRecipes[slot.recipe.id];
         if (dst.recipe.id == 0 || dst.seq < slot.seq)
@@ -946,7 +959,7 @@ static void r5_recipes_load_locked()
         {
             fclose(f);
             RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-                "VK recipes: out of memory reading the recipe file (%ld bytes) - starting empty", fileSize);
+                        "VK recipes: out of memory reading the recipe file (%ld bytes) - starting empty", fileSize);
             return;
         }
     }
@@ -982,7 +995,7 @@ static void r5_recipes_load_locked()
     if (reject)
     {
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK recipes: rejected %s (%s) - starting empty", path, reject);
+                    "VK recipes: rejected %s (%s) - starting empty", path, reject);
         return;
     }
 
@@ -993,8 +1006,8 @@ static void r5_recipes_load_locked()
     s_persistedSession = persisted;
     s_recipeSession = persisted + 1;
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK recipes: loaded %u recipes (%u define sets), session %u", header.recipeCount, header.setCount,
-        s_recipeSession);
+                "VK recipes: loaded %u recipes (%u define sets), session %u", header.recipeCount, header.setCount,
+                s_recipeSession);
 }
 
 // ---------------------------------------------------------------------------
@@ -1153,7 +1166,10 @@ static void r5_recipes_snapshot(xr_vector<VK_ShaderRecipe>& out, u32 activeSessi
             s_recipesDirty = true;
     }
     std::sort(ordered.begin(), ordered.end(),
-        [](const auto& a, const auto& b) { return a.first > b.first; });
+              [](const auto& a, const auto& b)
+              {
+                  return a.first > b.first;
+              });
     out.clear();
     out.reserve(ordered.size());
     for (auto& o : ordered)
@@ -1266,12 +1282,12 @@ static void r5_recipes_flush(bool withStamps)
             s_recipesDirty = true; // retry at the next flush
         }
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK recipes: could not write %s - check appdata permissions", path);
+                    "VK recipes: could not write %s - check appdata permissions", path);
         return;
     }
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK recipes: wrote %u recipes, %u define sets (%u B)", recipeCount, setCount,
-        u32(payload.size() + sizeof(header)));
+                "VK recipes: wrote %u recipes, %u define sets (%u B)", recipeCount, setCount,
+                u32(payload.size() + sizeof(header)));
     xrCriticalSectionGuard guard(s_recipeGuard);
     s_persistedSession = sessionToWrite;
 }
@@ -1372,7 +1388,7 @@ static void r5_prune_spv_cache()
 
     WIN32_FIND_DATAA fd;
     HANDLE find = ::FindFirstFileExA(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
-        FIND_FIRST_EX_LARGE_FETCH);
+                                     FIND_FIRST_EX_LARGE_FETCH);
     if (INVALID_HANDLE_VALUE == find)
         return;
 
@@ -1420,10 +1436,10 @@ static void r5_prune_spv_cache()
 
     const double removedMB = double(removedBytes) / (1024.0 * 1024.0);
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK cache prune: removed %u orphaned .spv (%.1f MB), kept %u referenced + %u under 14 days old, "
-        "%u could not be deleted, of %u in %.0f ms%s",
-        removed, removedMB, referencedKept, tooNew, failed, scanned, wall.GetElapsed_ms_f(),
-        cancelled ? " (CANCELLED)" : "");
+                "VK cache prune: removed %u orphaned .spv (%.1f MB), kept %u referenced + %u under 14 days old, "
+                "%u could not be deleted, of %u in %.0f ms%s",
+                removed, removedMB, referencedKept, tooNew, failed, scanned, wall.GetElapsed_ms_f(),
+                cancelled ? " (CANCELLED)" : "");
 }
 
 namespace
@@ -1441,7 +1457,7 @@ namespace
 // Takes recipes off `list` until it ends, `cancel` is raised or the compiler proves unusable. Several threads may run
 // it on one list and tally. The calling thread counts as a recipe thread for as long as it is in here.
 static void r5_recipes_run(const xr_vector<VK_ShaderRecipe>& list, VK_RecipeCompileFn compile,
-    const std::atomic<bool>* cancel, R5RecipeTally& tally)
+                           const std::atomic<bool>* cancel, R5RecipeTally& tally)
 {
     // A compiler that cannot be used (no DXC instance for this thread, out of memory) fails
     // every recipe the same way, and each attempt logs: stop after a short run of them.
@@ -1468,12 +1484,26 @@ static void r5_recipes_run(const xr_vector<VK_ShaderRecipe>& list, VK_RecipeComp
         ++tally.visited;
         switch (result)
         {
-        case VK_RecipeResult::Cached: ++tally.cached; break;
-        case VK_RecipeResult::Compiled: ++tally.compiled; VK_ShaderCache::FlushManifestBatched(true); break;
-        case VK_RecipeResult::Failed: ++tally.failed; r5_recipes_drop(list[i].id); break;
-        case VK_RecipeResult::Transient: ++tally.transient; break;
-        case VK_RecipeResult::Unsupported: ++tally.unsupported; break;
-        default: ++tally.skipped; break;
+        case VK_RecipeResult::Cached:
+            ++tally.cached;
+            break;
+        case VK_RecipeResult::Compiled:
+            ++tally.compiled;
+            VK_ShaderCache::FlushManifestBatched(true);
+            break;
+        case VK_RecipeResult::Failed:
+            ++tally.failed;
+            r5_recipes_drop(list[i].id);
+            break;
+        case VK_RecipeResult::Transient:
+            ++tally.transient;
+            break;
+        case VK_RecipeResult::Unsupported:
+            ++tally.unsupported;
+            break;
+        default:
+            ++tally.skipped;
+            break;
         }
         if (VK_RecipeResult::Transient != result)
             tally.transientRun.store(0, std::memory_order_relaxed);
@@ -1495,7 +1525,10 @@ static bool r5_recipe_pass(VK_RecipeCompileFn compile, u32 workers, u32 activeSe
     r5_recipes_snapshot(list, activeSessions, selection);
 
     R5RecipeTally tally;
-    const auto run = [&]() { r5_recipes_run(list, compile, cancel, tally); };
+    const auto run = [&]()
+    {
+        r5_recipes_run(list, compile, cancel, tally);
+    };
     const u32 threads = std::max<u32>(1u, std::min<u32>(workers, u32(list.size())));
     if (threads > 1)
     {
@@ -1510,21 +1543,21 @@ static bool r5_recipe_pass(VK_RecipeCompileFn compile, u32 workers, u32 activeSe
     VK_ShaderCache::FlushManifest(); // also writes drops, and session stamps on the background recipe thread
 
     const u32 cached = tally.cached, compiled = tally.compiled, failed = tally.failed, skipped = tally.skipped,
-        transient = tally.transient, unsupported = tally.unsupported, visited = tally.visited;
+              transient = tally.transient, unsupported = tally.unsupported, visited = tally.visited;
     const bool cancelled = tally.cancelled;
     const bool abortedOnTransient = tally.unusable;
     const bool partial = cancelled || abortedOnTransient;
     RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        "VK recipes: session %u, %u known, %u skipped (define set not asked for in the last %u sessions), "
-        "%u expired (not asked for in %u sessions, dropped); of the rest: %u already cached, %u compiled, "
-        "%u failed (dropped), %u kept after a compiler or I/O failure, %u kept unsupported by this dxcompiler.dll "
-        "(needs DXC 1.9), %u skipped (source missing) in %.0f ms on %u threads%s",
-        selection.session, selection.known, selection.staleSkipped, activeSessions, selection.expired,
-        R5_RECIPE_EXPIRE_SESSIONS, cached, compiled, failed, transient, unsupported, skipped, wall.GetElapsed_ms_f(),
-        threads, cancelled ? " (CANCELLED)" : (abortedOnTransient ? " (STOPPED: compiler unusable)" : ""));
+                "VK recipes: session %u, %u known, %u skipped (define set not asked for in the last %u sessions), "
+                "%u expired (not asked for in %u sessions, dropped); of the rest: %u already cached, %u compiled, "
+                "%u failed (dropped), %u kept after a compiler or I/O failure, %u kept unsupported by this dxcompiler.dll "
+                "(needs DXC 1.9), %u skipped (source missing) in %.0f ms on %u threads%s",
+                selection.session, selection.known, selection.staleSkipped, activeSessions, selection.expired,
+                R5_RECIPE_EXPIRE_SESSIONS, cached, compiled, failed, transient, unsupported, skipped, wall.GetElapsed_ms_f(),
+                threads, cancelled ? " (CANCELLED)" : (abortedOnTransient ? " (STOPPED: compiler unusable)" : ""));
     if (partial)
         RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-            "VK recipes: %s after %u of %u", cancelled ? "cancelled" : "stopped", visited, u32(list.size()));
+                    "VK recipes: %s after %u of %u", cancelled ? "cancelled" : "stopped", visited, u32(list.size()));
     return !partial;
 }
 
@@ -1539,7 +1572,10 @@ static void r5_recipe_worker(void*)
         VK_RecipeCompileFn compile = nullptr;
         {
             std::unique_lock<std::mutex> lock(s_warm.m);
-            s_warm.cv.wait(lock, [] { return s_warm.wantRun || s_warm.quit; });
+            s_warm.cv.wait(lock, []
+                           {
+                               return s_warm.wantRun || s_warm.quit;
+                           });
             if (s_warm.quit)
                 return;
             s_warm.wantRun = false;
@@ -1573,7 +1609,7 @@ void VK_ShaderCache::StartRecipeWarm(VK_RecipeCompileFn compile)
             if (!s_warm.thread)
             {
                 RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-                    "VK recipes: could not start the background thread");
+                            "VK recipes: could not start the background thread");
                 return;
             }
         }
@@ -1595,7 +1631,10 @@ void VK_ShaderCache::StopRecipeWarm()
     std::unique_lock<std::mutex> lock(s_warm.m);
     s_warm.wantRun = false;
     s_warm.cancel.store(true, std::memory_order_release);
-    s_warm.cv.wait(lock, [] { return !s_warm.running; });
+    s_warm.cv.wait(lock, []
+                   {
+                       return !s_warm.running;
+                   });
     lock.unlock();
     // Also the end of a load that stopped short: what the batching still holds goes out here.
     FlushManifest();
@@ -1705,15 +1744,15 @@ void VK_ShaderCache::FlushManifest(bool quiet)
             s_manifestDirty = true; // retry at the next flush
         }
         RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::DedicatedOnly,
-            "VK manifest: could not write %s - check appdata permissions", path);
+                    "VK manifest: could not write %s - check appdata permissions", path);
         return;
     }
     RendererLog(ELogCategory::Stats, ELogSeverity::Info,
-        quiet ? ERendererLogVisibility::DedicatedOnly : ERendererLogVisibility::MainAndDedicated,
-        "VK manifest: wrote %u entries (%u B); this run: %u warm hits (no dxc -P), %u stale, %u unknown",
-        count, u32(payload.size() + sizeof(header)),
-        s_manifestHit.load(std::memory_order_relaxed), s_manifestStale.load(std::memory_order_relaxed),
-        s_manifestMiss.load(std::memory_order_relaxed));
+                quiet ? ERendererLogVisibility::DedicatedOnly : ERendererLogVisibility::MainAndDedicated,
+                "VK manifest: wrote %u entries (%u B); this run: %u warm hits (no dxc -P), %u stale, %u unknown",
+                count, u32(payload.size() + sizeof(header)),
+                s_manifestHit.load(std::memory_order_relaxed), s_manifestStale.load(std::memory_order_relaxed),
+                s_manifestMiss.load(std::memory_order_relaxed));
 }
 
 // ---------------------------------------------------------------------------

@@ -16,10 +16,13 @@ void r5_screenshot_service_pending(BOOL submitted);
 
 // dxRenderFactory product definition; the table is at the end of r5_engine_interface.cpp, the
 // RenderDeviceRender row lives next to its class in r5_device_render.cpp.
-#define R5_FACTORY_IMPL(Class, R5Class)                                    \
-	I##Class* dxRenderFactory::Create##Class() { return xr_new<R5Class>(); } \
-	void dxRenderFactory::Destroy##Class(I##Class* pObject)                  \
-	{                                                                        \
-		R5Class* p = static_cast<R5Class*>(pObject);                        \
-		xr_delete(p);                                                        \
-	}
+#define R5_FACTORY_IMPL(Class, R5Class)                     \
+    I##Class* dxRenderFactory::Create##Class()              \
+    {                                                       \
+        return xr_new<R5Class>();                           \
+    }                                                       \
+    void dxRenderFactory::Destroy##Class(I##Class* pObject) \
+    {                                                       \
+        R5Class* p = static_cast<R5Class*>(pObject);        \
+        xr_delete(p);                                       \
+    }

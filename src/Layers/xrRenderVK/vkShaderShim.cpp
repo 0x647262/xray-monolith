@@ -35,7 +35,7 @@ static bool r5_is_ident_char(char c)
 // comment characters but stops at a literal (Rule 3 matches "pow2" itself).
 static const char R5M_COMMENT = 0; // inside // or /* */ (delimiters included)
 static const char R5M_CODE = 1;
-static const char R5M_STRING = 2;  // inside "..." or '...' (delimiters included)
+static const char R5M_STRING = 2; // inside "..." or '...' (delimiters included)
 
 static inline bool r5_is_code(const xr_vector<char>& code, size_t i)
 {
@@ -93,7 +93,9 @@ static xr_vector<char> r5_code_mask(const xr_string& src)
 class R5_ShimSource
 {
 public:
-    explicit R5_ShimSource(xr_string& s) : text(s), m_valid(false) {}
+    explicit R5_ShimSource(xr_string& s) : text(s), m_valid(false)
+    {
+    }
     xr_string& text;
 
     const xr_vector<char>& code()
@@ -106,7 +108,10 @@ public:
         return m_mask;
     }
     // Call after every edit of `text`. Any reference returned by code() is stale.
-    void changed() { m_valid = false; }
+    void changed()
+    {
+        m_valid = false;
+    }
 
 private:
     xr_vector<char> m_mask;
@@ -224,7 +229,10 @@ static size_t r5_apply_edits(xr_string& src, xr_vector<R5_Edit>& edits)
     if (edits.empty())
         return 0;
     std::stable_sort(edits.begin(), edits.end(),
-        [](const R5_Edit& a, const R5_Edit& b) { return a.begin < b.begin; });
+                     [](const R5_Edit& a, const R5_Edit& b)
+                     {
+                         return a.begin < b.begin;
+                     });
 
     xr_string out;
     out.reserve(src.size() + 64);
@@ -290,7 +298,7 @@ static bool r5_expr_needs_parens(const xr_string& src, const xr_vector<char>& co
         else if (c == ')' || c == ']' || c == '}')
             --depth;
         else if (depth == 0 && (c == '?' || c == ':' || c == '<' || c == '>' || c == '=' || c == '&' ||
-                                   c == '|' || c == '^'))
+                                c == '|' || c == '^'))
             return true;
     }
     return false;
@@ -314,8 +322,16 @@ static bool r5_components_all_int_literals(const xr_string& src, const xr_vector
                 continue;
             }
             const char c = src[i];
-            if (c == '(' || c == '[' || c == '{') { ++depth; continue; }
-            if (c == ')' || c == ']' || c == '}') { --depth; continue; }
+            if (c == '(' || c == '[' || c == '{')
+            {
+                ++depth;
+                continue;
+            }
+            if (c == ')' || c == ']' || c == '}')
+            {
+                --depth;
+                continue;
+            }
             if (!(c == ',' && depth == 0))
                 continue;
         }
@@ -689,51 +705,51 @@ struct R5_KnownStruct
 // Generated from the stock r3\common_iostructs.h: every v_/v2p_/p_ struct,
 // members outside SV_* that are in every #if branch (or outside any).
 static const R5_KnownStruct g_knownStructs[] =
-{
-    {"v_TL0uv_positiont", "COLOR0 POSITIONT0"},
-    {"v_TL0uv", "COLOR0 POSITION0"},
-    {"v2p_TL0uv", "COLOR0"},
-    {"p_TL0uv", "COLOR0"},
-    {"v_TL_positiont", "COLOR0 POSITIONT0 TEXCOORD0"},
-    {"v_TL", "COLOR0 POSITION0 TEXCOORD0"},
-    {"v2p_TL", "COLOR0 TEXCOORD0"},
-    {"p_TL", "COLOR0 TEXCOORD0"},
-    {"v_TL2uv", "COLOR0 POSITIONT0 TEXCOORD0 TEXCOORD1"},
-    {"v2p_TL2uv", "COLOR0 TEXCOORD0 TEXCOORD1"},
-    {"p_TL2uv", "COLOR0 TEXCOORD0 TEXCOORD1"},
-    {"v_postpr", "COLOR0 COLOR1 POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2"},
-    {"v2p_postpr", "COLOR0 COLOR1 TEXCOORD0 TEXCOORD1 TEXCOORD2"},
-    {"p_postpr", "COLOR0 COLOR1 TEXCOORD0 TEXCOORD1 TEXCOORD2"},
-    {"v_build", "POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3"},
-    {"v2p_build", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3"},
-    {"p_build", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3"},
-    {"v_filter", "POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6 TEXCOORD7"},
-    {"v2p_filter", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6 TEXCOORD7"},
-    {"p_filter", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6 TEXCOORD7"},
-    {"v_aa_AA", "POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6"},
-    {"v2p_aa_AA", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6"},
-    {"p_aa_AA", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6"},
-    {"p_aa_AA_sun", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5"},
-    {"v_dumb", "POSITION0"},
-    {"v2p_volume", "TEXCOORD0"},
-    {"p_volume", "TEXCOORD0"},
-    {"v_static", "BINORMAL0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
-    {"v_static_color", "BINORMAL0 COLOR0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
-    {"v2p_bumped", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4"},
-    {"p_bumped", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4"},
-    {"v2p_flat", "TEXCOORD0 TEXCOORD1 TEXCOORD2"},
-    {"p_flat", "TEXCOORD0 TEXCOORD1 TEXCOORD2"},
-    {"v_shadow_direct_aref", "POSITION0 TEXCOORD0"},
-    {"v_shadow_direct", "POSITION0"},
-    {"v2p_shadow_direct_aref", "TEXCOORD1"},
-    {"p_shadow_direct_aref", "TEXCOORD1"},
-    {"v_model", "BINORMAL0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
-    {"v_tree", "BINORMAL0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
-    {"v_detail", "POSITION0 TEXCOORD0"},
-    {"p_screen", "TEXCOORD0"},
-    {"v2p_screen", "TEXCOORD0"},
-    {"v_ssss", "POSITIONT0 TEXCOORD0"},
-    {"v2p_ssss", "TEXCOORD0"},
+    {
+        {"v_TL0uv_positiont", "COLOR0 POSITIONT0"},
+        {"v_TL0uv", "COLOR0 POSITION0"},
+        {"v2p_TL0uv", "COLOR0"},
+        {"p_TL0uv", "COLOR0"},
+        {"v_TL_positiont", "COLOR0 POSITIONT0 TEXCOORD0"},
+        {"v_TL", "COLOR0 POSITION0 TEXCOORD0"},
+        {"v2p_TL", "COLOR0 TEXCOORD0"},
+        {"p_TL", "COLOR0 TEXCOORD0"},
+        {"v_TL2uv", "COLOR0 POSITIONT0 TEXCOORD0 TEXCOORD1"},
+        {"v2p_TL2uv", "COLOR0 TEXCOORD0 TEXCOORD1"},
+        {"p_TL2uv", "COLOR0 TEXCOORD0 TEXCOORD1"},
+        {"v_postpr", "COLOR0 COLOR1 POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2"},
+        {"v2p_postpr", "COLOR0 COLOR1 TEXCOORD0 TEXCOORD1 TEXCOORD2"},
+        {"p_postpr", "COLOR0 COLOR1 TEXCOORD0 TEXCOORD1 TEXCOORD2"},
+        {"v_build", "POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3"},
+        {"v2p_build", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3"},
+        {"p_build", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3"},
+        {"v_filter", "POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6 TEXCOORD7"},
+        {"v2p_filter", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6 TEXCOORD7"},
+        {"p_filter", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6 TEXCOORD7"},
+        {"v_aa_AA", "POSITIONT0 TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6"},
+        {"v2p_aa_AA", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6"},
+        {"p_aa_AA", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5 TEXCOORD6"},
+        {"p_aa_AA_sun", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4 TEXCOORD5"},
+        {"v_dumb", "POSITION0"},
+        {"v2p_volume", "TEXCOORD0"},
+        {"p_volume", "TEXCOORD0"},
+        {"v_static", "BINORMAL0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
+        {"v_static_color", "BINORMAL0 COLOR0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
+        {"v2p_bumped", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4"},
+        {"p_bumped", "TEXCOORD0 TEXCOORD1 TEXCOORD2 TEXCOORD3 TEXCOORD4"},
+        {"v2p_flat", "TEXCOORD0 TEXCOORD1 TEXCOORD2"},
+        {"p_flat", "TEXCOORD0 TEXCOORD1 TEXCOORD2"},
+        {"v_shadow_direct_aref", "POSITION0 TEXCOORD0"},
+        {"v_shadow_direct", "POSITION0"},
+        {"v2p_shadow_direct_aref", "TEXCOORD1"},
+        {"p_shadow_direct_aref", "TEXCOORD1"},
+        {"v_model", "BINORMAL0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
+        {"v_tree", "BINORMAL0 NORMAL0 POSITION0 TANGENT0 TEXCOORD0"},
+        {"v_detail", "POSITION0 TEXCOORD0"},
+        {"p_screen", "TEXCOORD0"},
+        {"v2p_screen", "TEXCOORD0"},
+        {"v_ssss", "POSITIONT0 TEXCOORD0"},
+        {"v2p_ssss", "TEXCOORD0"},
 };
 
 static const char* r5_known_struct_semantics(const xr_string& type)
@@ -803,13 +819,13 @@ static bool r5_is_param_modifier(const xr_string& t)
 
 struct R5_EntryParam
 {
-    size_t begin = 0;              // [begin, end): the text between the separators
+    size_t begin = 0; // [begin, end): the text between the separators
     size_t end = 0;
     xr_string type;
     xr_string name;
-    xr_string semantic;            // normalised, empty when none / system value
+    xr_string semantic;               // normalised, empty when none / system value
     const char* structSems = nullptr; // known io struct: its semantic list
-    bool loose = false;            // scalar/vector input with a non-SV semantic
+    bool loose = false;               // scalar/vector input with a non-SV semantic
 };
 
 // Parses main(...)'s parameters. FALSE when the list is not something the rule
@@ -829,8 +845,16 @@ static bool r5_parse_entry_params(const xr_string& src, const xr_vector<char>& c
             const char c = src[i];
             if (c == '<')
                 return false; // InputPatch<..>, Texture2D<..>: not a loose-parameter entry
-            if (c == '(' || c == '[' || c == '{') { ++depth; continue; }
-            if (c == ')' || c == ']' || c == '}') { --depth; continue; }
+            if (c == '(' || c == '[' || c == '{')
+            {
+                ++depth;
+                continue;
+            }
+            if (c == ')' || c == ']' || c == '}')
+            {
+                --depth;
+                continue;
+            }
             if (!(c == ',' && depth == 0))
                 continue;
         }
@@ -850,8 +874,10 @@ static bool r5_parse_entry_params(const xr_string& src, const xr_vector<char>& c
             if (!r5_is_code(code, k))
                 continue;
             const char c = src[k];
-            if (c == '(' || c == '[' || c == '{') ++d;
-            else if (c == ')' || c == ']' || c == '}') --d;
+            if (c == '(' || c == '[' || c == '{')
+                ++d;
+            else if (c == ')' || c == ']' || c == '}')
+                --d;
             else if (c == ':' && d == 0)
             {
                 colon = k;
@@ -1052,9 +1078,9 @@ static bool apply_semantic_dedupe_once(R5_ShimSource& ss, LPCSTR entryPoint, xr_
             // erase the parameter plus one separating comma
             size_t eraseFrom = cand.begin, eraseTo = cand.end;
             if (i + 1 < params.size())
-                ++eraseTo;                    // trailing comma
+                ++eraseTo; // trailing comma
             else if (cand.begin > open + 1)
-                --eraseFrom;                  // leading comma (last parameter)
+                --eraseFrom; // leading comma (last parameter)
             src.erase(eraseFrom, eraseTo - eraseFrom);
             ss.changed();
             return true;
@@ -1128,7 +1154,8 @@ static bool r5_expr_is_pure(const xr_string& src, const xr_vector<char>& code, s
         if (c == '(')
         {
             size_t j = i;
-            while (j > begin && isspace((unsigned char)src[j - 1])) --j;
+            while (j > begin && isspace((unsigned char)src[j - 1]))
+                --j;
             if (j > begin)
             {
                 const char prev = src[j - 1];
@@ -1154,12 +1181,14 @@ static bool apply_strip_ps_target_at(R5_ShimSource& ss, size_t entryAt, size_t e
 
     // ": SV_Target" (optionally SV_Target0) straight after the parameter list
     size_t p = close + 1;
-    while (p < src.size() && isspace((unsigned char)src[p])) ++p;
+    while (p < src.size() && isspace((unsigned char)src[p]))
+        ++p;
     if (p >= src.size() || src[p] != ':')
         return false;
     const size_t colon = p;
     ++p;
-    while (p < src.size() && isspace((unsigned char)src[p])) ++p;
+    while (p < src.size() && isspace((unsigned char)src[p]))
+        ++p;
     static const char semantic[] = "SV_Target";
     if (src.compare(p, sizeof(semantic) - 1, semantic) != 0)
         return false;
@@ -1172,16 +1201,19 @@ static bool apply_strip_ps_target_at(R5_ShimSource& ss, size_t entryAt, size_t e
 
     // return type: the identifier right before the entry point
     size_t typeEnd = entryAt;
-    while (typeEnd > 0 && isspace((unsigned char)src[typeEnd - 1])) --typeEnd;
+    while (typeEnd > 0 && isspace((unsigned char)src[typeEnd - 1]))
+        --typeEnd;
     size_t typeStart = typeEnd;
-    while (typeStart > 0 && r5_is_ident_char(src[typeStart - 1])) --typeStart;
+    while (typeStart > 0 && r5_is_ident_char(src[typeStart - 1]))
+        --typeStart;
     const xr_string retType = src.substr(typeStart, typeEnd - typeStart);
     if (retType != "float4" && retType != "half4")
         return false;
 
     // function body: the next '{' must follow the semantic directly
     size_t bodyOpen = semanticEnd;
-    while (bodyOpen < src.size() && isspace((unsigned char)src[bodyOpen])) ++bodyOpen;
+    while (bodyOpen < src.size() && isspace((unsigned char)src[bodyOpen]))
+        ++bodyOpen;
     if (bodyOpen >= src.size() || src[bodyOpen] != '{')
         return false;
     int depth = 0;
@@ -1190,8 +1222,13 @@ static bool apply_strip_ps_target_at(R5_ShimSource& ss, size_t entryAt, size_t e
     {
         if (!r5_is_code(code, i))
             continue;
-        if (src[i] == '{') ++depth;
-        else if (src[i] == '}' && --depth == 0) { bodyClose = i; break; }
+        if (src[i] == '{')
+            ++depth;
+        else if (src[i] == '}' && --depth == 0)
+        {
+            bodyClose = i;
+            break;
+        }
     }
     if (bodyClose == xr_string::npos)
         return false;
@@ -1203,7 +1240,7 @@ static bool apply_strip_ps_target_at(R5_ShimSource& ss, size_t entryAt, size_t e
     rebuilt.reserve(src.size());
     rebuilt.append(src, 0, typeStart);
     rebuilt.append("void");
-    rebuilt.append(src, typeEnd, colon - typeEnd);   // whitespace + entry + parameter list
+    rebuilt.append(src, typeEnd, colon - typeEnd); // whitespace + entry + parameter list
     rebuilt.append(src, semanticEnd, bodyOpen - semanticEnd);
     size_t cursor = bodyOpen;
     u32 rewritten = 0;
@@ -1220,15 +1257,16 @@ static bool apply_strip_ps_target_at(R5_ShimSource& ss, size_t entryAt, size_t e
             continue;
         }
         size_t semi = end;
-        while (semi < bodyClose && !(r5_is_code(code, semi) && src[semi] == ';')) ++semi;
+        while (semi < bodyClose && !(r5_is_code(code, semi) && src[semi] == ';'))
+            ++semi;
         if (semi >= bodyClose)
             return false;
         if (!r5_expr_is_pure(src, code, end, semi))
         {
             if (R5_FIRST_TIME())
                 VK_SHIM_LOG(Error, MainAndDedicated, "VK Shim [%s]: depth-only caster PS return expression has a call/assignment/comment, "
-                    "SV_Target left in place (compiling untouched)",
-                    shaderName);
+                                                     "SV_Target left in place (compiling untouched)",
+                            shaderName);
             return false;
         }
         rebuilt.append(src, cursor, at - cursor);
@@ -1450,9 +1488,15 @@ static const char* r5_rwbuffer_format(const xr_string& elem)
         const char* type;
         const char* format;
     } map[] = {
-        {"uint", "r32ui"},   {"int", "r32i"},   {"float", "r32f"},
-        {"uint2", "rg32ui"}, {"int2", "rg32i"}, {"float2", "rg32f"},
-        {"uint4", "rgba32ui"}, {"int4", "rgba32i"}, {"float4", "rgba32f"},
+        {"uint", "r32ui"},
+        {"int", "r32i"},
+        {"float", "r32f"},
+        {"uint2", "rg32ui"},
+        {"int2", "rg32i"},
+        {"float2", "rg32f"},
+        {"uint4", "rgba32ui"},
+        {"int4", "rgba32i"},
+        {"float4", "rgba32f"},
     };
     for (const auto& m : map)
         if (elem == m.type)
@@ -1464,7 +1508,7 @@ static const char* r5_rwbuffer_format(const xr_string& elem)
 static bool r5_is_decl_modifier(const xr_string& w)
 {
     return w == "globallycoherent" || w == "reordercoherent" || w == "extern" || w == "static" || w == "uniform" ||
-        w == "const" || w == "volatile" || w == "precise";
+           w == "const" || w == "volatile" || w == "precise";
 }
 
 // TRUE when `p` sits on a preprocessor directive's line (continuations included).
@@ -1678,7 +1722,7 @@ static bool r5_is_hlsl_type_word(const char* w, size_t len)
     else if (base >= 1 && w[base - 1] >= '1' && w[base - 1] <= '4')
         base -= 1;
     static const char* const k_types[] = {"bool", "int", "uint", "dword", "half", "float", "double",
-        "min16float", "min10float", "min16int", "min12int", "min16uint"};
+                                          "min16float", "min10float", "min16int", "min12int", "min16uint"};
     for (const char* t : k_types)
         if (strlen(t) == base && memcmp(w, t, base) == 0)
             return true;
@@ -1764,7 +1808,7 @@ static size_t apply_atan2_fxc(R5_ShimSource& ss)
 
     // The helper goes first in the file, after a UTF-8 BOM (DXC only honours one at offset 0).
     const bool bom = src.size() >= 3 && (unsigned char)src[0] == 0xEF && (unsigned char)src[1] == 0xBB &&
-        (unsigned char)src[2] == 0xBF;
+                     (unsigned char)src[2] == 0xBF;
     R5_Edit helper;
     helper.begin = helper.end = bom ? 3 : 0;
     helper.text = r5_atan2_helper;
@@ -1837,7 +1881,7 @@ bool CShaderShimVK::Apply(LPCSTR shaderName, LPCSTR source, UINT sourceLen, bool
             static volatile LONG s_reported_dedupe = 0;
             if (VK_SHIM_VERBOSE() || 0 == ::InterlockedExchange(&s_reported_dedupe, 1))
                 VK_SHIM_LOG(Info, MainAndDedicated, "VK Shim [%s]: dropped unused duplicate entry parameter(s) '%s' (semantic %s)", shaderName,
-                    names.c_str(), semantics.c_str());
+                            names.c_str(), semantics.c_str());
         }
     }
 

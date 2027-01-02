@@ -11,9 +11,9 @@
 // parameters.
 #pragma once
 
-#include "../../xrEngine/Render.h" // IRender_Sector, IRender_Portal
+#include "../../xrEngine/Render.h"    // IRender_Sector, IRender_Portal
 #include "../../xrCore/xr_delegate.h" // SectorVisitor
-#include "../../xrCDB/Frustum.h" // CFrustum by value: R5_SectorFrustums below
+#include "../../xrCDB/Frustum.h"      // CFrustum by value: R5_SectorFrustums below
 
 class dxRender_Visual;
 class CSector_R5;
@@ -25,35 +25,47 @@ class CSector_R5;
 class CPortal_R5 : public IRender_Portal
 {
 public:
-	xr_vector<Fvector> poly;
-	Fsphere sphere;
-	Fplane plane;
-	CSector_R5* front = nullptr;
-	CSector_R5* back = nullptr;
+    xr_vector<Fvector> poly;
+    Fsphere sphere;
+    Fplane plane;
+    CSector_R5* front = nullptr;
+    CSector_R5* back = nullptr;
 
-	void Setup(const Fvector* V, u32 vcnt, CSector_R5* sec_front, CSector_R5* sec_back);
+    void Setup(const Fvector* V, u32 vcnt, CSector_R5* sec_front, CSector_R5* sec_back);
 
-		// Shared CPortal::getSectorFacing: the side of the portal plane P sits on decides which
-		// sector a ray crossing this portal entered. front/back are Setup's sec_front/sec_back 1:1
-		// (shared CPortal's pFace/pBack), so the classify() sign convention carries over.
-	CSector_R5* getSectorFacing(const Fvector& P) const { return plane.classify(P) > 0.f ? front : back; }
+    // Shared CPortal::getSectorFacing: the side of the portal plane P sits on decides which
+    // sector a ray crossing this portal entered. front/back are Setup's sec_front/sec_back 1:1
+    // (shared CPortal's pFace/pBack), so the classify() sign convention carries over.
+    CSector_R5* getSectorFacing(const Fvector& P) const
+    {
+        return plane.classify(P) > 0.f ? front : back;
+    }
 
-		// Same plane classify as getSectorFacing but the OPPOSITE side: the sector a query point
-		// at V is looking THROUGH this portal into. V is the walk's apex (light position for a
-		// shadow-caster gather, camera position for a view walk).
-	CSector_R5* getSectorBack(const Fvector& V) const { return plane.classify(V) > 0.f ? back : front; }
+    // Same plane classify as getSectorFacing but the OPPOSITE side: the sector a query point
+    // at V is looking THROUGH this portal into. V is the walk's apex (light position for a
+    // shadow-caster gather, camera position for a view walk).
+    CSector_R5* getSectorBack(const Fvector& V) const
+    {
+        return plane.classify(V) > 0.f ? back : front;
+    }
 
-	// Unsigned plane distance, used only by TraverseSectors' near-camera
-	// fine-classify gate.
-	float distance(const Fvector& V) const { return _abs(plane.classify(V)); }
+    // Unsigned plane distance, used only by TraverseSectors' near-camera
+    // fine-classify gate.
+    float distance(const Fvector& V) const
+    {
+        return _abs(plane.classify(V));
+    }
 
-		// Structural adjacency: the side of this portal opposite `pFrom`. pFrom is always one of
-		// front/back (a portal appears only in the portal lists of sectors it borders), so no
-		// geometry test is needed. TraverseSectors uses it ONLY when the portal's bounding sphere
-		// contains Device.vCameraPosition_saved AND the camera is within VIEWPORT_NEAR+EPS_L of
-		// the portal plane (the player standing in the doorway); every other step uses
-		// getSectorBack.
-	CSector_R5* getSector(CSector_R5* pFrom) const { return pFrom == front ? back : front; }
+    // Structural adjacency: the side of this portal opposite `pFrom`. pFrom is always one of
+    // front/back (a portal appears only in the portal lists of sectors it borders), so no
+    // geometry test is needed. TraverseSectors uses it ONLY when the portal's bounding sphere
+    // contains Device.vCameraPosition_saved AND the camera is within VIEWPORT_NEAR+EPS_L of
+    // the portal plane (the player standing in the doorway); every other step uses
+    // getSectorBack.
+    CSector_R5* getSector(CSector_R5* pFrom) const
+    {
+        return pFrom == front ? back : front;
+    }
 };
 
 // One loaded sector: the portals bounding it and its root visual (whole-sector geometry). A
@@ -62,18 +74,18 @@ public:
 class CSector_R5 : public IRender_Sector
 {
 public:
-	xr_vector<CPortal_R5*> portals;
-	dxRender_Visual* root = nullptr;
-		//	Dense index into CRender::m_sectors (0..size-1), assigned by LoadSectors. Keys
-		//	R5_SectorFrustums and the traverse's visited-sector table.
-	u32 id = 0;
-		//	First slot of this sector's run in the traverse's flat visited-portal table: slot
-		//	portal_slot_base + i is "portals[i] already recursed through from this sector". Prefix
-		//	sum of the earlier sectors' portal counts, assigned by LoadSectors once every sector's
-		//	portal list is loaded.
-	u32 portal_slot_base = 0;
+    xr_vector<CPortal_R5*> portals;
+    dxRender_Visual* root = nullptr;
+    //	Dense index into CRender::m_sectors (0..size-1), assigned by LoadSectors. Keys
+    //	R5_SectorFrustums and the traverse's visited-sector table.
+    u32 id = 0;
+    //	First slot of this sector's run in the traverse's flat visited-portal table: slot
+    //	portal_slot_base + i is "portals[i] already recursed through from this sector". Prefix
+    //	sum of the earlier sectors' portal counts, assigned by LoadSectors once every sector's
+    //	portal list is loaded.
+    u32 portal_slot_base = 0;
 
-	void load(IReader& fs);
+    void load(IReader& fs);
 };
 
 // R4's CDSGraphManager::m_sector_frustums made dense: per-sector list of the clipped portal
@@ -84,43 +96,46 @@ public:
 // between concurrently running walks.
 struct R5_SectorFrustums
 {
-	xr_vector<xr_vector<CFrustum>> by_sector; // sized to the level's sector count
-	xr_vector<u32> reached_ids;
-		// TraverseSectors' bookkeeping, kept here so a reused instance makes the walk
-		// allocation-free: done_portal[slot] != 0 marks a (sector, portal) pair already recursed
-		// through (R4's per-sector visited-portal guard); touched_done lists the set slots so
-		// reset() clears O(touched). Sector-level "seen" needs no table: a sector is seen exactly
-		// when its by_sector list is non-empty.
-	xr_vector<u8> done_portal;
-	xr_vector<u32> touched_done;
+    xr_vector<xr_vector<CFrustum>> by_sector; // sized to the level's sector count
+    xr_vector<u32> reached_ids;
+    // TraverseSectors' bookkeeping, kept here so a reused instance makes the walk
+    // allocation-free: done_portal[slot] != 0 marks a (sector, portal) pair already recursed
+    // through (R4's per-sector visited-portal guard); touched_done lists the set slots so
+    // reset() clears O(touched). Sector-level "seen" needs no table: a sector is seen exactly
+    // when its by_sector list is non-empty.
+    xr_vector<u8> done_portal;
+    xr_vector<u32> touched_done;
 
-	// Clears only the slots the previous walk touched. A changed sector count
-	// (level load/unload) rebuilds the table.
-	void reset(size_t sector_count)
-	{
-		if (by_sector.size() != sector_count)
-		{
-			by_sector.clear();
-			by_sector.resize(sector_count);
-		}
-		else
-		{
-			for (u32 id : reached_ids)
-				by_sector[id].clear();
-		}
-		reached_ids.clear();
-		for (u32 slot : touched_done)
-			if (slot < done_portal.size()) // table may have been rebuilt for a new level
-				done_portal[slot] = 0;
-		touched_done.clear();
-	}
+    // Clears only the slots the previous walk touched. A changed sector count
+    // (level load/unload) rebuilds the table.
+    void reset(size_t sector_count)
+    {
+        if (by_sector.size() != sector_count)
+        {
+            by_sector.clear();
+            by_sector.resize(sector_count);
+        }
+        else
+        {
+            for (u32 id : reached_ids)
+                by_sector[id].clear();
+        }
+        reached_ids.clear();
+        for (u32 slot : touched_done)
+            if (slot < done_portal.size()) // table may have been rebuilt for a new level
+                done_portal[slot] = 0;
+        touched_done.clear();
+    }
 
-	bool is_reached(u32 id) const { return id < by_sector.size() && !by_sector[id].empty(); }
-	bool is_reached(const CSector_R5* s) const;
-	// nullptr when the sector was not reached (or s is null).
-	const xr_vector<CFrustum>* frustums_of(const CSector_R5* s) const;
-	// One push per traverse entry, repeat entries included (R4 semantics).
-	void push(const CSector_R5* s, const CFrustum& F);
+    bool is_reached(u32 id) const
+    {
+        return id < by_sector.size() && !by_sector[id].empty();
+    }
+    bool is_reached(const CSector_R5* s) const;
+    // nullptr when the sector was not reached (or s is null).
+    const xr_vector<CFrustum>* frustums_of(const CSector_R5* s) const;
+    // One push per traverse entry, repeat entries included (R4 semantics).
+    void push(const CSector_R5* s, const CFrustum& F);
 };
 
 // The collector every reachable-sector query below reports through. xr_delegate is this
@@ -137,9 +152,9 @@ using SectorVisitor = xr_delegate<void(CSector_R5*)>;
 // TQ_HOM|TQ_SSA|TQ_FADE.
 enum
 {
-	TQ_HOM = (1 << 0),
-	TQ_SSA = (1 << 1),
-	TQ_FADE = (1 << 2), // portal fade-quad stash: reached only through the SSA-band arm, and only produces output when out_faded is non-null - the debug-overlay "always fade" arm is decided by rsDrawPortals alone, independent of this bit
+    TQ_HOM = (1 << 0),
+    TQ_SSA = (1 << 1),
+    TQ_FADE = (1 << 2), // portal fade-quad stash: reached only through the SSA-band arm, and only produces output when out_faded is non-null - the debug-overlay "always fade" arm is decided by rsDrawPortals alone, independent of this bit
 };
 
 // One portal collected for the fade-quad draw. TraverseSectors applies R4's HOM.visible gate
@@ -147,8 +162,8 @@ enum
 // here already passed it.
 struct FadedPortal
 {
-	CPortal_R5* portal;
-	float ssa;
+    CPortal_R5* portal;
+    float ssa;
 };
 
 // Diagnostic counters for one traverse call: a handful of lightweight counters rather than
@@ -159,18 +174,18 @@ struct FadedPortal
 // reject (considered > 0, clipped > 0, every clip fails).
 struct SectorTraverseStats
 {
-	u32 sectors_visited = 0; // distinct sectors reached (== TraverseSectors' output-set size)
-	u32 portals_clipped = 0; // portals that reached the ClipPoly test (pass or fail)
-	u32 max_depth = 0; // deepest recursion level reached (seed = 0)
-	u32 portals_considered = 0; // portal-loop iterations across every visited sector, done-portals skipped
-	u32 portals_rejected_sphere = 0; // failed testSphere_dirty before target selection
-	u32 portals_rejected_target = 0; // passed the sphere test but target was null/sector/state.start
-	// Portal SSA/fade/HOM gates:
-	u32 portals_fade_full = 0; // took the "always fade" branch (TQ_FADE set, or the rsDrawPortals debug flag) - ssa=1.0 stash, no SSA test run at all
-	u32 portals_ssa_rejected = 0; // TQ_SSA branch only: ssa < r_ssaDISCARD, portal dropped outright
-	u32 portals_ssa_faded = 0; // TQ_SSA|TQ_FADE branch: r_ssaLOD_B <= ssa < r_ssaLOD_A, stashed for the fade draw (may still recurse if ssa >= r_ssaLOD_B)
-	u32 portals_rejected_ssa_band = 0; // TQ_SSA|TQ_FADE branch: ssa < r_ssaLOD_B after the fade stash, recursion stops here
-	u32 portals_rejected_hom = 0; // TQ_HOM set and the clipped polygon failed HOM.visible - recursion stops here
+    u32 sectors_visited = 0;         // distinct sectors reached (== TraverseSectors' output-set size)
+    u32 portals_clipped = 0;         // portals that reached the ClipPoly test (pass or fail)
+    u32 max_depth = 0;               // deepest recursion level reached (seed = 0)
+    u32 portals_considered = 0;      // portal-loop iterations across every visited sector, done-portals skipped
+    u32 portals_rejected_sphere = 0; // failed testSphere_dirty before target selection
+    u32 portals_rejected_target = 0; // passed the sphere test but target was null/sector/state.start
+    // Portal SSA/fade/HOM gates:
+    u32 portals_fade_full = 0;         // took the "always fade" branch (TQ_FADE set, or the rsDrawPortals debug flag) - ssa=1.0 stash, no SSA test run at all
+    u32 portals_ssa_rejected = 0;      // TQ_SSA branch only: ssa < r_ssaDISCARD, portal dropped outright
+    u32 portals_ssa_faded = 0;         // TQ_SSA|TQ_FADE branch: r_ssaLOD_B <= ssa < r_ssaLOD_A, stashed for the fade draw (may still recurse if ssa >= r_ssaLOD_B)
+    u32 portals_rejected_ssa_band = 0; // TQ_SSA|TQ_FADE branch: ssa < r_ssaLOD_B after the fade stash, recursion stops here
+    u32 portals_rejected_hom = 0;      // TQ_HOM set and the clipped polygon failed HOM.visible - recursion stops here
 };
 
 // Portal-clipped frustum recursion, the R5-native replacement for shared CSector::traverse.
@@ -218,10 +233,10 @@ struct SectorTraverseStats
 // each with its own R5_SectorFrustums/stats. The camera walk (HOM/fade side channels) stays on
 // the render thread.
 void TraverseSectors(CSector_R5* seed, const CFrustum& frustum, const Fvector& vBase,
-                      const Fmatrix& mFullXFORM, const SectorVisitor& visit,
-                      SectorTraverseStats* stats, u32 options,
-                      xr_vector<FadedPortal>* out_faded,
-                      R5_SectorFrustums* out_frustums);
+                     const Fmatrix& mFullXFORM, const SectorVisitor& visit,
+                     SectorTraverseStats* stats, u32 options,
+                     xr_vector<FadedPortal>* out_faded,
+                     R5_SectorFrustums* out_frustums);
 
 // Diagnostic per-seed sample + aggregate throttled report for one finished TraverseSectors
 // call, kept out of the walk so TraverseSectors stays free of shared mutable state. Render

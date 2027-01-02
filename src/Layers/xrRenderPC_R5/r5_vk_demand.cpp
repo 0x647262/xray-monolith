@@ -35,101 +35,101 @@ extern float g_fSCREEN_output;
 
 namespace
 {
-	// Walks `pass`'s texture list and stamps every non-null CTexture. `pixels` is in final units, computed
-	// once by the caller.
-	void touch_pass_pixels(SPass* pass, float pixels, u32 flags)
-	{
-		if (!pass)
-			return;
-		STextureList* T = pass->T._get();
-		if (!T || T->empty())
-			return;
+    // Walks `pass`'s texture list and stamps every non-null CTexture. `pixels` is in final units, computed
+    // once by the caller.
+    void touch_pass_pixels(SPass* pass, float pixels, u32 flags)
+    {
+        if (!pass)
+            return;
+        STextureList* T = pass->T._get();
+        if (!T || T->empty())
+            return;
 
-		const u32 frame = Device.dwFrame;
-		for (auto& stage_and_tex : *T)
-		{
-			CTexture* tex = stage_and_tex.second._get();
-			if (!tex)
-				continue;
-			if (tex->vk_demand_frame != frame)
-			{
-				// First touch this frame: last frame's max must not carry over, or a texture that stopped
-				// being drawn would keep reporting a stale large size.
-				tex->vk_demand_frame = frame;
-				tex->vk_projected_pixels_max = pixels;
-				tex->vk_demand_flags = flags;
-			}
-			else
-			{
-				if (pixels > tex->vk_projected_pixels_max)
-					tex->vk_projected_pixels_max = pixels;
-				tex->vk_demand_flags |= flags;
-			}
-		}
-	}
+        const u32 frame = Device.dwFrame;
+        for (auto& stage_and_tex : *T)
+        {
+            CTexture* tex = stage_and_tex.second._get();
+            if (!tex)
+                continue;
+            if (tex->vk_demand_frame != frame)
+            {
+                // First touch this frame: last frame's max must not carry over, or a texture that stopped
+                // being drawn would keep reporting a stale large size.
+                tex->vk_demand_frame = frame;
+                tex->vk_projected_pixels_max = pixels;
+                tex->vk_demand_flags = flags;
+            }
+            else
+            {
+                if (pixels > tex->vk_projected_pixels_max)
+                    tex->vk_projected_pixels_max = pixels;
+                tex->vk_demand_flags |= flags;
+            }
+        }
+    }
 
-	// Demand coverage census: per path, whether touch calls keep arriving every frame the path is active.
-	// It catches a draw path that stops calling r5_vk_demand_touch_pass/_element0 (a call site added
-	// without one, or lost in a merge) while its textures stay on screen: the controller would then see no
-	// demand signal for a visible texture and treat it as maximally demotable. One counter per
-	// EVkDemandPath, bumped once per touch call (not per texture). The current-frame array is snapshotted
-	// and reset on a frame boundary and the last closed frame prints at most once a second.
-	u32 s_path_counts[size_t(EVkDemandPath::Count)] = {};
-	u32 s_path_counts_closed[size_t(EVkDemandPath::Count)] = {};
-	u32 s_census_frame = 0xffffffffu;
+    // Demand coverage census: per path, whether touch calls keep arriving every frame the path is active.
+    // It catches a draw path that stops calling r5_vk_demand_touch_pass/_element0 (a call site added
+    // without one, or lost in a merge) while its textures stay on screen: the controller would then see no
+    // demand signal for a visible texture and treat it as maximally demotable. One counter per
+    // EVkDemandPath, bumped once per touch call (not per texture). The current-frame array is snapshotted
+    // and reset on a frame boundary and the last closed frame prints at most once a second.
+    u32 s_path_counts[size_t(EVkDemandPath::Count)] = {};
+    u32 s_path_counts_closed[size_t(EVkDemandPath::Count)] = {};
+    u32 s_census_frame = 0xffffffffu;
 
-	void census_note(EVkDemandPath path)
-	{
-		if (Device.dwFrame != s_census_frame)
-		{
-			memcpy(s_path_counts_closed, s_path_counts, sizeof(s_path_counts));
-			memset(s_path_counts, 0, sizeof(s_path_counts));
-			s_census_frame = Device.dwFrame;
+    void census_note(EVkDemandPath path)
+    {
+        if (Device.dwFrame != s_census_frame)
+        {
+            memcpy(s_path_counts_closed, s_path_counts, sizeof(s_path_counts));
+            memset(s_path_counts, 0, sizeof(s_path_counts));
+            s_census_frame = Device.dwFrame;
 
-			static u32 s_census_next = 0;
-			if (Device.dwTimeGlobal >= s_census_next)
-			{
-				s_census_next = Device.dwTimeGlobal + 1000;
-				RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-				    "VK demand coverage: static %u | dynamic %u | particles %u | smap_static %u | "
-				    "smap_tsh %u | distort %u | water %u | emissive %u | forward %u | scope_hud %u | "
-				    "details %u | lods %u",
-				    s_path_counts_closed[size_t(EVkDemandPath::Static)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Dynamic)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Particles)],
-				    s_path_counts_closed[size_t(EVkDemandPath::SmapStatic)],
-				    s_path_counts_closed[size_t(EVkDemandPath::SmapCasterTsh)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Distort)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Water)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Emissive)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Forward)],
-				    s_path_counts_closed[size_t(EVkDemandPath::ScopeHud)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Details)],
-				    s_path_counts_closed[size_t(EVkDemandPath::Lods)]);
-			}
-		}
-		++s_path_counts[size_t(path)];
-	}
+            static u32 s_census_next = 0;
+            if (Device.dwTimeGlobal >= s_census_next)
+            {
+                s_census_next = Device.dwTimeGlobal + 1000;
+                RendererLog(ELogCategory::Stats, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
+                            "VK demand coverage: static %u | dynamic %u | particles %u | smap_static %u | "
+                            "smap_tsh %u | distort %u | water %u | emissive %u | forward %u | scope_hud %u | "
+                            "details %u | lods %u",
+                            s_path_counts_closed[size_t(EVkDemandPath::Static)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Dynamic)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Particles)],
+                            s_path_counts_closed[size_t(EVkDemandPath::SmapStatic)],
+                            s_path_counts_closed[size_t(EVkDemandPath::SmapCasterTsh)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Distort)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Water)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Emissive)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Forward)],
+                            s_path_counts_closed[size_t(EVkDemandPath::ScopeHud)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Details)],
+                            s_path_counts_closed[size_t(EVkDemandPath::Lods)]);
+            }
+        }
+        ++s_path_counts[size_t(path)];
+    }
 }
 
 void r5_vk_demand_touch_pass(SPass* pass, float ssa, u32 flags, EVkDemandPath path)
 {
-	if (!pass)
-		return;
+    if (!pass)
+        return;
 
-	//	Telemetry only (coverage counters and a DedicatedOnly log line, dropped unless -dxdebug or -vkdebug);
-	//	nothing below reads it.
-	if (RenderDebug::Enabled())
-		census_note(path);
+    //	Telemetry only (coverage counters and a DedicatedOnly log line, dropped unless -dxdebug or -vkdebug);
+    //	nothing below reads it.
+    if (RenderDebug::Enabled())
+        census_note(path);
 
-	const float pixels = _sqrt((ssa > 0.f ? ssa : 0.f) * g_fSCREEN_output);
+    const float pixels = _sqrt((ssa > 0.f ? ssa : 0.f) * g_fSCREEN_output);
 
-	touch_pass_pixels(pass, pixels, flags);
+    touch_pass_pixels(pass, pixels, flags);
 }
 
 void r5_vk_demand_touch_element0(ShaderElement* E, float ssa, u32 flags, EVkDemandPath path)
 {
-	if (!E || E->passes.empty())
-		return;
-	r5_vk_demand_touch_pass(E->passes[0]._get(), ssa, flags, path);
+    if (!E || E->passes.empty())
+        return;
+    r5_vk_demand_touch_pass(E->passes[0]._get(), ssa, flags, path);
 }

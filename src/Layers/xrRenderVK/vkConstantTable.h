@@ -17,13 +17,26 @@ inline bool r5_vk_stage_from_dest(u32 stageFlag, R5_VK_StageOrdinal& outStage)
 {
     switch (stageFlag & 0xFF)
     {
-    case RC_dest_pixel:    outStage = R5_VK_STAGE_PIXEL; return true;
-    case RC_dest_vertex:   outStage = R5_VK_STAGE_VERTEX; return true;
-    case RC_dest_geometry: outStage = R5_VK_STAGE_GEOMETRY; return true;
-    case RC_dest_hull:     outStage = R5_VK_STAGE_HULL; return true;
-    case RC_dest_domain:   outStage = R5_VK_STAGE_DOMAIN; return true;
-    case RC_dest_compute:  outStage = R5_VK_STAGE_COMPUTE; return true;
-    default: return false;
+    case RC_dest_pixel:
+        outStage = R5_VK_STAGE_PIXEL;
+        return true;
+    case RC_dest_vertex:
+        outStage = R5_VK_STAGE_VERTEX;
+        return true;
+    case RC_dest_geometry:
+        outStage = R5_VK_STAGE_GEOMETRY;
+        return true;
+    case RC_dest_hull:
+        outStage = R5_VK_STAGE_HULL;
+        return true;
+    case RC_dest_domain:
+        outStage = R5_VK_STAGE_DOMAIN;
+        return true;
+    case RC_dest_compute:
+        outStage = R5_VK_STAGE_COMPUTE;
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -32,13 +45,20 @@ inline u32 r5_vk_b_base(u32 cb_type)
 {
     switch (cb_type)
     {
-    case CB_BufferVertexShader:   return r5_vk_b_binding_base(R5_VK_STAGE_VERTEX);
-    case CB_BufferPixelShader:    return r5_vk_b_binding_base(R5_VK_STAGE_PIXEL);
-    case CB_BufferGeometryShader: return r5_vk_b_binding_base(R5_VK_STAGE_GEOMETRY);
-    case CB_BufferHullShader:     return r5_vk_b_binding_base(R5_VK_STAGE_HULL);
-    case CB_BufferDomainShader:   return r5_vk_b_binding_base(R5_VK_STAGE_DOMAIN);
-    case CB_BufferComputeShader:  return r5_vk_b_binding_base(R5_VK_STAGE_COMPUTE);
-    default:                      return R5_VK_SHIFT_B;
+    case CB_BufferVertexShader:
+        return r5_vk_b_binding_base(R5_VK_STAGE_VERTEX);
+    case CB_BufferPixelShader:
+        return r5_vk_b_binding_base(R5_VK_STAGE_PIXEL);
+    case CB_BufferGeometryShader:
+        return r5_vk_b_binding_base(R5_VK_STAGE_GEOMETRY);
+    case CB_BufferHullShader:
+        return r5_vk_b_binding_base(R5_VK_STAGE_HULL);
+    case CB_BufferDomainShader:
+        return r5_vk_b_binding_base(R5_VK_STAGE_DOMAIN);
+    case CB_BufferComputeShader:
+        return r5_vk_b_binding_base(R5_VK_STAGE_COMPUTE);
+    default:
+        return R5_VK_SHIFT_B;
     }
 }
 
@@ -81,12 +101,11 @@ static_assert(R5_RST_INDEX_LIMIT <= 65535, "engine resource index must fit R_con
 
 constexpr u32 r5_vk_stage_resource_index_base(R5_VK_StageOrdinal stage)
 {
-    return stage == R5_VK_STAGE_PIXEL ? R5_RST_PIXEL :
-           stage == R5_VK_STAGE_VERTEX ? R5_RST_VERTEX :
-           stage == R5_VK_STAGE_GEOMETRY ? R5_RST_GEOMETRY :
-           stage == R5_VK_STAGE_HULL ? R5_RST_HULL :
-           stage == R5_VK_STAGE_DOMAIN ? R5_RST_DOMAIN :
-                                             R5_RST_COMPUTE;
+    return stage == R5_VK_STAGE_PIXEL ? R5_RST_PIXEL : stage == R5_VK_STAGE_VERTEX ? R5_RST_VERTEX
+                                                   : stage == R5_VK_STAGE_GEOMETRY ? R5_RST_GEOMETRY
+                                                   : stage == R5_VK_STAGE_HULL     ? R5_RST_HULL
+                                                   : stage == R5_VK_STAGE_DOMAIN   ? R5_RST_DOMAIN
+                                                                                   : R5_RST_COMPUTE;
 }
 
 constexpr u32 r5_vk_resource_class_index_base(R5_VK_ResourceClass resourceClass)
@@ -113,14 +132,20 @@ inline bool r5_vk_resource_index_is_uav(u32 index)
 inline bool r5_vk_resource_index_decompose(u32 index, R5_VK_StageOrdinal& outStage, u32& outSlot)
 {
     const u32 staged = index - r5_vk_resource_class_index_base(
-        r5_vk_resource_index_is_uav(index) ? R5_VK_RESOURCE_UAV : R5_VK_RESOURCE_TEXTURE);
+                                   r5_vk_resource_index_is_uav(index) ? R5_VK_RESOURCE_UAV : R5_VK_RESOURCE_TEXTURE);
 
-    if (staged >= R5_RST_COMPUTE) outStage = R5_VK_STAGE_COMPUTE;
-    else if (staged >= R5_RST_DOMAIN) outStage = R5_VK_STAGE_DOMAIN;
-    else if (staged >= R5_RST_HULL) outStage = R5_VK_STAGE_HULL;
-    else if (staged >= R5_RST_GEOMETRY) outStage = R5_VK_STAGE_GEOMETRY;
-    else if (staged >= R5_RST_VERTEX) outStage = R5_VK_STAGE_VERTEX;
-    else outStage = R5_VK_STAGE_PIXEL;
+    if (staged >= R5_RST_COMPUTE)
+        outStage = R5_VK_STAGE_COMPUTE;
+    else if (staged >= R5_RST_DOMAIN)
+        outStage = R5_VK_STAGE_DOMAIN;
+    else if (staged >= R5_RST_HULL)
+        outStage = R5_VK_STAGE_HULL;
+    else if (staged >= R5_RST_GEOMETRY)
+        outStage = R5_VK_STAGE_GEOMETRY;
+    else if (staged >= R5_RST_VERTEX)
+        outStage = R5_VK_STAGE_VERTEX;
+    else
+        outStage = R5_VK_STAGE_PIXEL;
 
     outSlot = staged - r5_vk_stage_resource_index_base(outStage);
     return outSlot < R5_VK_RESOURCE_SLOT_COUNT;
@@ -177,19 +202,19 @@ constexpr u32 r5_vk_dim_buffer_elem(u16 vkDim)
 // ---------------------------------------------------------------------------
 struct VK_ResourceBinding
 {
-    shared_str  name;
-    u32         set = 0;
-    u32         binding = 0;        // shifted SPIR-V binding, as reflected
-    u16         index = u16(-1);    // engine resource index: class + stage + local slot
-    u16         type = u16(-1);     // RC_dx10texture, RC_sampler, RC_dx11UAV
-    u16         dim = 0;            // R_constant::VK_DIM_* or R5_VK_DIM_2D_ARRAY, for the view type; r5_vk_dim_buffer() for a buffer
+    shared_str name;
+    u32 set = 0;
+    u32 binding = 0;     // shifted SPIR-V binding, as reflected
+    u16 index = u16(-1); // engine resource index: class + stage + local slot
+    u16 type = u16(-1);  // RC_dx10texture, RC_sampler, RC_dx11UAV
+    u16 dim = 0;         // R_constant::VK_DIM_* or R5_VK_DIM_2D_ARRAY, for the view type; r5_vk_dim_buffer() for a buffer
     //	SpvReflectDescriptorType, numerically the VkDescriptorType: SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE,
     //	UNIFORM_TEXEL_BUFFER, STORAGE_TEXEL_BUFFER or STORAGE_BUFFER.
-    u32         desc_type = 0;
+    u32 desc_type = 0;
     //	OpTypeImage Image Format, storage images only. SpvImageFormatUnknown means the shader named no format,
     //	which is legal to read or write only on a device reporting shaderStorageImageReadWithoutFormat /
     //	shaderStorageImageWriteWithoutFormat.
-    u32         image_format = 0;   // SpvImageFormatUnknown
+    u32 image_format = 0; // SpvImageFormatUnknown
 };
 
 // ---------------------------------------------------------------------------
@@ -198,11 +223,11 @@ struct VK_ResourceBinding
 struct VK_ConstantMember
 {
     shared_str name;
-    u16        offset = 0;
-    u16        size = 0;
-    u16        type = u16(-1);      // RC_float, RC_int, RC_bool
-    u16        cls_type = u16(-1);  // RC_1x4, RC_4x4, etc.
-    u16        block = 0;           // b-register index of the owning cbuffer
+    u16 offset = 0;
+    u16 size = 0;
+    u16 type = u16(-1);     // RC_float, RC_int, RC_bool
+    u16 cls_type = u16(-1); // RC_1x4, RC_4x4, etc.
+    u16 block = 0;          // b-register index of the owning cbuffer
 };
 
 // ---------------------------------------------------------------------------
@@ -213,9 +238,9 @@ struct VK_ConstantMember
 struct VK_ConstantBlock
 {
     shared_str name;
-    u32 binding = 0;    // shifted SPIR-V binding, as reflected
-    u32 index = 0;      // b-register index = binding - r5_vk_b_base(stage)
-    u32 size = 0;       // DX-layout padded size
+    u32 binding = 0; // shifted SPIR-V binding, as reflected
+    u32 index = 0;   // b-register index = binding - r5_vk_b_base(stage)
+    u32 size = 0;    // DX-layout padded size
 };
 
 // ---------------------------------------------------------------------------
@@ -231,9 +256,9 @@ struct VK_StageReflection
     // vertex stage only: the first output (location 0) is TEXCOORD0 with at least two components, so
     // the shader bus object mask can sample the base texture with it (R4's SVS::bus_uv_first)
     bool uv_first = false;
-    u32 cbuffer_size = 0;   // size of $Globals (0 if the shader has none)
-        // pixel stage only: highest SV_Target slot + 1 (0 for other stages). r5_report_scope_mismatch compares it with
-        // the number of staged targets to catch a shader whose outputs do not match the scope.
+    u32 cbuffer_size = 0; // size of $Globals (0 if the shader has none)
+    // pixel stage only: highest SV_Target slot + 1 (0 for other stages). r5_report_scope_mismatch compares it with
+    // the number of staged targets to catch a shader whose outputs do not match the scope.
     u32 output_count = 0;
 };
 
@@ -263,15 +288,15 @@ R5_SpvModulePtr r5_spv_module_create(const void* spvData, size_t spvSize, SpvRef
 class VK_ConstantTable
 {
 public:
-        // Parse compiled SPIR-V bytecode. Populates the R_constant_table and fills optional per-stage reflection
-        // data; if outStage is non-null the raw member/resource lists are stored there (debug, caching,
-        // vertex-input construction).
-        //
-        // stageFlag: RC_dest_pixel, RC_dest_vertex, etc.
-        //
-        // FALSE refuses the module: the caller must destroy the shader module built from this SPIR-V and fail,
-        // never publish it. On FALSE the table is left as found (still sorted, no half-filled stage) and outStage is
-        // not written.
+    // Parse compiled SPIR-V bytecode. Populates the R_constant_table and fills optional per-stage reflection
+    // data; if outStage is non-null the raw member/resource lists are stored there (debug, caching,
+    // vertex-input construction).
+    //
+    // stageFlag: RC_dest_pixel, RC_dest_vertex, etc.
+    //
+    // FALSE refuses the module: the caller must destroy the shader module built from this SPIR-V and fail,
+    // never publish it. On FALSE the table is left as found (still sorted, no half-filled stage) and outStage is
+    // not written.
     static BOOL Parse(
         const void* spvData,
         u32 spvSize,
@@ -279,47 +304,47 @@ public:
         R_constant_table& table,
         VK_StageReflection* outStage = nullptr);
 
-        // Same as Parse over a module the caller already parsed from these exact bytes (no second
-        // spvReflectCreateShaderModule). The module is only read; the caller keeps ownership.
+    // Same as Parse over a module the caller already parsed from these exact bytes (no second
+    // spvReflectCreateShaderModule). The module is only read; the caller keeps ownership.
     static BOOL ParseModule(
         SpvReflectShaderModule& module,
         u32 stageFlag,
         R_constant_table& table,
         VK_StageReflection* outStage = nullptr);
 
-        // Warm-load hand-off from VK_ShaderCache::LoadPath: the module it parsed to validate a cache hit is parked
-        // here, per thread, so the Parse that follows on the same buffer (create_shader_vk: Load, then parse_vk, on
-        // one worker thread) reuses it. Parse consumes the slot on its next call: it uses the module only when the
-        // bytes it was given are identical to the module's own copy of the code (size + memcmp), and drops it
-        // otherwise, so a stale slot (another buffer reusing the freed address, a compile-path call) is never
-        // mistaken for the matching one. A null argument just clears the slot.
+    // Warm-load hand-off from VK_ShaderCache::LoadPath: the module it parsed to validate a cache hit is parked
+    // here, per thread, so the Parse that follows on the same buffer (create_shader_vk: Load, then parse_vk, on
+    // one worker thread) reuses it. Parse consumes the slot on its next call: it uses the module only when the
+    // bytes it was given are identical to the module's own copy of the code (size + memcmp), and drops it
+    // otherwise, so a stale slot (another buffer reusing the freed address, a compile-path call) is never
+    // mistaken for the matching one. A null argument just clears the slot.
     static void StashModule(R5_SpvModulePtr module);
 
-        // Rewrites a graphics-stage module to the graphics set numbering (r5_spv_remap_graphics_sets, vkSpvSetRemap.h)
-        // on a copy of the words: a sampler variable whose name is in the canonical table (r5_canon_sampler_binding)
-        // keeps set 0 and takes its table index as binding; every other (set 0, register-window binding) resource
-        // becomes (the per-draw set, same binding).
-        //
-        // Runs only on the way into vkCreateShaderModule (VK_HW::CreateShaderModule). The SPIR-V cached on disk and
-        // handed to Parse is the DXC output untouched, so the shader cache key is unaffected; reflection still
-        // numbers every resource in its register window (the index blenders and R5 passes bind by); the layout
-        // builder (vkPipeline.cpp) declares the reflected bindings in the sets this puts them in and drops the
-        // canonical samplers by name and graphics-ness, the facts this function keys on. Compute modules are never
-        // touched: a compute pipeline layout has one set.
+    // Rewrites a graphics-stage module to the graphics set numbering (r5_spv_remap_graphics_sets, vkSpvSetRemap.h)
+    // on a copy of the words: a sampler variable whose name is in the canonical table (r5_canon_sampler_binding)
+    // keeps set 0 and takes its table index as binding; every other (set 0, register-window binding) resource
+    // becomes (the per-draw set, same binding).
+    //
+    // Runs only on the way into vkCreateShaderModule (VK_HW::CreateShaderModule). The SPIR-V cached on disk and
+    // handed to Parse is the DXC output untouched, so the shader cache key is unaffected; reflection still
+    // numbers every resource in its register window (the index blenders and R5 passes bind by); the layout
+    // builder (vkPipeline.cpp) declares the reflected bindings in the sets this puts them in and drops the
+    // canonical samplers by name and graphics-ness, the facts this function keys on. Compute modules are never
+    // touched: a compute pipeline layout has one set.
     static R5_SetRemap RemapGraphicsSets(const void* spvData, size_t spvSize, xr_vector<u32>& out);
 
 private:
-        //	Both take stageFlag's resolved ordinal: Parse refuses a destination that names no stage before either runs.
-        //	FALSE from either refuses the whole module. The definitions state when.
+    //	Both take stageFlag's resolved ordinal: Parse refuses a destination that names no stage before either runs.
+    //	FALSE from either refuses the whole module. The definitions state when.
     static BOOL ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
-        R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
+                             R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
     static BOOL ParseResources(SpvReflectShaderModule& module,
-        R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
+                               R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table);
     static void ParseInputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
     static void ParseOutputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
     static void ParseVertexOutputs(SpvReflectShaderModule& module, VK_StageReflection& stage);
-        //	`name` decides unsigned integers: a uint member is RC_uint only for the shader bus's `bus_` lanes and
-        //	RC_int otherwise (dx10r_constants.cpp makes any other uint fatal; R5 accepts it as an int).
+    //	`name` decides unsigned integers: a uint member is RC_uint only for the shader bus's `bus_` lanes and
+    //	RC_int otherwise (dx10r_constants.cpp makes any other uint fatal; R5 accepts it as an int).
     static u16 MapSpvType(const SpvReflectTypeDescription& type, const char* name);
     static u16 MapSpvClass(SpvReflectNumericTraits numeric);
 };

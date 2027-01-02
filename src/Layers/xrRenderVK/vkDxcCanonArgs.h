@@ -22,15 +22,21 @@ constexpr bool r5_dxc_arg_eq(const wchar_t* a, const wchar_t* b)
 }
 
 inline constexpr const wchar_t* g_DxcCanonArgs[] =
-{
-    L"-spirv", L"-HV", L"2016", L"-fvk-use-dx-layout",
-    L"-fspv-reflect", L"-fspv-target-env=vulkan1.3", L"-Zpr", L"-O3",
+    {
+        L"-spirv",
+        L"-HV",
+        L"2016",
+        L"-fvk-use-dx-layout",
+        L"-fspv-reflect",
+        L"-fspv-target-env=vulkan1.3",
+        L"-Zpr",
+        L"-O3",
         // D3D's SV_Position.w is w; Vulkan's FragCoord.w is 1/w. This makes DXC emit OpFDiv 1.0, FragCoord.w so
         // pixel shaders read the D3D value (ssfx_glass refraction depth, laser beams).
-    L"-fvk-use-dx-position-w",
+        L"-fvk-use-dx-position-w",
         // Resource and cbuffer binding windows are stage-specific; Compile appends them once the target profile
         // fixes the stage ordinal.
-    L"-fvk-auto-shift-bindings",
+        L"-fvk-auto-shift-bindings",
         // Deliberately absent: -fvk-support-nonzero-base-instance. Without it SV_InstanceID is InstanceIndex, base
         // included, which the detail manager relies on to index one instance buffer by first instance.
 };
@@ -67,10 +73,10 @@ struct R5_VK_ShiftBinding
 
 inline void r5_vk_shift_bindings(R5_VK_StageOrdinal stage, R5_VK_ShiftBinding out[4])
 {
-    out[0] = { L"-fvk-t-shift", r5_vk_resource_binding_base(R5_VK_RESOURCE_TEXTURE, stage) };
-    out[1] = { L"-fvk-s-shift", r5_vk_resource_binding_base(R5_VK_RESOURCE_SAMPLER, stage) };
-    out[2] = { L"-fvk-b-shift", r5_vk_b_binding_base(stage) };
-    out[3] = { L"-fvk-u-shift", r5_vk_resource_binding_base(R5_VK_RESOURCE_UAV, stage) };
+    out[0] = {L"-fvk-t-shift", r5_vk_resource_binding_base(R5_VK_RESOURCE_TEXTURE, stage)};
+    out[1] = {L"-fvk-s-shift", r5_vk_resource_binding_base(R5_VK_RESOURCE_SAMPLER, stage)};
+    out[2] = {L"-fvk-b-shift", r5_vk_b_binding_base(stage)};
+    out[3] = {L"-fvk-u-shift", r5_vk_resource_binding_base(R5_VK_RESOURCE_UAV, stage)};
 }
 
 // The capability probe's kernel: one storage image with no format attribute, the declaration the flag above

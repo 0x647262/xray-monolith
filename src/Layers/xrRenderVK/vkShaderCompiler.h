@@ -10,7 +10,7 @@
 #include "vkShaderCache.h" // VK_IncludeClosure
 
 // dxcompiler.lib is not linked; function pointers are fetched at runtime.
-typedef HRESULT(__stdcall *DxcCreateInstanceProc)(REFCLSID, REFIID, LPVOID*);
+typedef HRESULT(__stdcall* DxcCreateInstanceProc)(REFCLSID, REFIID, LPVOID*);
 
 // Returned by CShaderCompilerVK::Compile()/Prepare() for a source that is empty or only whitespace (a mod can ship a 0-byte
 // stage file, e.g. effects_sun_flare.ps). DXC is never invoked and no SPIR-V exists, so the caller's answer is "no shader":
@@ -65,9 +65,14 @@ class CIncludeHandlerVK : public IDxcIncludeHandler
 
 public:
     CIncludeHandlerVK(IDxcUtils* pUtils, BOOL refuseUnformattedStorage, VK_IncludeClosure* closure = nullptr)
-        : m_pUtils(pUtils), m_refuseUnformattedStorage(refuseUnformattedStorage), m_closure(closure) {}
+        : m_pUtils(pUtils), m_refuseUnformattedStorage(refuseUnformattedStorage), m_closure(closure)
+    {
+    }
 
-    HRESULT EnvironmentalFailure() const { return m_environmentalFailure; }
+    HRESULT EnvironmentalFailure() const
+    {
+        return m_environmentalFailure;
+    }
 
     HRESULT STDMETHODCALLTYPE LoadSource(
         LPCWSTR pFilename,
@@ -167,7 +172,10 @@ class CShaderCompilerVK
     xr_string m_initFailure;
 
     // The settled answer, as Compile and the include handler ask it.
-    BOOL UnknownImageFormatAccepted() const { return 0 != m_unknownImageFormat; }
+    BOOL UnknownImageFormatAccepted() const
+    {
+        return 0 != m_unknownImageFormat;
+    }
 
     // The calling thread's own compiler/utils pair, created on first use. nullptr when the module is not loaded or the pair
     // cannot be created.
@@ -221,11 +229,20 @@ public:
         u32* pOutSize,
         xr_string* pOutErrors);
 
-    BOOL IsLoaded() const { return m_loaded.load(std::memory_order_acquire); }
+    BOOL IsLoaded() const
+    {
+        return m_loaded.load(std::memory_order_acquire);
+    }
     // Folded into VK_ShaderCache::ComputeKey so a compiler swap or a change to this build's fixed DXC arguments forces a cold
     // recompile instead of reusing bytecode a different compiler/option set produced.
-    u32 CompilerIdentity() const { return (u32)m_compilerIdentity; }
-    u32 OptionFingerprint() const { return (u32)m_optionFingerprint; }
+    u32 CompilerIdentity() const
+    {
+        return (u32)m_compilerIdentity;
+    }
+    u32 OptionFingerprint() const
+    {
+        return (u32)m_optionFingerprint;
+    }
 };
 
 extern CShaderCompilerVK ShaderCompilerVK;

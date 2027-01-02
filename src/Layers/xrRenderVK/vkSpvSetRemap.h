@@ -33,23 +33,23 @@ static constexpr uint32_t R5_MaxDescriptorWrites = 64;
 // (set 0, binding = index here). Every other sampler is pushed per draw. vkSamplerCache.cpp builds the matching state.
 static constexpr uint32_t R5_SPV_CANON_SAMPLER_COUNT = 2;
 static constexpr const char* const R5_SPV_CANON_SAMPLER_NAMES[R5_SPV_CANON_SAMPLER_COUNT] = {"smp_nofilter",
-                                                                                              "smp_rtlinear"};
+                                                                                             "smp_rtlinear"};
 
 // Outcome of r5_spv_remap_graphics_sets.
 enum R5_SetRemap
 {
-    R5_SETREMAP_NONE,    // nothing to move (no resources, or a compute module): use the input as is
-    R5_SETREMAP_DONE,    // the rewritten module is in `out`
-    R5_SETREMAP_FAILED,  // the module could not be rewritten and must not be created
+    R5_SETREMAP_NONE,   // nothing to move (no resources, or a compute module): use the input as is
+    R5_SETREMAP_DONE,   // the rewritten module is in `out`
+    R5_SETREMAP_FAILED, // the module could not be rewritten and must not be created
 };
 
 namespace r5_spv
 {
-constexpr uint32_t k_magic = 0x07230203u;
-constexpr size_t k_header_words = 5; // magic, version, generator, bound, schema
-constexpr uint32_t k_op_name = 5, k_op_entry_point = 15, k_op_decorate = 71;
-constexpr uint32_t k_dec_binding = 33, k_dec_descriptor_set = 34;
-constexpr uint32_t k_model_compute = 5;
+    constexpr uint32_t k_magic = 0x07230203u;
+    constexpr size_t k_header_words = 5; // magic, version, generator, bound, schema
+    constexpr uint32_t k_op_name = 5, k_op_entry_point = 15, k_op_decorate = 71;
+    constexpr uint32_t k_dec_binding = 33, k_dec_descriptor_set = 34;
+    constexpr uint32_t k_model_compute = 5;
 } // namespace r5_spv
 
 // Rewrites a graphics-stage module to the graphics set numbering above, on a copy of the words in `out`: a sampler

@@ -7,7 +7,6 @@
 #include "vkTexture.h" // R5_VK_DIM_2D_ARRAY
 #include "vkLog.h"
 
-
 // ---------------------------------------------------------------------------
 // Map spirv-reflect type flags to RC_float / RC_int / RC_uint / RC_bool
 // ---------------------------------------------------------------------------
@@ -15,14 +14,14 @@ u16 VK_ConstantTable::MapSpvType(const SpvReflectTypeDescription& type, const ch
 {
     const SpvReflectTypeFlags type_flags = type.type_flags;
     // BOOL (0x02) and INT (0x04) are separate type flags: OpTypeBool carries only BOOL, so testing it inside the
-        // INT branch would be unreachable and every bool would reflect as RC_float.
+    // INT branch would be unreachable and every bool would reflect as RC_float.
     if (type_flags & SPV_REFLECT_TYPE_FLAG_BOOL)
         return RC_bool;
     if (type_flags & SPV_REFLECT_TYPE_FLAG_INT)
     {
         // Shader bus lanes take raw unsigned values (the byte copy delivers the bits unchanged); every other
-                // unsigned member is RC_int. signedness is 0 for OpTypeInt width 32 signedness 0; spirv-reflect copies a
-                // vector's/array's component scalar traits onto the type.
+        // unsigned member is RC_int. signedness is 0 for OpTypeInt width 32 signedness 0; spirv-reflect copies a
+        // vector's/array's component scalar traits onto the type.
         if (0 == type.traits.numeric.scalar.signedness && name && 0 == strncmp(name, "bus_", 4))
             return RC_uint;
         return RC_int;
@@ -102,7 +101,7 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
     {
         if (b.type_description && (b.type_description->type_flags & SPV_REFLECT_TYPE_FLAG_INT))
             return b.type_description->traits.numeric.scalar.signedness ? D3D_RETURN_TYPE_SINT
-                                                                         : D3D_RETURN_TYPE_UINT;
+                                                                        : D3D_RETURN_TYPE_UINT;
         return D3D_RETURN_TYPE_FLOAT;
     };
 
@@ -151,8 +150,8 @@ static R5_ResourceTraits r5_resource_traits(const SpvReflectDescriptorBinding& b
         }
         return_type = element_class();
         components = (SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE == b.descriptor_type)
-            ? r5_storage_format_components(b.image.image_format)
-            : 4;
+                         ? r5_storage_format_components(b.image.image_format)
+                         : 4;
         break;
     default:
         break;
@@ -169,42 +168,50 @@ u16 VK_ConstantTable::MapSpvClass(SpvReflectNumericTraits numeric)
     if (rows == 0)
     {
         // Vector or scalar. spirv-reflect writes component_count only for OpTypeVector; a plain `float` arrives
-                // with component_count == 0. Treating that as the switch default (RC_1x4) would make every scalar flush
-                // as a 4-float write and stomp the three floats behind it. D3D maps a scalar to RC_1x1.
+        // with component_count == 0. Treating that as the switch default (RC_1x4) would make every scalar flush
+        // as a 4-float write and stomp the three floats behind it. D3D maps a scalar to RC_1x1.
         u32 width = numeric.vector.component_count;
         switch (width)
         {
-        case 0: return RC_1x1; // scalar
-        case 1: return RC_1x1;
-        case 2: return RC_1x2;
-        case 3: return RC_1x3;
+        case 0:
+            return RC_1x1; // scalar
+        case 1:
+            return RC_1x1;
+        case 2:
+            return RC_1x2;
+        case 3:
+            return RC_1x3;
         case 4:
-        default: return RC_1x4;
+        default:
+            return RC_1x4;
         }
     }
     else
     {
         // Matrix. DXC transposes on the way to SPIR-V, so spv column_count is the HLSL row count and spv
-                // row_count is the HLSL column count:
-                //   HLSL float4x4 -> spv cols 4, rows 4
-                //   HLSL float3x4 -> spv cols 3, rows 4
-                //   HLSL float4x3 -> spv cols 4, rows 3
-                // -Zpr and -Zpc emit identical OpTypeMatrix and differ only in ColMajor/RowMajor, so a shader declaring
-                // column_major does not invert it. Switching on spv `cols` reproduces the D3D parse (Columns pinned to 4,
-                // class picked from Rows); switching on rows would classify every float3x4 as RC_1x4.
+        // row_count is the HLSL column count:
+        //   HLSL float4x4 -> spv cols 4, rows 4
+        //   HLSL float3x4 -> spv cols 3, rows 4
+        //   HLSL float4x3 -> spv cols 4, rows 3
+        // -Zpr and -Zpc emit identical OpTypeMatrix and differ only in ColMajor/RowMajor, so a shader declaring
+        // column_major does not invert it. Switching on spv `cols` reproduces the D3D parse (Columns pinned to 4,
+        // class picked from Rows); switching on rows would classify every float3x4 as RC_1x4.
         if (numeric.matrix.row_count != 4)
         {
             // D3D treats this as fatal. RC_4x4 is the least-wrong fallback; log so the substitution is never silent.
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            	"VK Reflect: matrix with %u rows (HLSL float%ux%u) has no R_constant class, using RC_4x4",
-                numeric.matrix.row_count, cols, numeric.matrix.row_count);
+                        "VK Reflect: matrix with %u rows (HLSL float%ux%u) has no R_constant class, using RC_4x4",
+                        numeric.matrix.row_count, cols, numeric.matrix.row_count);
         }
         switch (cols)
         {
-        case 2: return RC_2x4;
-        case 3: return RC_3x4;
+        case 2:
+            return RC_2x4;
+        case 3:
+            return RC_3x4;
         case 4:
-        default: return RC_4x4;
+        default:
+            return RC_4x4;
         }
     }
 }
@@ -215,13 +222,20 @@ static u32 r5_stage_to_cb_type(u32 stageFlag)
 {
     switch (stageFlag & 0xFF)
     {
-    case RC_dest_pixel:    return CB_BufferPixelShader;
-    case RC_dest_vertex:   return CB_BufferVertexShader;
-    case RC_dest_geometry: return CB_BufferGeometryShader;
-    case RC_dest_hull:     return CB_BufferHullShader;
-    case RC_dest_domain:   return CB_BufferDomainShader;
-    case RC_dest_compute:  return CB_BufferComputeShader;
-    default:               return CB_BufferPixelShader;
+    case RC_dest_pixel:
+        return CB_BufferPixelShader;
+    case RC_dest_vertex:
+        return CB_BufferVertexShader;
+    case RC_dest_geometry:
+        return CB_BufferGeometryShader;
+    case RC_dest_hull:
+        return CB_BufferHullShader;
+    case RC_dest_domain:
+        return CB_BufferDomainShader;
+    case RC_dest_compute:
+        return CB_BufferComputeShader;
+    default:
+        return CB_BufferPixelShader;
     }
 }
 
@@ -230,13 +244,20 @@ static u32 r5_dest_to_cb_shift(u32 stageFlag)
 {
     switch (stageFlag & 0xFF)
     {
-    case RC_dest_pixel:    return RC_dest_pixel_cb_index_shift;
-    case RC_dest_vertex:   return RC_dest_vertex_cb_index_shift;
-    case RC_dest_geometry: return RC_dest_geometry_cb_index_shift;
-    case RC_dest_hull:     return RC_dest_hull_cb_index_shift;
-    case RC_dest_domain:   return RC_dest_domain_cb_index_shift;
-    case RC_dest_compute:  return RC_dest_compute_cb_index_shift;
-    default:               return RC_dest_pixel_cb_index_shift;
+    case RC_dest_pixel:
+        return RC_dest_pixel_cb_index_shift;
+    case RC_dest_vertex:
+        return RC_dest_vertex_cb_index_shift;
+    case RC_dest_geometry:
+        return RC_dest_geometry_cb_index_shift;
+    case RC_dest_hull:
+        return RC_dest_hull_cb_index_shift;
+    case RC_dest_domain:
+        return RC_dest_domain_cb_index_shift;
+    case RC_dest_compute:
+        return RC_dest_compute_cb_index_shift;
+    default:
+        return RC_dest_pixel_cb_index_shift;
     }
 }
 
@@ -262,7 +283,7 @@ static constexpr u32 k_max_block_bytes = 65536;
 
 //	FALSE when a uniform block is larger than k_max_block_bytes: its far members would wrap onto the near ones.
 BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFlag,
-    R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
+                                    R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
 {
     // Enumerate all descriptor bindings to find the uniform blocks
     u32 descCount = 0;
@@ -274,9 +295,9 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
     spvReflectEnumerateDescriptorBindings(&module, &descCount, bindings.data());
 
     // Every uniform block, not just the first. X-Ray shaders declare several: $Globals (where DXC folds the
-        // loose `uniform float4 foo;` declarations) plus named blocks like dynamic_transforms and static_globals,
-        // and the engine sets members of all of them by name. R4 loops over its ConstantBuffers the same way and
-        // encodes the buffer index into `destination` so two blocks' member offsets cannot be confused.
+    // loose `uniform float4 foo;` declarations) plus named blocks like dynamic_transforms and static_globals,
+    // and the engine sets members of all of them by name. R4 loops over its ConstantBuffers the same way and
+    // encodes the buffer index into `destination` so two blocks' member offsets cannot be confused.
     const u32 cb_shift = r5_dest_to_cb_shift(stageFlag);
 
     for (u32 i = 0; i < descCount; ++i)
@@ -293,14 +314,13 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
         {
             if (RenderDebug::Enabled())
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                	"VK Reflect: uniform block '%s' binding %u outside the stage window %u..%u - check the per-stage -fvk-b-shift",
-                    ubo->name ? ubo->name : "<unnamed>", ubo->binding, b_base, b_base + R5_VK_SHIFT_B_STRIDE - 1);
+                            "VK Reflect: uniform block '%s' binding %u outside the stage window %u..%u - check the per-stage -fvk-b-shift",
+                            ubo->name ? ubo->name : "<unnamed>", ubo->binding, b_base, b_base + R5_VK_SHIFT_B_STRIDE - 1);
             continue;
         }
 
         VK_ConstantBlock blk;
-        blk.name = ubo->name ? ubo->name : (ubo->type_description && ubo->type_description->type_name
-                                                ? ubo->type_description->type_name : "");
+        blk.name = ubo->name ? ubo->name : (ubo->type_description && ubo->type_description->type_name ? ubo->type_description->type_name : "");
         blk.binding = ubo->binding;
         blk.index = ubo->binding - b_base;
         blk.size = ubo->block.padded_size;
@@ -309,15 +329,15 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
         {
             if (RenderDebug::Enabled())
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                	"VK Reflect: uniform block '%s' index %u exceeds the 0..15 R_constant destination field",
-                    blk.name.c_str(), blk.index);
+                            "VK Reflect: uniform block '%s' index %u exceeds the 0..15 R_constant destination field",
+                            blk.name.c_str(), blk.index);
             continue;
         }
         if (blk.size > k_max_block_bytes)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                "VK Reflect: uniform block '%s' is %u bytes, the limit is %u - the module is refused",
-                blk.name.c_str(), blk.size, k_max_block_bytes);
+                        "VK Reflect: uniform block '%s' is %u bytes, the limit is %u - the module is refused",
+                        blk.name.c_str(), blk.size, k_max_block_bytes);
             return FALSE;
         }
         stage.blocks.push_back(blk);
@@ -325,8 +345,8 @@ BOOL VK_ConstantTable::ParseMembers(SpvReflectShaderModule& module, u32 stageFla
             stage.cbuffer_size = blk.size;
 
         // Record it on the table too, and size the persistent CPU shadows the table owns for it, one per recorder:
-                // CBackend::set_Constants only reseats a pointer into them, so this is the one place a VK block's shadows
-                // are Reserve()'d.
+        // CBackend::set_Constants only reseats a pointer into them, so this is the one place a VK block's shadows
+        // are Reserve()'d.
         {
             R_constant_table::vk_block_record rec;
             rec.key = r5_stage_to_cb_type(stageFlag) | blk.index;
@@ -436,9 +456,9 @@ static u16 r5_map_image_dim(const SpvReflectDescriptorBinding& b)
         static volatile LONG s_reported_dim_substitution = 0;
         if (::InterlockedIncrement(&s_reported_dim_substitution) <= 8)
             RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
-                "VK Reflect: '%s' declares %s - the engine has no matching view type, so an unbound slot "
-                "gets the nearest stand-in",
-                b.name ? b.name : "<unnamed>", unsupported);
+                        "VK Reflect: '%s' declares %s - the engine has no matching view type, so an unbound slot "
+                        "gets the nearest stand-in",
+                        b.name ? b.name : "<unnamed>", unsupported);
     }
     return dim;
 }
@@ -449,63 +469,63 @@ static u16 r5_map_image_dim(const SpvReflectDescriptorBinding& b)
 // lowers, so a write-only kernel needs the write feature alone.
 namespace
 {
-struct R5_OptionalCapability
-{
-    SpvCapability capability;
-    const char* feature;
-    BOOL VK_HW::* enabled;
-};
+    struct R5_OptionalCapability
+    {
+        SpvCapability capability;
+        const char* feature;
+        BOOL VK_HW::* enabled;
+    };
 
-const R5_OptionalCapability k_optional_capabilities[] = {
-    {SpvCapabilityStorageImageReadWithoutFormat, "shaderStorageImageReadWithoutFormat",
-        &VK_HW::has_storage_image_read_without_format},
-    {SpvCapabilityStorageImageWriteWithoutFormat, "shaderStorageImageWriteWithoutFormat",
-        &VK_HW::has_storage_image_write_without_format},
-    {SpvCapabilityFloat64, "shaderFloat64", &VK_HW::has_shader_float64},
-    {SpvCapabilityInt64, "shaderInt64", &VK_HW::has_shader_int64},
-    {SpvCapabilityMinLod, "shaderResourceMinLod", &VK_HW::has_shader_resource_min_lod},
-    {SpvCapabilityCullDistance, "shaderCullDistance", &VK_HW::has_shader_cull_distance},
-    // Enabled at device creation (VK_HW::CreateDevice) only when the adapter reports them.
+    const R5_OptionalCapability k_optional_capabilities[] = {
+        {SpvCapabilityStorageImageReadWithoutFormat, "shaderStorageImageReadWithoutFormat",
+         &VK_HW::has_storage_image_read_without_format},
+        {SpvCapabilityStorageImageWriteWithoutFormat, "shaderStorageImageWriteWithoutFormat",
+         &VK_HW::has_storage_image_write_without_format},
+        {SpvCapabilityFloat64, "shaderFloat64", &VK_HW::has_shader_float64},
+        {SpvCapabilityInt64, "shaderInt64", &VK_HW::has_shader_int64},
+        {SpvCapabilityMinLod, "shaderResourceMinLod", &VK_HW::has_shader_resource_min_lod},
+        {SpvCapabilityCullDistance, "shaderCullDistance", &VK_HW::has_shader_cull_distance},
+        // Enabled at device creation (VK_HW::CreateDevice) only when the adapter reports them.
         // has_storage_ext_formats is also cleared when R16F has no storage support, which the spec rules out once
         // the feature is on, so it tracks the feature itself.
-    {SpvCapabilityStorageImageExtendedFormats, "shaderStorageImageExtendedFormats", &VK_HW::has_storage_ext_formats},
-    {SpvCapabilityTessellation, "tessellationShader", &VK_HW::has_tessellation},
-    {SpvCapabilityImageCubeArray, "imageCubeArray", &VK_HW::has_image_cube_array},
-    {SpvCapabilitySampledCubeArray, "imageCubeArray", &VK_HW::has_image_cube_array},
-    {SpvCapabilityClipDistance, "shaderClipDistance", &VK_HW::has_shader_clip_distance},
-    {SpvCapabilitySampleRateShading, "sampleRateShading", &VK_HW::has_sample_rate_shading},
-    {SpvCapabilityImageGatherExtended, "shaderImageGatherExtended", &VK_HW::has_shader_image_gather_extended},
-};
+        {SpvCapabilityStorageImageExtendedFormats, "shaderStorageImageExtendedFormats", &VK_HW::has_storage_ext_formats},
+        {SpvCapabilityTessellation, "tessellationShader", &VK_HW::has_tessellation},
+        {SpvCapabilityImageCubeArray, "imageCubeArray", &VK_HW::has_image_cube_array},
+        {SpvCapabilitySampledCubeArray, "imageCubeArray", &VK_HW::has_image_cube_array},
+        {SpvCapabilityClipDistance, "shaderClipDistance", &VK_HW::has_shader_clip_distance},
+        {SpvCapabilitySampleRateShading, "sampleRateShading", &VK_HW::has_sample_rate_shading},
+        {SpvCapabilityImageGatherExtended, "shaderImageGatherExtended", &VK_HW::has_shader_image_gather_extended},
+    };
 
-// Each missing feature is reported once, not once per refused module.
-BOOL r5_module_capabilities_supported(const SpvReflectShaderModule& module)
-{
-    static volatile LONG s_reported = 0;
-    BOOL ok = TRUE;
-    for (u32 c = 0; c < module.capability_count; ++c)
+    // Each missing feature is reported once, not once per refused module.
+    BOOL r5_module_capabilities_supported(const SpvReflectShaderModule& module)
     {
-        for (size_t i = 0; i < sizeof(k_optional_capabilities) / sizeof(k_optional_capabilities[0]); ++i)
+        static volatile LONG s_reported = 0;
+        BOOL ok = TRUE;
+        for (u32 c = 0; c < module.capability_count; ++c)
         {
-            const R5_OptionalCapability& cap = k_optional_capabilities[i];
-            if (module.capabilities[c].value != cap.capability || HWVK.*cap.enabled)
-                continue;
-            ok = FALSE;
-            r5_note_hard_failure("VK Reflect: module declares a capability the device does not enable");
-            if (0 == (::InterlockedOr(&s_reported, LONG(1) << i) & (LONG(1) << i)))
-                RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                    "VK Reflect: a shader declares a capability that needs %s, which this device does not "
-                    "report - the shader is refused rather than run with undefined behaviour",
-                    cap.feature);
+            for (size_t i = 0; i < sizeof(k_optional_capabilities) / sizeof(k_optional_capabilities[0]); ++i)
+            {
+                const R5_OptionalCapability& cap = k_optional_capabilities[i];
+                if (module.capabilities[c].value != cap.capability || HWVK.*cap.enabled)
+                    continue;
+                ok = FALSE;
+                r5_note_hard_failure("VK Reflect: module declares a capability the device does not enable");
+                if (0 == (::InterlockedOr(&s_reported, LONG(1) << i) & (LONG(1) << i)))
+                    RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
+                                "VK Reflect: a shader declares a capability that needs %s, which this device does not "
+                                "report - the shader is refused rather than run with undefined behaviour",
+                                cap.feature);
+            }
         }
+        return ok;
     }
-    return ok;
-}
 }
 
 // The R_constant of one declared resource, matching R4's parseResources path. `element` is its index in a resource
 // array's binding, 0 outside an array.
 static void r5_add_resource_constant(R_constant_table& table, const VK_ResourceBinding& rb, const shared_str& name,
-    u16 index, u8 element, const R5_ResourceTraits& traits)
+                                     u16 index, u8 element, const R5_ResourceTraits& traits)
 {
     R_constant* C = r5_find_constant(table, name);
     if (!C)
@@ -547,14 +567,14 @@ static void r5_add_resource_constant(R_constant_table& table, const VK_ResourceB
         static volatile LONG s_reported_shared_bus_resource = 0;
         if (::InterlockedIncrement(bus_resource ? &s_reported_shared_bus_resource : &s_reported_shared_resource) <= 8)
             RendererLog(ELogCategory::Resource, bus_resource ? ELogSeverity::Warning : ELogSeverity::Error,
-                ERendererLogVisibility::MainAndDedicated,
-                "VK Reflect: resource '%s' is declared by two stages of one pass with different slots "
-                "(index %u class %u kept, index %u class %u binding %u ignored) - %s",
-                name.c_str(), u32(C->samp.index), u32(C->samp.cls), u32(index), u32(rb.type), rb.binding,
-                bus_resource
-                    ? "shader bus resource: the first stage keeps the lane, the other stage reads an unbound slot"
-                    : "the ignored stage's binding is NOT in the descriptor set layout and will not be written, "
-                      "so the pipeline is invalid; R4 refuses this too - give the stages distinct names");
+                        ERendererLogVisibility::MainAndDedicated,
+                        "VK Reflect: resource '%s' is declared by two stages of one pass with different slots "
+                        "(index %u class %u kept, index %u class %u binding %u ignored) - %s",
+                        name.c_str(), u32(C->samp.index), u32(C->samp.cls), u32(index), u32(rb.type), rb.binding,
+                        bus_resource
+                            ? "shader bus resource: the first stage keeps the lane, the other stage reads an unbound slot"
+                            : "the ignored stage's binding is NOT in the descriptor set layout and will not be written, "
+                              "so the pipeline is invalid; R4 refuses this too - give the stages distinct names");
     }
     else
     {
@@ -574,14 +594,14 @@ static void r5_add_resource_constant(R_constant_table& table, const VK_ResourceB
 // resource, or leave the stage window (`window_end`), cannot be bound. Nor can an unsized one (count 0): it has no
 // elements to name, and FXC does not compile it under shader model 5.0 either.
 static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& bindings,
-    const SpvReflectDescriptorBinding& array, u32 window_end)
+                                const SpvReflectDescriptorBinding& array, u32 window_end)
 {
     if (0 == array.count)
     {
         r5_note_hard_failure("VK Reflect: unsized resource array");
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK Reflect: resource array '%s' has no size - the shader is refused; declare how many elements it has",
-            array.name);
+                    "VK Reflect: resource array '%s' has no size - the shader is refused; declare how many elements it has",
+                    array.name);
         return FALSE;
     }
     //	64-bit: the sum of a binding and a declared element count can pass 2^32.
@@ -599,14 +619,14 @@ static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& b
     r5_note_hard_failure("VK Reflect: resource array does not fit its slots");
     if (other)
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK Reflect: resource array '%s' needs bindings [%u,%llu) and resource '%s' is on binding %u - the shader "
-            "is refused; declare one of them on registers outside the other",
-            array.name, array.binding, end, other->name ? other->name : "<unnamed>", other->binding);
+                    "VK Reflect: resource array '%s' needs bindings [%u,%llu) and resource '%s' is on binding %u - the shader "
+                    "is refused; declare one of them on registers outside the other",
+                    array.name, array.binding, end, other->name ? other->name : "<unnamed>", other->binding);
     else
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK Reflect: resource array '%s' needs bindings [%u,%llu), past its stage window's end %u - the shader "
-            "is refused",
-            array.name, array.binding, end, window_end);
+                    "VK Reflect: resource array '%s' needs bindings [%u,%llu), past its stage window's end %u - the shader "
+                    "is refused",
+                    array.name, array.binding, end, window_end);
     return FALSE;
 }
 
@@ -615,7 +635,7 @@ static BOOL r5_array_fits_slots(const xr_vector<SpvReflectDescriptorBinding*>& b
 // above), or a resource array that is unsized or does not fit its slots.
 // ---------------------------------------------------------------------------
 BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
-    R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
+                                      R5_VK_StageOrdinal stageOrdinal, VK_StageReflection& stage, R_constant_table& table)
 {
     if (!r5_module_capabilities_supported(module))
         return FALSE;
@@ -640,9 +660,9 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
         rb.binding = b->binding;
 
         // Class matters twice: the blender recorder's r_dx10Sampler asserts C->type == RC_sampler, so folding
-                // samplers into RC_dx10texture is a hard assert; and the class is half of the engine resource index, which
-                // keeps a t# and a u# on the same stage-local register apart. Standalone `sampler` /
-                // `SamplerComparisonState` objects all reflect as SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER.
+        // samplers into RC_dx10texture is a hard assert; and the class is half of the engine resource index, which
+        // keeps a t# and a u# on the same stage-local register apart. Standalone `sampler` /
+        // `SamplerComparisonState` objects all reflect as SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLER.
         u16 rcType;
         R5_VK_ResourceClass resourceClass;
         switch (b->descriptor_type)
@@ -670,9 +690,9 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             break;
         case SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER:
             // One descriptor type for both: DXC emits StructuredBuffer (an SRV, t#) and RWStructuredBuffer (a UAV,
-                        // u#) as STORAGE_BUFFER, and spirv-reflect tells them apart by NonWritable, reported as
-                        // SPV_REFLECT_RESOURCE_FLAG_SRV. The class decides which binding window DXC put it in; a wrong
-                        // class binds the descriptor in the wrong window.
+            // u#) as STORAGE_BUFFER, and spirv-reflect tells them apart by NonWritable, reported as
+            // SPV_REFLECT_RESOURCE_FLAG_SRV. The class decides which binding window DXC put it in; a wrong
+            // class binds the descriptor in the wrong window.
             if (b->resource_type & SPV_REFLECT_RESOURCE_FLAG_SRV)
             {
                 rcType = RC_dx10texture;
@@ -695,8 +715,8 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
         rb.desc_type = u32(b->descriptor_type);
 
         // R_constant has no descriptor-type field and the class (RC_dx10texture / RC_dx11UAV) only says image, so a
-                // buffer rides on vk_dim (r5_vk_dim_buffer); otherwise the layout would declare the binding as an image
-                // while the shader uses a buffer.
+        // buffer rides on vk_dim (r5_vk_dim_buffer); otherwise the layout would declare the binding as an image
+        // while the shader uses a buffer.
         if (SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER == b->descriptor_type ||
             SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == b->descriptor_type ||
             SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER == b->descriptor_type)
@@ -726,20 +746,20 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
         }
 
         // RWBuffer<T> is a storage TEXEL buffer; its Unknown format is gated by the same module capabilities as an
-                // unformatted storage image.
+        // unformatted storage image.
         if (SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE == b->descriptor_type ||
             SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER == b->descriptor_type)
             rb.image_format = u32(b->image.image_format);
 
         // Invert Compile's class-and-stage window to restore the engine resource index (the exact inverse of
-                // r5_vk_resource_index_decompose).
+        // r5_vk_resource_index_decompose).
         const u32 bindingBase = r5_vk_resource_binding_base(resourceClass, stageOrdinal);
         if (b->binding < bindingBase || b->binding >= bindingBase + R5_VK_RESOURCE_SLOT_COUNT)
         {
             if (RenderDebug::Enabled())
                 RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-                	"VK Reflect: '%s' binding %u outside its stage window [%u,%u)",
-                    b->name, b->binding, bindingBase, bindingBase + R5_VK_RESOURCE_SLOT_COUNT);
+                            "VK Reflect: '%s' binding %u outside its stage window [%u,%u)",
+                            b->name, b->binding, bindingBase, bindingBase + R5_VK_RESOURCE_SLOT_COUNT);
             continue;
         }
         rb.index = u16(r5_vk_resource_index(resourceClass, stageOrdinal, b->binding - bindingBase));
@@ -762,13 +782,12 @@ BOOL VK_ConstantTable::ParseResources(SpvReflectShaderModule& module,
             shared_str name;
             name.printf("%s[%u]", b->name, element);
             r5_add_resource_constant(table, rb, name,
-                u16(r5_vk_resource_index(resourceClass, stageOrdinal, first_slot + element)), u8(element), traits);
+                                     u16(r5_vk_resource_index(resourceClass, stageOrdinal, first_slot + element)), u8(element), traits);
         }
     }
 
     return TRUE;
 }
-
 
 // ---------------------------------------------------------------------------
 // Vertex-shader inputs. The semantic string is copied out of the module: the SpvReflectInterfaceVariable array
@@ -811,9 +830,9 @@ void VK_ConstantTable::ParseOutputs(SpvReflectShaderModule& module, VK_StageRefl
         return;
 
     // Colour attachments the shader needs: highest SV_Target slot + 1, not the number of outputs. A PS writing
-        // SV_Target0 and SV_Target3 needs four attachments (the scope's attachment index is the location); counting
-        // two would pass the scope mismatch report in a scope with no attachment 3. Built-ins (SV_Coverage and
-        // friends) are driver-fed, not attachments, the same filter ParseInputs applies.
+    // SV_Target0 and SV_Target3 needs four attachments (the scope's attachment index is the location); counting
+    // two would pass the scope mismatch report in a scope with no attachment 3. Built-ins (SV_Coverage and
+    // friends) are driver-fed, not attachments, the same filter ParseInputs applies.
     u32 attachments = 0;
     for (u32 i = 0; i < count; ++i)
     {
@@ -847,7 +866,7 @@ void VK_ConstantTable::ParseVertexOutputs(SpvReflectShaderModule& module, VK_Sta
             continue;
         const u32 components = v->numeric.vector.component_count;
         stage.uv_first = v->semantic && (0 == _stricmp(v->semantic, "TEXCOORD0") || 0 == _stricmp(v->semantic, "TEXCOORD")) &&
-            components >= 2;
+                         components >= 2;
         return;
     }
 }
@@ -864,68 +883,68 @@ void VK_ConstantTable::ParseVertexOutputs(SpvReflectShaderModule& module, VK_Sta
 // ---------------------------------------------------------------------------
 namespace
 {
-struct r5_parse_undo
-{
-    struct entry
+    struct r5_parse_undo
     {
-        u32 destination;
-        R_constant_load load;   // the one stage slot this parse writes
-        R_constant_load samp;
-        u16 vk_dim;
-        u8 dimension, return_type, components, vk_element;
-        bool used;
+        struct entry
+        {
+            u32 destination;
+            R_constant_load load; // the one stage slot this parse writes
+            R_constant_load samp;
+            u16 vk_dim;
+            u8 dimension, return_type, components, vk_element;
+            bool used;
+        };
+
+        R_constant_table& table;
+        const u32 stageFlag;
+        const size_t constants;
+        const size_t blocks;
+        const size_t unbound;
+        xr_vector<entry> pre;
+
+        r5_parse_undo(R_constant_table& t, u32 stage)
+            : table(t), stageFlag(stage), constants(t.table.size()), blocks(t.m_VKBlocks.size()),
+              unbound(t.m_VKUnbound.size())
+        {
+            pre.resize(constants);
+            for (size_t i = 0; i < constants; ++i)
+            {
+                R_constant& C = *table.table[i];
+                pre[i].destination = C.destination;
+                pre[i].load = C.get_load(stageFlag);
+                pre[i].samp = C.samp;
+                pre[i].vk_dim = C.vk_dim;
+                pre[i].dimension = C.dimension;
+                pre[i].return_type = C.return_type;
+                pre[i].components = C.components;
+                pre[i].vk_element = C.vk_element;
+                pre[i].used = C.used;
+            }
+        }
+
+        void rollback()
+        {
+            for (size_t i = 0; i < constants; ++i)
+            {
+                R_constant& C = *table.table[i];
+                C.destination = pre[i].destination;
+                C.get_load(stageFlag) = pre[i].load;
+                C.samp = pre[i].samp;
+                C.vk_dim = pre[i].vk_dim;
+                C.dimension = pre[i].dimension;
+                C.return_type = pre[i].return_type;
+                C.components = pre[i].components;
+                C.vk_element = pre[i].vk_element;
+                C.used = pre[i].used;
+            }
+            //	Constants this call appended are released the way clear() does.
+            for (size_t i = constants; i < table.table.size(); ++i)
+                table.table[i] = 0;
+            table.table.erase(table.table.begin() + ptrdiff_t(constants), table.table.end());
+            table.m_VKBlocks.erase(table.m_VKBlocks.begin() + ptrdiff_t(blocks), table.m_VKBlocks.end());
+            table.m_VKUnbound.erase(table.m_VKUnbound.begin() + ptrdiff_t(unbound), table.m_VKUnbound.end());
+        }
     };
-
-    R_constant_table& table;
-    const u32 stageFlag;
-    const size_t constants;
-    const size_t blocks;
-    const size_t unbound;
-    xr_vector<entry> pre;
-
-    r5_parse_undo(R_constant_table& t, u32 stage)
-        : table(t), stageFlag(stage), constants(t.table.size()), blocks(t.m_VKBlocks.size()),
-          unbound(t.m_VKUnbound.size())
-    {
-        pre.resize(constants);
-        for (size_t i = 0; i < constants; ++i)
-        {
-            R_constant& C = *table.table[i];
-            pre[i].destination = C.destination;
-            pre[i].load = C.get_load(stageFlag);
-            pre[i].samp = C.samp;
-            pre[i].vk_dim = C.vk_dim;
-            pre[i].dimension = C.dimension;
-            pre[i].return_type = C.return_type;
-            pre[i].components = C.components;
-            pre[i].vk_element = C.vk_element;
-            pre[i].used = C.used;
-        }
-    }
-
-    void rollback()
-    {
-        for (size_t i = 0; i < constants; ++i)
-        {
-            R_constant& C = *table.table[i];
-            C.destination = pre[i].destination;
-            C.get_load(stageFlag) = pre[i].load;
-            C.samp = pre[i].samp;
-            C.vk_dim = pre[i].vk_dim;
-            C.dimension = pre[i].dimension;
-            C.return_type = pre[i].return_type;
-            C.components = pre[i].components;
-            C.vk_element = pre[i].vk_element;
-            C.used = pre[i].used;
-        }
-        //	Constants this call appended are released the way clear() does.
-        for (size_t i = constants; i < table.table.size(); ++i)
-            table.table[i] = 0;
-        table.table.erase(table.table.begin() + ptrdiff_t(constants), table.table.end());
-        table.m_VKBlocks.erase(table.m_VKBlocks.begin() + ptrdiff_t(blocks), table.m_VKBlocks.end());
-        table.m_VKUnbound.erase(table.m_VKUnbound.begin() + ptrdiff_t(unbound), table.m_VKUnbound.end());
-    }
-};
 }
 
 // ---------------------------------------------------------------------------
@@ -950,8 +969,8 @@ R5_SpvModulePtr r5_spv_module_create(const void* spvData, size_t spvSize, SpvRef
 
 namespace
 {
-//	One parked module per thread (see VK_ConstantTable::StashModule); thread exit destroys what is left.
-thread_local R5_SpvModulePtr s_stashed_module;
+    //	One parked module per thread (see VK_ConstantTable::StashModule); thread exit destroys what is left.
+    thread_local R5_SpvModulePtr s_stashed_module;
 }
 
 void VK_ConstantTable::StashModule(R5_SpvModulePtr module)
@@ -980,7 +999,7 @@ BOOL VK_ConstantTable::Parse(
         if (!module)
         {
             RendererLog(ELogCategory::Pipeline, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            	"VK: spvReflectCreateShaderModule failed (%d)", sr);
+                        "VK: spvReflectCreateShaderModule failed (%d)", sr);
             return FALSE;
         }
     }
@@ -1001,7 +1020,7 @@ BOOL VK_ConstantTable::ParseModule(
     {
         r5_note_hard_failure("VK Reflect: stage flag names no shader stage");
         RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
-            "VK Reflect: destination 0x%08X names no shader stage - the module is refused", stageFlag);
+                    "VK Reflect: destination 0x%08X names no shader stage - the module is refused", stageFlag);
         return FALSE;
     }
 
@@ -1026,17 +1045,20 @@ BOOL VK_ConstantTable::ParseModule(
         ParseOutputs(module, stage);
 
     // R_constant_table::get() is a lower_bound, so the table must stay sorted by name; R4 sorts at the end of its
-        // parse for the same reason.
+    // parse for the same reason.
     std::sort(table.table.begin(), table.table.end(),
-        [](const ref_constant& a, const ref_constant& b) noexcept { return a->name < b->name; });
+              [](const ref_constant& a, const ref_constant& b) noexcept
+              {
+                  return a->name < b->name;
+              });
 
     // u32 casts, not %zu: the engine's Msg rides the legacy _vsnprintf, which
     // does not understand the length modifier.
     if (RenderDebug::Enabled())
         RendererLog(ELogCategory::Pipeline, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
-        	"VK Reflect [stage=0x%02X]: %u constants in %u blocks, %u resources, $Globals %u B",
-            stageFlag, u32(stage.members.size()), u32(stage.blocks.size()),
-            u32(stage.resources.size()), stage.cbuffer_size);
+                    "VK Reflect [stage=0x%02X]: %u constants in %u blocks, %u resources, $Globals %u B",
+                    stageFlag, u32(stage.members.size()), u32(stage.blocks.size()),
+                    u32(stage.resources.size()), stage.cbuffer_size);
 
     if (outStage)
         *outStage = std::move(stage);
