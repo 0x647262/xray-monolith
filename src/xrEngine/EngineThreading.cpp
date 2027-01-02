@@ -150,7 +150,7 @@ extern BOOL psLua_ParallelGC;
 int psLua_ParallelGC_CallAmount = 25;
 void XRay::Engine::GameThread()
 {
-    PROF_THREAD("Secondary Task 2");
+    PROF_THREAD("Secondary Task 2")
     // If no pool thread has started this task by the join, the main thread runs it there; the zone tells that from waiting
     PROF_EVENT("GameThread", PROF_CAT(GameLogic));
     task_stamp stamp(CRenderDevice::FrameRecord::task_game);

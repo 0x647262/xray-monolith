@@ -2,7 +2,7 @@
 
 #include "../xrRender/FSkinned.h"
 #include <thread>
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
 #include <unordered_set>
 #endif
 
@@ -49,7 +49,7 @@ class MainScenePass
         u32 length = 0;
         bool dds = true;
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
         u32 normal = 0, progressive = 0, trees = 0, other = 0, custom_fov = 0;
         u32 constants = 0, unready = 0, non_dds = 0, safe = 0, longest = 0, usable = 0;
         // Resource names are interned. Emit each name once per queue.
@@ -76,7 +76,7 @@ class MainScenePass
                     const bool regular = texture->regularDDS.load(std::memory_order_acquire);
                     ready &= async;
                     dds &= regular;
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
                     if ((!async || !regular) && texture->cName.c_str())
                         blocked_textures.insert(texture->cName.c_str());
 #endif
@@ -88,7 +88,7 @@ class MainScenePass
         {
             if (length >= MinPackets)
                 runs.push_back({end - length, length});
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
             longest = std::max(longest, length);
             if (length >= MinPackets)
                 usable += length;
@@ -106,7 +106,7 @@ class MainScenePass
                 ++length;
             else if (length)
                 finish_run(index);
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
             switch (type)
             {
             case MT_NORMAL:
@@ -136,47 +136,6 @@ class MainScenePass
             }
 #endif
         }
-
-#if XRCORE_PROFILER == PROFILER_OPTICK
-        // Optick stores at most 31 bytes per string tag (ShortString).
-        static void report_suffix(const char* name)
-        {
-            const size_t length = strlen(name);
-            for (size_t pos = 31; pos < length; pos += 31)
-            {
-                PROF_TAG("Scene early name continued", name + pos);
-            }
-        }
-
-        void report(u32 recorded) const
-        {
-            PROF_TAG("Scene early normal", normal);
-            PROF_TAG("Scene early progressive", progressive);
-            PROF_TAG("Scene early trees", trees);
-            PROF_TAG("Scene early other meshes", other);
-            PROF_TAG("Scene early deferred mesh", trees + other);
-            PROF_TAG("Scene early custom FOV", custom_fov);
-            PROF_TAG("Scene early deferred constants", constants);
-            PROF_TAG("Scene early texture unready", unready);
-            PROF_TAG("Scene early texture non DDS", non_dds);
-            PROF_TAG("Scene early deferred texture", unready + non_dds);
-            PROF_TAG("Scene early eligible", safe);
-            PROF_TAG("Scene early eligible left", safe - recorded);
-            PROF_TAG("Scene early longest run", longest);
-            PROF_TAG("Scene early usable runs", u32(runs.size()));
-            PROF_TAG("Scene early usable packets", usable);
-            for (const auto* name : blocked_constants)
-            {
-                PROF_TAG("Scene early blocked constant", name);
-                report_suffix(name);
-            }
-            for (const auto* name : blocked_textures)
-            {
-                PROF_TAG("Scene early blocked texture", name);
-                report_suffix(name);
-            }
-        }
-#endif
     };
 
     // Each command list covers one contiguous run. Keep the longest runs
@@ -623,7 +582,7 @@ public:
             EarlyScan scan(renderer.early.safe_runs);
             if (renderer.early.sorted)
                 prepare_static(true, renderer.early.workers, renderer.early.adaptive, &scan);
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
             else
             {
                 // Small queues skip sorting and stay on the immediate context.
@@ -639,8 +598,27 @@ public:
                     indices[count++] = i;
                     packets += ranges[i].count;
                 }
-#if XRCORE_PROFILER == PROFILER_OPTICK
-            scan.report(packets);
+#if XR_PROFILER_ENABLED
+            // Emit directly in record_early so the tags stay on the outer "Scene: plan early static" zone.
+            PROF_TAG("Scene early normal", scan.normal);
+            PROF_TAG("Scene early progressive", scan.progressive);
+            PROF_TAG("Scene early trees", scan.trees);
+            PROF_TAG("Scene early other meshes", scan.other);
+            PROF_TAG("Scene early deferred mesh", scan.trees + scan.other);
+            PROF_TAG("Scene early custom FOV", scan.custom_fov);
+            PROF_TAG("Scene early deferred constants", scan.constants);
+            PROF_TAG("Scene early texture unready", scan.unready);
+            PROF_TAG("Scene early texture non DDS", scan.non_dds);
+            PROF_TAG("Scene early deferred texture", scan.unready + scan.non_dds);
+            PROF_TAG("Scene early eligible", scan.safe);
+            PROF_TAG("Scene early eligible left", scan.safe - packets);
+            PROF_TAG("Scene early longest run", scan.longest);
+            PROF_TAG("Scene early usable runs", u32(scan.runs.size()));
+            PROF_TAG("Scene early usable packets", scan.usable);
+            for (const auto* name : scan.blocked_constants)
+                PROF_TEXT_F("Scene early blocked constant: %s", name);
+            for (const auto* name : scan.blocked_textures)
+                PROF_TEXT_F("Scene early blocked texture: %s", name);
 #endif
             PROF_TAG("Scene early static workers", count);
             PROF_TAG("Scene early static packets", packets);

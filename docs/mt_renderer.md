@@ -609,7 +609,7 @@ column first. The shadow counts can change with a stationary camera as different
 cascades refresh or local lights pass their visibility tests.
 
 For timings, capture a ProfiledDX11 build in Tracy.
-With `r2_mt_render 0` the `DX11 MT rendering` tag should read 0 and there should be no
+With `r2_mt_render 0` the `DX11 MT rendering` plot should read 0 and there should be no
 deferred lists submitted.
 
 | If you see... | Check |
@@ -636,7 +636,7 @@ Look at both `DEFER_LIGHT_NO_OCCQ` and `DEFER_LIGHT_OCCQ`. The latter covers the
 | whether the actor camera survives the update | check `Camera staged` and `Camera reused` in `Camera: commit frame`, then `Early visibility accepted` in `Calculate()`. A shader input change can still discard a reused view |
 | how much the early split helps | compare `Scene early baseline packets` with `Scene early static packets`. Check the largest list in `Scene static baseline peak` and `Scene static planned peak` |
 | why static packets wait for the regular pass | in `Scene: plan early static`, compare `Scene early eligible`, `Scene early longest run` and `Scene early usable packets`. The last count includes only runs of 256 or more. Mesh, FOV, constant and texture blockers can overlap on the same packet |
-| which resources hold up early recording | `Scene early blocked constant` and `Scene early blocked texture` list each name once per queue. Append any following `Scene early name continued` tags for names longer than 31 bytes |
+| which resources hold up early recording | `Scene early blocked constant` and `Scene early blocked texture` list each name once per queue |
 | whether the shadow workers are keeping up | match `Local shadows: retained batch` to `Local shadow atlas` and `Local shadow context`. Check `Local shadows: join` on the render thread |
 | how much uncached work reaches the workers | compare `Local shadow fresh captures` with `Local shadow fresh on workers`. Check `Local shadows: wait for capture` and the whole `GENERATE_SHMAPS` interval on the render thread |
 | whether the point light faces share grass | count the `Grass local filter` zones, a face that reuses the result opens none. Check `Local grass faces on workers` and `Local grass: record` for the draws |

@@ -449,7 +449,7 @@ void CResourceManager::DeferredUpload()
                         {
                             if (this_thread_id != GetCurrentThreadId())
                             {
-                                PROF_THREAD("X-Ray PPL Thread");
+                                PROF_THREAD("X-Ray PPL Thread")
                             }
                             texture->Load();
                         });
