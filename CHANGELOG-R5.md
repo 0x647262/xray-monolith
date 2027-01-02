@@ -26,6 +26,10 @@ Changes since `2026.12.31-vk.1`:
   * Fixed the scope mismatch warning repeating after 16 shaders
   * Fixed model warm-up starting a texture load before checking the stop flag
   * Fixed the flora LOD vertex statistic
+  * Fixed a light texture being released while the light is drawn, when a script changes it
+  * Fixed the old window size staying in use after the window surface cannot be recreated
+  * Fixed failed uploads reporting success after 64 failed batches
+  * Fixed the GPU timings log and overlay showing totals as current counts
 * A failed dynamic buffer allocation now names the buffer and its size
 * Profiled executables restore early static diagnostics under Tracy
 

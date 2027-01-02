@@ -157,7 +157,8 @@ jobs:
           Copy-Item "gamedata/configs/text/$lang/ui_mm_renderer_r5.xml" "compressor/gamedata/configs/text/$lang/"
         }
         Push-Location compressor
-        Start-Process -FilePath './! compress_gamedata.cmd' -Wait
+        & './! compress_gamedata.cmd'
+        if ($LASTEXITCODE -ne 0) { throw "compress_gamedata.cmd failed with exit code $LASTEXITCODE" }
         Pop-Location
         Move-Item compressor/gamedata.db0 "$out/db/mods/00_modded_exes_r5_gamedata.db0"
 
