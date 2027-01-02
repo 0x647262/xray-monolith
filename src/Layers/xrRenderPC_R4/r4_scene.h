@@ -136,7 +136,6 @@ class MainScenePass
             }
 #endif
         }
-
     };
 
     // Each command list covers one contiguous run. Keep the longest runs
