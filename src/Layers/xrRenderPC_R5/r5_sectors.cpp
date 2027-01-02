@@ -933,7 +933,10 @@ void CRender::fade_portals_render()
 	for (const FadedPortal& fp : m_faded_portals)
 		_pcount += u32(fp.portal->poly.size()) - 2;
 
-	// fill buffers, verbatim R4.
+	// fill buffers, as R4 except for the EPS_S clamp: R4 divides by zero when
+	// r2_ssa_lod_a == r2_ssa_lod_b (all five vanilla rspec_*.ltx presets set
+	// both to 32) and by a negative value when r2_ssa_lod_a < r2_ssa_lod_b.
+	// r3/portal.vs overwrites o.c.a with o.fog, so the CPU alpha is discarded.
 	u32 _offset = 0;
 	FVF::L* _v = (FVF::L*)RCache.Vertex.Lock(_pcount * 3, m_fade_geom.stride(), _offset);
 	float ssaRange = r_ssaLOD_A - r_ssaLOD_B;

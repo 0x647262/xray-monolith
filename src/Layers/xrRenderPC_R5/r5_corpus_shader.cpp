@@ -174,17 +174,19 @@ bool r5_corpus_acquire_spv(LPCSTR name, LPCSTR target, IReader* file,
 }
 
 //////////////////////////////////////////////////////////////////////////
-// Background recipe pass: VK_ShaderCache walks the recorded requests on its own
-// low-priority thread and calls r5_recipe_compile per recipe. Contract in
-// r5_corpus_shader.h.
+// Recipe replay pass: VK_ShaderCache calls r5_recipe_compile per recipe from the
+// low-priority background recipe thread, or concurrently from the calling thread and
+// pool workers during RunRecipeWarm. Contract in r5_corpus_shader.h.
 //
 // It runs the main thread's own acquisition (r5_acquire_spv) on the same source bytes
 // (opened off $game_shaders$ so MO2/overlay order picks the body), name, entry, target and
 // define pairs, so the SPIR-V and cache entries it leaves are the ones the main thread
 // would have written. The manifest is left for the pass to write (one write per batch).
 //
-// Thread safety: runs on the recipe thread, concurrently with the main thread and the
-// prewarm/PPL workers. ShaderCompilerVK.Prepare/CompilePrepared are callable from any thread
+// Thread safety: runs on the background recipe thread (or concurrently on the calling
+// thread and up to R5_RECIPE_LOAD_WORKERS - 1 pool workers during RunRecipeWarm),
+// alongside the main thread and the prewarm/PPL workers. ShaderCompilerVK.Prepare/CompilePrepared
+// are callable from any thread
 // (each thread owns its DXC pair; the module lock is held shared per call, see
 // vkShaderCompiler.h). VK_ShaderCache's tables are leaf-locked and .spv/manifest writes are
 // atomic renames. Nothing here touches the device, the resource manager or render state. A
@@ -293,11 +295,14 @@ static VK_RecipeResult r5_recipe_compile(const VK_ShaderRecipe& recipe)
 	return VK_RecipeResult::Failed;
 }
 
+static constexpr u32 R5_RECIPE_LOAD_WORKERS = 8u;
+
 void r5_shader_recipes_run_for_load()
 {
 	if (!ShaderCompilerVK.IsLoaded())
 		return;
-	VK_ShaderCache::RunRecipeWarm(&r5_recipe_compile, std::min<u32>(8u, std::max<u32>(1u, CPU::ID.n_threads)));
+	VK_ShaderCache::RunRecipeWarm(&r5_recipe_compile,
+		std::min<u32>(R5_RECIPE_LOAD_WORKERS, std::max<u32>(1u, CPU::ID.n_threads)));
 }
 
 

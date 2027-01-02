@@ -758,6 +758,7 @@ static const u32 R5_RECIPE_LAYOUT_V1 = 1;
 // stay in the store untouched, so switching a quality setting back and forth does not
 // lose them, while a setting abandoned for good stops costing background CPU and disk.
 static const u32 R5_RECIPE_ACTIVE_SESSIONS = 5;
+static const u32 R5_RECIPE_LOAD_SESSIONS = 2;
 static const u32 R5_RECIPE_EXPIRE_SESSIONS = 30;
 static const u32 R5_RECIPE_CAP = 4096;
 static const u32 R5_RECIPE_MAX_STRING = 1u << 16;
@@ -1168,8 +1169,9 @@ static void r5_recipes_drop(u64 id)
 
 // Writes the store when recipes were added or dropped. `withStamps` also writes it
 // when only a define set's last-asked session (or the session counter) changed: those
-// change once per set per run, on the main thread's first request, so only the
-// recipe thread and Shutdown pay for the rewrite.
+// change once per set per run, on the main thread's first request, so only Shutdown
+// and threads running recipes (including RunRecipeWarm's load pass when
+// FlushManifestBatched triggers) pay for a stamp-only rewrite.
 static void r5_recipes_flush(bool withStamps)
 {
     xrCriticalSectionGuard writeGuard(s_recipeWriteGuard);
@@ -1305,9 +1307,11 @@ bool VK_ShaderCache::OnRecipeThread()
 // ---------------------------------------------------------------------------
 // Orphan prune, run by the recipe thread after a pass that reached its end.
 //
-// Every key change (a hashed source edit, a DXC update) leaves the previous key's <16 hex>.spv files
-// behind, and nothing else removes them. After a DXC or option change every old file can go; a source
-// edit's previous key stays named by the manifest, so its file stays. A file goes only when ALL hold:
+// Every key change (a DXC, option, or shader edit) leaves the previous key's <16 hex>.spv files
+// behind, and nothing else removes them. After a DXC, option, or hashed engine-source change, no old
+// file stays referenced. An edit to a top-level shader changes the manifest's fast key, so the
+// previous key stays referenced; an edit to an include file keeps the fast key, so RecordPrepared
+// overwrites the slot and the old file is pruned after 14 days. A file goes only when ALL hold:
 //   - its name is exactly 16 lowercase hex digits + ".spv" (the names Store writes), directly inside
 //     shaders_cache\vk\ (no recursion; the manifest, recipe, pipeline-cache and .tmp files do not match);
 //   - the manifest does not name it as a prepared key. The manifest was loaded under the current compiler
@@ -1503,7 +1507,7 @@ static bool r5_recipe_pass(VK_RecipeCompileFn compile, u32 workers, u32 activeSe
     }
     else
         run();
-    VK_ShaderCache::FlushManifest(); // also writes the recipe file when drops or the session stamps changed it
+    VK_ShaderCache::FlushManifest(); // also writes drops, and session stamps on the background recipe thread
 
     const u32 cached = tally.cached, compiled = tally.compiled, failed = tally.failed, skipped = tally.skipped,
         transient = tally.transient, unsupported = tally.unsupported, visited = tally.visited;
@@ -1583,7 +1587,7 @@ void VK_ShaderCache::StartRecipeWarm(VK_RecipeCompileFn compile)
 void VK_ShaderCache::RunRecipeWarm(VK_RecipeCompileFn compile, u32 workers)
 {
     // This session's sets and the last one's: after a settings change, older variants can wait for the background pass.
-    r5_recipe_pass(compile, workers, 2, nullptr);
+    r5_recipe_pass(compile, workers, R5_RECIPE_LOAD_SESSIONS, nullptr);
 }
 
 void VK_ShaderCache::StopRecipeWarm()

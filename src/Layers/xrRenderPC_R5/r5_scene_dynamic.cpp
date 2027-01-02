@@ -92,9 +92,9 @@ bool CRender::hom_dynamic_visible(ISpatial* key, Fsphere& sphere, u32& tests, u3
 
 //	R4's per-item admission in r__dsgraph_render.cpp, after its broad-phase q_frustum. R4 runs HOM first; here the four
 //	gates are ordered cheap-first (sector-null, the O(1) reached-sector hash lookup, the per-sector frustum loop) with the
-//	HOM probe last, since it is the only one that is not a hash lookup or a few plane tests. Admission is still the AND of
-//	the same four conditions, so the admitted set is identical; hom_dynamic_visible() also caches the survivors' verdicts
-//	across frames.
+//	HOM probe last, since it is the only one that is not a hash lookup or a few plane tests. On a fresh HOM probe the
+//	admitted set is identical; hom_dynamic_visible() also reuses a visible verdict for 10 to 24 frames, so R5 can admit
+//	a superset during that window.
 CRender::SpatialAdmit CRender::spatial_admit(ISpatial* spatial, u32& hom_tests, u32& hom_rasters)
 {
 	CSector_R5* sector = static_cast<CSector_R5*>(spatial->spatial.sector);

@@ -96,8 +96,8 @@ enum class R5TexImage : u8
 {
 	Ready,   // it has an image
 	Loading, // none yet; a load is under way or will be asked for again
-	Failed,  // the last load or image creation failed (retried after the backoff), or a loaded video or GIF has
-	         // no image (not retried)
+	Failed,  // the last load or image creation failed (retried after the backoff), or a loaded video, GIF,
+	         // frame sequence (.seq), $null, or $user$ texture has no image (not retried)
 };
 // For an owner that shows something else until the image is there: call each frame while not Ready. Does not wait
 // for a loader thread. The loader reads the file and makes the image; a payload parked by another load is made into

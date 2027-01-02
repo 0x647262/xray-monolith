@@ -2370,9 +2370,8 @@ void r5_vk_residency_tick()
 		// Freshness check through publish-or-discard is one held span of r5_vk_residency_guard (vkResidency.cpp
 		// header), so "cancel" and "publish" for the same generation are mutually exclusive instead of
 		// merely close in time. surface_set() inside it can wait for a load or materialisation of this
-		// texture, and both take this lock; neither can be running for a fresh completion, because both
-		// need a texture without a surface and only Unload (which bumps the generation first) takes a
-		// resident one there.
+		// texture, and both take this lock; manual residency admission does not check the materialisation
+		// claim, so materialisation takes r5_vk_residency_guard before publishing pSurface.
 		xrCriticalSectionGuard guard(r5_vk_residency_guard);
 		++s_alloc_completions_window; // under r5_vk_residency_guard (see the counter)
 
