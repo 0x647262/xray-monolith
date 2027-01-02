@@ -230,7 +230,7 @@ public:
         const Fvector4* value; // null for a backend-local setup
     };
     xr_vector<StaticBinding> early_bindings;
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
     xr_vector<R_constant*> early_blockers;
 #endif
     bool early_safe = false;

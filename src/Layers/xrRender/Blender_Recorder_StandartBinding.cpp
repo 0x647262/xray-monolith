@@ -1573,7 +1573,7 @@ void R_constant_table::prepare_early_bindings()
                     value = binding.second;
             if (!value)
             {
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
                 // Keep every unsupported handler for the per-frame eligibility report.
                 early_blockers.push_back(c);
                 continue;
@@ -1585,7 +1585,7 @@ void R_constant_table::prepare_early_bindings()
         }
         early_bindings.push_back({c, value});
     }
-#if XRCORE_PROFILER == PROFILER_OPTICK
+#if XR_PROFILER_ENABLED
     if (!early_blockers.empty())
     {
         early_bindings.clear();
