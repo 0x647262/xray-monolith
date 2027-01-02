@@ -178,8 +178,8 @@ static void r5_pick_sky_pair(const STextureList& shown, ref_texture& a, ref_text
     // Still loading. Behind the loading screen, or with no pair on screen, nothing is changed here and OnFrame's
     // surface_get loads the wanted pair before the frame is drawn.
     else if ((R5TexImage::Loading == image_a || R5TexImage::Loading == image_b) && !Device.dwPrecacheFrame &&
-        shown.size() >= 2 && shown[0].second && shown[0].second->surface_get_raw() && shown[1].second &&
-        shown[1].second->surface_get_raw())
+             shown.size() >= 2 && shown[0].second && shown[0].second->surface_get_raw() && shown[1].second &&
+             shown[1].second->surface_get_raw())
     {
         // In a weather step A is already on screen and the new B weighs about 0, so A stands in for it unseen
         if (R5TexImage::Ready == image_a && (a == shown[0].second || a == shown[1].second))

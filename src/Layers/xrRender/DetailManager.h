@@ -152,7 +152,7 @@ public:
         //	What the Vulkan dump needs of a listed slot besides its VisibleSlot.
         struct Listed
         {
-            float dist_sq; // squared eye distance of the slot when listed; VisibleSlot::distance dates from its last refresh
+            float dist_sq;   // squared eye distance of the slot when listed; VisibleSlot::distance dates from its last refresh
             float max_scale; // largest |SlotItem::scale| of the run, for the texture demand
         };
 
