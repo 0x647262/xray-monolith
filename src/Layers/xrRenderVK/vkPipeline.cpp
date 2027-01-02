@@ -1291,17 +1291,14 @@ VkPipeline VK_PipelineManager::BuildCompute(VkShaderModule cs, VkPipelineLayout 
 #if XR_PROFILER_ENABLED
 		//	Compute modules carry no name here; the module identity is what the creation-context census resolves.
 		PROF_TEXT_F("cs module %u", HWVK.ModuleId(cs));
-		LARGE_INTEGER prof_freq, prof_t0, prof_t1;
-		::QueryPerformanceFrequency(&prof_freq);
-		::QueryPerformanceCounter(&prof_t0);
+        const u64 prof_t0 = CPU::QPC();
 #endif
 		r5_creation_context_open("compute pipeline");
 		res = vkCreateComputePipelines(HWVK.device, m_pipeline_cache.load(), 1, &cp, nullptr, &pipeline);
 		r5_creation_context_close();
 #if XR_PROFILER_ENABLED
-		::QueryPerformanceCounter(&prof_t1);
-		const double build_ms = double(prof_t1.QuadPart - prof_t0.QuadPart) * 1000.0 / double(prof_freq.QuadPart);
-		if (build_ms > 2.0)
+        const double build_ms = double(CPU::QPC() - prof_t0) * 1000.0 / double(CPU::qpc_freq);
+        if (build_ms > 2.0)
 		{
 			char prof_msg[128];
 			xr_sprintf(prof_msg, sizeof(prof_msg), "PSO build %.2f ms: compute module %u", build_ms,
