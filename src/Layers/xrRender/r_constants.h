@@ -285,12 +285,12 @@ public:
     // CB_Buffer* encoding as m_CBTable's first member.
     struct vk_block_record
     {
-        u32 key;                        // CB_Buffer<stage> | index
-        u32 size;                       // DX-layout padded size, bytes - read by
-                                        // VK_PipelineManager::GetLayoutEntry to decide which bindings
-                                        // exist; kept alongside `shadow` rather than folded into
-                                        // it so that reader stays untouched by this ownership
-                                        // change.
+        u32 key;  // CB_Buffer<stage> | index
+        u32 size; // DX-layout padded size, bytes - read by
+                  // VK_PipelineManager::GetLayoutEntry to decide which bindings
+                  // exist; kept alongside `shadow` rather than folded into
+                  // it so that reader stays untouched by this ownership
+                  // change.
         // Persistent CPU shadows, owned by THIS table, one per recorder;
         // Reserve()'d once when parse_vk/merge builds the record.
         VK_ConstantBufferShadow shadow[VK_RecorderCount];

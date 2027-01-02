@@ -38,7 +38,7 @@ namespace
 {
 	struct R5_TextureRetry
 	{
-		ULONGLONG next_retry_ms = 0; // GetTickCount64: written on loader threads, which may not read Device
+		ULONGLONG next_retry_ms = 0; // GetTickCount64: written on loader threads, which may not read Device.dwFrame
 		u8 attempt = 0;
 	};
 
@@ -587,8 +587,8 @@ ID3DBaseTexture* CTexture::surface_get_for_bind_impl(VK_TexturePayload* payload,
 	TexturesVK.SetSourceProvenance(img, payload->source);
 	invalidate_vk_view_cache();
 	TexturesVK.Release(pSurface);
-	//	Before the publish: this takes r5_vk_residency_guard, and once pSurface is visible the engine thread can wait in
-	//	surface_set for the claim this thread still holds while it holds that guard.
+	//	Before the publish: this takes r5_vk_residency_guard, and once pSurface is visible the engine thread can hold
+	//	that guard in surface_set while waiting for the claim this thread still holds.
 	r5_vk_residency_note_normal_load(this, payload->skipped_mips,
 		effective_skip, payload->original_mips);
 	pSurface = img; // seq_cst store: the image is fully published before any reader can see it

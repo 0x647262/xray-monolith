@@ -227,8 +227,9 @@ public:
     // pass must not be running.
     static void RunRecipeWarm(VK_RecipeCompileFn compile, u32 workers);
 
-    // TRUE on the recipe thread, FALSE everywhere else. The compiler asks it to
-    // tell a background replay from a request the game made.
+    // TRUE on the background recipe thread, and on the calling thread and pool
+    // workers during RunRecipeWarm; FALSE everywhere else. The compiler asks it
+    // to tell a replay from a request the game made.
     static bool OnRecipeThread();
 
     // Cancels the pass, returns once the thread is idle again (it is not
