@@ -73,7 +73,6 @@ LPCSTR const g_names[TGT_COUNT] = {r2_RT_sceneFinal, r2_RT_upscaled_pos, r2_RT_u
 // Temporal pass: element 0 is R4's element 3 (blend into upscaled_pos/heat), element 1 its element 4 (pack
 // them into the history). Only these two are compiled, the other elements stay empty.
 ref_shader g_upscale;
-ref_geom g_geom;
 bool g_upscale_ok = false;
 // Main-frame sequence: one step per rendered frame that is not a second-viewport (SVP) frame.
 // Device.dwFrame cannot serve, it also counts SVP frames (every frameDelay-th frame), which
@@ -169,18 +168,8 @@ void draw_upscale(u32 e, scope_target_id a, scope_target_id b)
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
 
-	// pixel coordinates of the device size, the viewport scales them to the target
-	u32 offset = 0;
-	const float sw = float(Device.dwWidth);
-	const float sh = float(Device.dwHeight);
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
-	pv->set(0, sh, EPS_S, 1.0f, 0, 0.0f, 1.0f); pv++;
-	pv->set(0, 0, EPS_S, 1.0f, 0, 0.0f, 0.0f); pv++;
-	pv->set(sw, sh, EPS_S, 1.0f, 0, 1.0f, 1.0f); pv++;
-	pv->set(sw, 0, EPS_S, 1.0f, 0, 1.0f, 0.0f); pv++;
-	RCache.Vertex.Unlock(4, g_geom->vb_stride);
-	RCache.set_Geometry(g_geom);
-	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), 0, EPS_S);
 }
 
 // R4's order: blend this frame's position/heat with the history into upscaled_pos/heat, then
@@ -293,7 +282,7 @@ bool pos_heat_wanted(bool known_reader)
 // Invalidates the staged render targets.
 void refresh_pos_heat(CRenderTarget* T, VkCommandBuffer cmd, bool hudfull_valid)
 {
-	if (g_upscale_ok && !r5_tl_geom_ensure(g_geom))
+	if (g_upscale_ok && !r5_screen_geom_ensure())
 	{
 		g_upscale_ok = false;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Warning, ERendererLogVisibility::MainAndDedicated,
@@ -412,7 +401,6 @@ void r5_ssfx_scope_destroy()
 {
 	// the shader holds the history textures, so it goes before the targets
 	g_upscale.destroy();
-	g_geom.destroy();
 	g_upscale_ok = false;
 	g_per_frame = false;
 	g_last_run_seq = u32(-1);

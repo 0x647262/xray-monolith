@@ -18,7 +18,6 @@ ref_rt g_icons;       // the atlas the UI samples (postprocess output)
 ref_rt g_raw;         // the icons as drawn
 ref_rt g_depth;       // depth/stencil for the icon draw
 ref_shader g_pp;      // "ui_icons_pp": raw -> icons
-ref_geom g_geom;      // the postprocess quad
 bool g_pp_tried = false;
 bool g_pp_ready = false;
 bool g_active = false; // begin() answered true, finish() not yet run
@@ -39,7 +38,7 @@ bool targets_ready()
 
 bool pp_element_ready()
 {
-	if (!g_pp._get() || !g_geom)
+	if (!g_pp._get() || !r5_screen_geom_ensure())
 		return false;
 	ShaderElement* el = g_pp->E[0]._get();
 	return el && !el->passes.empty() && el->passes[0]._get() && el->passes[0]->ps &&
@@ -72,9 +71,6 @@ bool pp_resolve()
 	}
 
 	g_pp.create("ui_icons_pp");
-	g_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
-	if (g_geom && g_geom->vb_stride != sizeof(FVF::TL))
-		g_geom.destroy();
 	g_pp_ready = pp_element_ready();
 	if (!g_pp_ready)
 	{
@@ -82,7 +78,6 @@ bool pp_resolve()
 		    "VK ui3d atlas: 'ui_icons_pp' resolved no usable element or its quad failed, 3D icons take the "
 		    "direct path");
 		g_pp.destroy();
-		g_geom.destroy();
 		return false;
 	}
 	RendererLog(ELogCategory::Debug, ELogSeverity::Info, ERendererLogVisibility::DedicatedOnly,
@@ -124,18 +119,8 @@ void draw_postprocess()
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
 
-	const float w = float(Device.dwWidth);
-	const float h = float(Device.dwHeight);
-	const u32 color = color_rgba(255, 255, 255, 255);
-	u32 offset = 0;
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
-	pv->set(0.f, h, EPS_S, 1.f, color, 0.f, 1.f); ++pv;
-	pv->set(0.f, 0.f, EPS_S, 1.f, color, 0.f, 0.f); ++pv;
-	pv->set(w, h, EPS_S, 1.f, color, 1.f, 1.f); ++pv;
-	pv->set(w, 0.f, EPS_S, 1.f, color, 1.f, 0.f);
-	RCache.Vertex.Unlock(4, g_geom->vb_stride);
-	RCache.set_Geometry(g_geom);
-	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(255, 255, 255, 255), EPS_S);
 }
 } // namespace
 
@@ -166,7 +151,6 @@ void r5_ui3d_atlas_destroy()
 {
 	// the postprocess shader binds `raw`, so it goes before the targets
 	g_pp.destroy();
-	g_geom.destroy();
 	g_pp_tried = false;
 	g_pp_ready = false;
 	g_icons.destroy();
@@ -203,7 +187,7 @@ void r5_ui3d_atlas_offer_pp(R5PrewarmEmitFn emit, void* ctx)
 	if (!ps_r4_atlas || !targets_ready() || !pp_resolve())
 		return;
 	// the pass draw_postprocess draws: one quad into the atlas, no depth
-	r5_prewarm_emit_spass(emit, ctx, g_pp->E[0]->passes[0]._get(), g_geom->dcl._get(),
+	r5_prewarm_emit_spass(emit, ctx, g_pp->E[0]->passes[0]._get(), r5_shared_screen_geom()->dcl._get(),
 	    RenderTargetsVK.FormatOf((VkImageView)g_icons->pRT));
 }
 

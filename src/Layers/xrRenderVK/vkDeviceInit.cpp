@@ -1073,9 +1073,9 @@ static void r5_probe_format_features(VK_HW& hw, const VkPhysicalDeviceFeatures& 
 {
 	//	rt_ssao (D3DFMT_R16F -> VK_FORMAT_R16_SFLOAT) wants VK_IMAGE_USAGE_STORAGE_BIT for the HDAO-ultra
 	//	compute kernel. R16_SFLOAT storage-image support is not in Vulkan's core-mandatory set (only
-	//	R8G8B8A8_*, R32_*, R32G32_* and R32G32B32A32_*), so it needs this feature. The feature bit is the
-	//	spec-level guarantee; the format query below answers for this one format and mirrors the
-	//	probe in CreateDeviceDepthStencilFormat.
+	//	R8G8B8A8_*, R16G16B16A16_{UINT,SINT,SFLOAT}, R32_*, R32G32_* and R32G32B32A32_*), so it needs
+	//	this feature. The feature bit is the spec-level guarantee; the format query below answers for
+	//	this one format and mirrors the probe in CreateDeviceDepthStencilFormat.
 	hw.has_storage_ext_formats = supported.shaderStorageImageExtendedFormats ? TRUE : FALSE;
 	enable.shaderStorageImageExtendedFormats = hw.has_storage_ext_formats;
 	if (hw.has_storage_ext_formats)
@@ -1398,7 +1398,8 @@ void VK_HW::CreateDeviceBaseExtensions(DeviceCreateState& s)
 	//	Optional decoration-only extensions. DXC's -fspv-reflect (the name-based binding contract) marks
 	//	modules with SPV_GOOGLE_hlsl_functionality1 and SPV_GOOGLE_user_type; the matching device
 	//	extensions declare those decorations legal and cost nothing at runtime. Enabled when advertised;
-	//	without them the modules still work, validation just flags every vkCreateShaderModule.
+	//	if either is missing, CreateShaderModule strips the SPV_GOOGLE_* words from the copy handed to
+	//	the driver.
 	static const char* optional_exts[] =
 	{
 		"VK_GOOGLE_hlsl_functionality1",

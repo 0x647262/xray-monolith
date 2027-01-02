@@ -1182,6 +1182,15 @@ private:
 	// push_back, erased when CollectStaticBuffers reaps the entry.
 	xr_unordered_set<VkBuffer> m_retired_buffer_set;
 
+	struct StaticBufferSummary
+	{
+		u32 live_count = 0;
+		u32 retired_count = 0;
+		u64 live_bytes = 0;
+		u64 retired_bytes = 0;
+	};
+	StaticBufferSummary QueryStaticBufferSummary() const;
+
 	// Staging ring storage (see StagingAcquire). m_staging_ring_guard is a leaf
 	// lock held only around ring bookkeeping, never across a GPU wait. Lock order
 	// where both are taken: queue_guard -> m_upload_batch_guard ->
@@ -1233,8 +1242,9 @@ private:
 	xrCriticalSection m_upload_list_guard;
 	xr_deque<ClosedUploadBatch> m_upload_closed;
 	xr_deque<PendingUploadCmd> m_pending_upload_cmds;
-	// Values whose batch failed to end/submit (bounded; overflow latches
-	// m_upload_dead). Consulted by SubmitUploadCmd/WaitUploadCmd.
+	// Values whose batch failed to end/submit. Reaching k_upload_failed_values_max
+	// latches m_upload_dead so no new batch opens; already-open or closed batches
+	// still append here so none reports success. Consulted by SubmitUploadCmd/WaitUploadCmd.
 	xr_vector<u64> m_upload_failed_values;
 	// Closed-but-not-yet-submitted batch count, decremented AFTER the submit so 0
 	// means every closed batch has reached the queue; lets
@@ -1246,8 +1256,8 @@ private:
 	std::atomic<u64> m_upload_submitted{0};
 	std::atomic<u32> m_upload_failed_count{0};
 	// A failed batch and its signal-only recovery both failed (or the failed list
-	// overflowed): waits fail fast instead of waiting for a value that may never
-	// signal. Cleared by CreateDevice.
+	// reached k_upload_failed_values_max): waits fail fast instead of waiting for a
+	// value that may never signal. Cleared by CreateDevice.
 	std::atomic<bool> m_upload_dead{false};
 
 	// Batch guard held, batch open: end recording, move it to m_upload_closed.
@@ -1500,9 +1510,10 @@ void r5_report_validation(BOOL full_census = FALSE);
 // where the process is still healthy (r5_wsi_fatal).
 void r5_log_gpu_state(LPCSTR why, bool query_driver);
 
-// Installs/removes R5's handler in xrDebug's single crash-handler slot. It calls
-// the handler that held the slot first, then runs RenderDebug::OnCrash(),
-// r5_log_gpu_state and the breadcrumb report, all from host state only.
-// Installed by CreateInstance, removed by DestroyDevice.
+// Installs/removes R5's handler in xrDebug's single crash-handler slot. When a
+// device exists it runs RenderDebug::OnCrash(), r5_log_gpu_state and the
+// breadcrumb report from host state only, then calls the handler that held the
+// slot last (it may run scripts and fault). Installed by CreateInstance, removed
+// by DestroyDevice.
 void r5_crash_handler_install();
 void r5_crash_handler_remove();

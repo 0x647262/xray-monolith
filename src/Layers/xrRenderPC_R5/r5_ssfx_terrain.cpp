@@ -81,7 +81,6 @@ struct terrain_input
 
 ref_rt g_rt;
 ref_shader g_shader;
-ref_geom g_geom;
 xr_string g_names[4];
 xr_vector<terrain_input> g_inputs;
 
@@ -224,7 +223,7 @@ bool inputs_changed()
 // The fullscreen draw into mip 0 and the mip chain. FALSE with nothing recorded when it cannot run.
 bool build_map()
 {
-	if (!g_rt || !g_rt->pRT || !g_shader || !r5_tl_geom_ensure(g_geom))
+	if (!g_rt || !g_rt->pRT || !g_shader || !r5_screen_geom_ensure())
 		return false;
 
 	// what the phases around this one staged, put back at the end
@@ -240,18 +239,6 @@ bool build_map()
 		RCache.set_Scissor(nullptr, "ssfx terrain");
 	RCache.reset_ViewportSizeOverride();
 
-	// the quad is in device pixels; the viewport (the target's own size, from set_RT) scales it
-	u32 offset = 0;
-	const float w = float(Device.dwWidth);
-	const float h = float(Device.dwHeight);
-	const u32 C = color_rgba(255, 255, 255, 255);
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
-	pv->set(0, h, EPS_S, 1.0f, C, 0.0f, 1.0f); pv++;
-	pv->set(0, 0, EPS_S, 1.0f, C, 0.0f, 0.0f); pv++;
-	pv->set(w, h, EPS_S, 1.0f, C, 1.0f, 1.0f); pv++;
-	pv->set(w, 0, EPS_S, 1.0f, C, 1.0f, 0.0f); pv++;
-	RCache.Vertex.Unlock(4, g_geom->vb_stride);
-
 	RCache.set_RT(g_rt->pRT, 0);
 	for (u32 i = 1; i < 4; ++i)
 		RCache.set_RT(nullptr, i);
@@ -260,8 +247,9 @@ bool build_map()
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
-	RCache.set_Geometry(g_geom);
-	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+	// the quad is in device pixels; the viewport (the target's own size, from set_RT) scales it
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.0f), color_rgba(255, 255, 255, 255), EPS_S);
 
 	// close the scope that holds the target before the transfers, and again leave nothing staged
 	r5_rt_close_scope();
@@ -317,7 +305,6 @@ bool r5_ssfx_terrain_create()
 void r5_ssfx_terrain_destroy()
 {
 	release_level_shader();
-	g_geom.destroy();
 	g_rt.destroy();
 	g_primed = false;
 }
@@ -356,14 +343,15 @@ void r5_ssfx_terrain_level_loaded()
 
 void r5_ssfx_terrain_collect_prewarm(R5PrewarmEmitFn emit, void* ctx)
 {
-	if (!emit || !g_rt || !g_rt->pRT || !g_shader || g_failed || !r5_tl_geom_ensure(g_geom))
+	if (!emit || !g_rt || !g_rt->pRT || !g_shader || g_failed || !r5_screen_geom_ensure())
 		return;
 	ShaderElement* e = g_shader->E[0]._get();
 	if (!e)
 		return;
+	const ref_geom& screen_geom = r5_shared_screen_geom();
 	const VkFormat format = RenderTargetsVK.FormatOf((VkImageView)g_rt->pRT);
 	for (u32 i = 0; i < e->passes.size(); ++i)
-		r5_prewarm_emit_spass(emit, ctx, e->passes[i]._get(), g_geom->dcl._get(), format);
+		r5_prewarm_emit_spass(emit, ctx, e->passes[i]._get(), screen_geom->dcl._get(), format);
 }
 
 void r5_ssfx_terrain_level_unloaded()

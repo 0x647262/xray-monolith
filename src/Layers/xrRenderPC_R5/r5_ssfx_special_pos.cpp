@@ -25,7 +25,6 @@ namespace
 {
 ref_rt g_rt;
 ref_shader g_shader;
-ref_geom g_geom;
 bool g_primed = false;
 bool g_draw_logged = false;
 
@@ -114,7 +113,6 @@ void r5_ssfx_special_pos_destroy()
 {
 	// the shader holds the target's texture by name, so it goes first
 	g_shader.destroy();
-	g_geom.destroy();
 	g_rt.destroy();
 	g_primed = false;
 	g_draw_logged = false;
@@ -139,12 +137,13 @@ void r5_ssfx_special_pos_prime()
 
 void r5_ssfx_special_pos_collect_prewarm(R5PrewarmEmitFn emit, void* ctx)
 {
-	if (!emit || !r5_ssfx_special_pos_active() || !shader_usable() || !r5_tl_geom_ensure(g_geom))
+	if (!emit || !r5_ssfx_special_pos_active() || !shader_usable() || !r5_screen_geom_ensure())
 		return;
+	const ref_geom& screen_geom = r5_shared_screen_geom();
 	ShaderElement* e = g_shader->E[0]._get();
 	const VkFormat format = RenderTargetsVK.FormatOf((VkImageView)g_rt->pRT);
 	for (u32 i = 0; i < e->passes.size(); ++i)
-		r5_prewarm_emit_spass(emit, ctx, e->passes[i]._get(), g_geom->dcl._get(), format);
+		r5_prewarm_emit_spass(emit, ctx, e->passes[i]._get(), screen_geom->dcl._get(), format);
 }
 
 void r5_ssfx_special_pos_draw()
@@ -152,7 +151,7 @@ void r5_ssfx_special_pos_draw()
 	if (!r5_ssfx_special_pos_active() || !FrameLoopVK.m_frame_valid)
 		return;
 	r5_ssfx_special_pos_prime();
-	if (!r5_tl_geom_ensure(g_geom))
+	if (!r5_screen_geom_ensure())
 		return;
 
 	// what the phases around this one staged, put back at the end
@@ -169,18 +168,6 @@ void r5_ssfx_special_pos_draw()
 		RCache.set_Scissor(nullptr, "ssfx special pos");
 	RCache.reset_ViewportSizeOverride();
 
-	// R4 pushes the quad in device pixels, the viewport is the target's own extent
-	const float w = float(Device.dwWidth);
-	const float h = float(Device.dwHeight);
-	const u32 C = color_rgba(0, 0, 0, 255);
-	u32 offset = 0;
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
-	pv->set(0, h, EPS_S, 1.0f, C, 0.0f, 1.0f); pv++;
-	pv->set(0, 0, EPS_S, 1.0f, C, 0.0f, 0.0f); pv++;
-	pv->set(w, h, EPS_S, 1.0f, C, 1.0f, 1.0f); pv++;
-	pv->set(w, 0, EPS_S, 1.0f, C, 1.0f, 0.0f); pv++;
-	RCache.Vertex.Unlock(4, g_geom->vb_stride);
-
 	// the PSO key carries the attachment count: RT0 only, the other three slots and the depth explicit
 	RCache.set_RT(g_rt->pRT, 0);
 	RCache.set_RT(nullptr, 1);
@@ -196,8 +183,9 @@ void r5_ssfx_special_pos_draw()
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
-	RCache.set_Geometry(g_geom);
-	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+	// R4 pushes the quad in device pixels, the viewport is the target's own extent
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), color_rgba(0, 0, 0, 255), EPS_S);
 
 	if (!g_draw_logged)
 	{

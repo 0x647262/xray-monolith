@@ -188,7 +188,7 @@ namespace r5v
 
             const std::string rel = key.substr(prefixLen);
             const std::string root = (owner == "overwrite") ? overwriteDir : (modsDir + "/" + owner);
-            std::string real = root + "/gamedata/shaders/" + ToLowerSlash(path).substr(prefixLen);
+            std::string real = root + "/gamedata/shaders/" + rel;
             // the on-disk spelling may not be lower case; Windows is case-insensitive
             if (fs::is_regular_file(real, ec))
             {

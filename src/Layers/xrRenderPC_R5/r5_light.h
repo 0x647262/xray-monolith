@@ -48,7 +48,8 @@ class CLight_R5 : public IRender_Light
 	friend u32 r5_compute_smap_size(CLight_R5* L, const Fvector& sphere_P, float sphere_R,
 	                                const Fvector& direction, float cone, u32 slot);
 	LT m_type = POINT;
-	bool m_active = false, m_hud = false, m_occq = true;
+	std::atomic<bool> m_active{false};
+	bool m_hud = false, m_occq = true;
 	bool m_shadow = false;
 	CObject* m_ignore = nullptr;
 	CObject* m_decor[6] = {};
@@ -263,11 +264,12 @@ public:
 	//	changed), so this fires only on the false->true transition.
 	virtual void set_active(bool b)
 	{
+		const bool active = m_active.load(std::memory_order_relaxed);
 		//	Any activation edge (torch toggles etc.) forces every face visible and orphans the queries still in flight. Edge only: an
 		//	owner that re-asserts the same value each tick must not invalidate every pending result each frame.
-		if (b != m_active)
+		if (b != active)
 			occq_reset();
-		if (b && !m_active)
+		if (b && !active)
 		{
 			m_indirect_built = 0;
 			//	R4's set_active(true) -> spatial_move() also zeroes m_moving_frames for a SPOT (light.cpp); a POINT's omnipart children
@@ -278,9 +280,9 @@ public:
 				m_static_caster_frames[0] = 0;
 			}
 		}
-		m_active = b;
+		m_active.store(b, std::memory_order_relaxed);
 	}
-	virtual bool get_active() { return m_active; }
+	virtual bool get_active() { return m_active.load(std::memory_order_relaxed); }
 	//	R4's set_shadow(true) on a POINT deletes and recreates all six omnipart children (light.cpp): fresh light* objects, fresh
 	//	settle counters. Only the off->on transition gets fresh casters; repeated true and a SPOT's own toggle (no omnipart
 	//	children) leave the cache untouched.
@@ -458,17 +460,8 @@ public:
 	//	ref_texture::create registers the texture and admits its load onto the loader pool (resptrcode_texture::create,
 	//	xrRenderVK/vkSH_Texture.cpp); the load stays asynchronous. It MUST stay here, not move to the first read: resolving at the
 	//	first accumulate starts the load from the very draw that needs it, which then binds an unresident image.
-	virtual void set_texture(LPCSTR name)
-	{
-		shared_str new_name = (name && name[0]) ? shared_str(name) : shared_str();
-		if (new_name.equal(m_texture_name))
-			return;
-		m_texture_name = new_name;
-		if (m_texture_name.size())
-			m_texture.create(m_texture_name.c_str());
-		else
-			m_texture.destroy();
-	}
+	//	Out of line so the previous cookie ref is retired into RImplementation before create/destroy releases it.
+	virtual void set_texture(LPCSTR name);
 	//	Null when the owner set no cookie.
 	const ref_texture& get_texture() const { return m_texture; }
 	virtual void set_color(const Fcolor& C) { stored_color.set(C); }

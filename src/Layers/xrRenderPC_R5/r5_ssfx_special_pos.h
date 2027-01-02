@@ -44,7 +44,7 @@ class CRT;
 // CRenderTarget::Create(), outside BeginFrame.
 bool r5_ssfx_special_pos_create(u32 w, u32 h);
 
-// Releases the shader, the quad geometry and the target, and resets the primed flag. Safe when
+// Releases the shader and the target, and resets the primed flag. Safe when
 // nothing was created. Call from CRenderTarget::Destroy().
 void r5_ssfx_special_pos_destroy();
 

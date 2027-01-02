@@ -112,6 +112,13 @@ void r5_prewarm_emit_pass(R5PrewarmEmitFn emit, void* ctx, SVS* vs, VkShaderModu
 //	draws its own full-screen passes. False, with `geom` left empty, on a stride mismatch; the next call tries again.
 bool r5_tl_geom_ensure(ref_geom& geom);
 
+//	The shared FVF::TL screen quad (r5_rendertarget.cpp) and its draw: corners in pixels of a `w` x `h` authoring extent,
+//	texture coordinates from `p0` to `p1`.
+ref_geom& r5_shared_screen_geom();
+BOOL r5_screen_geom_ensure();
+void r5_screen_quad_draw(float w, float h, const Fvector2& p0, const Fvector2& p1,
+                         u32 C, float z = EPS_S);
+
 //	phase_accumulate's per-frame and per-light state, shared by its step routines
 //	(r5_rendertarget_accum_internal.h), and the elements it draws through.
 class CLight_R5;

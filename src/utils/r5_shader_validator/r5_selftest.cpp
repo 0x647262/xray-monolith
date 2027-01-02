@@ -1149,7 +1149,7 @@ namespace r5v
             {
                 const uint32_t opcode = words[i] & 0xFFFFu;
                 const uint32_t count = words[i] >> 16;
-                if (count == 0)
+                if (count == 0 || count > total - i)
                     break;
                 if (opcode == 252 || opcode == 4416 || opcode == 5380)
                     r.discards = true;

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <iterator>
 
 u64 r5_next_object_uid()
@@ -398,7 +399,7 @@ void SimulatorStates::UpdateDesc(VK_SamplerDesc descArray[16], bool SamplerUsed[
             break;
 
         case D3DSAMP_MIPMAPLODBIAS:
-            desc.mipLodBias = *((float*)(&(S.v3)));
+            memcpy(&desc.mipLodBias, &S.v3, sizeof(float));
             break;
         case D3DSAMP_MAXANISOTROPY:
             desc.maxAnisotropy = S.v3;

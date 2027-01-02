@@ -840,34 +840,25 @@ static bool r5_spirv_strip_google(const u32* words, size_t word_count, xr_vector
 	};
 
 	// Pass 1: validate the walk and see whether anything is removable.
-	size_t i = k_header_words;
 	size_t removed_words = 0;
-	while (i < word_count)
-	{
-		const u32 opcode = words[i] & 0xFFFFu;
-		const u32 instr_words = words[i] >> 16;
-		if (0 == instr_words || instr_words > word_count - i)
-			return false;
+	const size_t spv_bytes = word_count * sizeof(u32);
+	const bool valid = r5_spv_walk(words, spv_bytes, [&](size_t i, u32 opcode, u32 instr_words) {
 		if (removable(i, opcode, instr_words))
 			removed_words += instr_words;
-		i += instr_words;
-	}
-	if (0 == removed_words)
+		return true;
+	});
+	if (!valid || 0 == removed_words)
 		return false;
 
 	// Pass 2: copy everything else verbatim.
 	out.clear();
 	out.reserve(word_count - removed_words);
 	out.insert(out.end(), words, words + k_header_words);
-	i = k_header_words;
-	while (i < word_count)
-	{
-		const u32 opcode = words[i] & 0xFFFFu;
-		const u32 instr_words = words[i] >> 16;
+	r5_spv_walk(words, spv_bytes, [&](size_t i, u32 opcode, u32 instr_words) {
 		if (!removable(i, opcode, instr_words))
 			out.insert(out.end(), words + i, words + i + instr_words);
-		i += instr_words;
-	}
+		return true;
+	});
 	return true;
 }
 

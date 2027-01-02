@@ -115,7 +115,6 @@ ref_rt rt_ripples;
 ref_rt rt_ripples_prev;
 ref_rt rt_waves_tmp;
 ref_rt rt_waves;
-ref_geom g_geom;
 
 bool g_ripples_on = false;
 bool g_waves_on = false;
@@ -187,16 +186,6 @@ void draw_quad(const ref_rt& dst, const ref_shader& s, u32 el, bool wind)
 		RCache.set_RT(nullptr, i);
 	RCache.set_ZB(nullptr);
 
-	u32 offset = 0;
-	const float w = float(Device.dwWidth);
-	const float h = float(Device.dwHeight);
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_geom->vb_stride, offset);
-	pv->set(0, h, EPS_S, 1.0f, 0, 0.0f, 1.0f); pv++;
-	pv->set(0, 0, EPS_S, 1.0f, 0, 0.0f, 0.0f); pv++;
-	pv->set(w, h, EPS_S, 1.0f, 0, 1.0f, 1.0f); pv++;
-	pv->set(w, 0, EPS_S, 1.0f, 0, 1.0f, 0.0f); pv++;
-	RCache.Vertex.Unlock(4, g_geom->vb_stride);
-
 	RCache.set_Element(s->E[el]);
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
@@ -204,8 +193,8 @@ void draw_quad(const ref_rt& dst, const ref_shader& s, u32 el, bool wind)
 	if (wind)
 		RCache.set_c("wind_setup", g_pGamePersistent->Environment().wind_anim.w,
 		             g_pGamePersistent->Environment().CurrentEnv->wind_velocity, 0.f, 0.f);
-	RCache.set_Geometry(g_geom);
-	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+	r5_screen_quad_draw(float(Device.dwWidth), float(Device.dwHeight),
+	                    Fvector2().set(0.f, 0.f), Fvector2().set(1.f, 1.f), 0, EPS_S);
 }
 
 // Fills one target, every level, with `rgba`; ok drops to FALSE when it could not.
@@ -320,7 +309,6 @@ void r5_ssfx_water_data_destroy()
 	// shaders first: they hold the textures of the targets
 	destroy_waves();
 	destroy_ripples();
-	g_geom.destroy();
 	g_primed = false;
 	g_ripples_logged = false;
 }
@@ -353,7 +341,7 @@ void r5_ssfx_rain_ripples()
 		return;
 	if (g_pGamePersistent->Environment().CurrentEnv->rain_density < EPS_L)
 		return;
-	if (!r5_tl_geom_ensure(g_geom))
+	if (!r5_screen_geom_ensure())
 		return;
 	// the first call of a frame sequence may land before the frame-start prime did
 	r5_ssfx_water_data_prime();
@@ -382,7 +370,7 @@ void r5_ssfx_water_waves()
 {
 	if (!g_waves_on || !FrameLoopVK.m_frame_valid)
 		return;
-	if (!r5_tl_geom_ensure(g_geom))
+	if (!r5_screen_geom_ensure())
 		return;
 	r5_ssfx_water_data_prime();
 	if (!g_primed)
@@ -408,14 +396,15 @@ namespace
 {
 // Every pass of element `el` of `s`, drawn the way draw_quad draws it: one colour target in slot 0
 // (the others unbound), no depth, a plain triangle list over the F_TL quad.
-void emit_element(R5PrewarmEmitFn emit, void* ctx, const ref_shader& s, u32 el, const ref_rt& dst)
+void emit_element(R5PrewarmEmitFn emit, void* ctx, const ref_shader& s, u32 el, const ref_rt& dst,
+                  const SDeclaration* dcl)
 {
 	ShaderElement* e = s ? s->E[el]._get() : nullptr;
 	if (!e || !dst || !dst->pRT)
 		return;
 	const VkFormat fmt = RenderTargetsVK.FormatOf((VkImageView)dst->pRT);
 	for (u32 i = 0; i < e->passes.size(); ++i)
-		r5_prewarm_emit_spass(emit, ctx, e->passes[i]._get(), g_geom->dcl._get(), fmt);
+		r5_prewarm_emit_spass(emit, ctx, e->passes[i]._get(), dcl, fmt);
 }
 } // namespace
 
@@ -423,19 +412,23 @@ void r5_ssfx_water_data_collect_prewarm(R5PrewarmEmitFn emit, void* ctx)
 {
 	if (!emit || (!g_ripples_on && !g_waves_on))
 		return;
-	if (!r5_tl_geom_ensure(g_geom) || !g_geom || !g_geom->dcl)
+	if (!r5_screen_geom_ensure())
 		return;
+	const ref_geom& screen_geom = r5_shared_screen_geom();
+	if (!screen_geom || !screen_geom->dcl)
+		return;
+	const SDeclaration* dcl = screen_geom->dcl._get();
 
 	if (g_ripples_on && s_rain)
 	{
-		emit_element(emit, ctx, s_rain, 2, rt_ripples);
-		emit_element(emit, ctx, s_rain, 3, rt_ripples_prev);
-		emit_element(emit, ctx, s_rain, 4, rt_ripples);
+		emit_element(emit, ctx, s_rain, 2, rt_ripples, dcl);
+		emit_element(emit, ctx, s_rain, 3, rt_ripples_prev, dcl);
+		emit_element(emit, ctx, s_rain, 4, rt_ripples, dcl);
 	}
 	if (g_waves_on && s_waves)
 	{
-		emit_element(emit, ctx, s_waves, 5, rt_waves_tmp);
-		emit_element(emit, ctx, s_waves, 4, rt_waves);
+		emit_element(emit, ctx, s_waves, 5, rt_waves_tmp, dcl);
+		emit_element(emit, ctx, s_waves, 4, rt_waves, dcl);
 	}
 }
 

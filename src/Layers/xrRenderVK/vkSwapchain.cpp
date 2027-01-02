@@ -599,7 +599,6 @@ BOOL VK_HW::CreateSwapchain(u32 width, u32 height, BOOL relatch_hdr10_request)
 	//	already FALSE here.
 	auto discard_chain = [this]() {
 		DestroySwapchain();
-		swapchain_extent = VkExtent2D{0, 0};
 		return FALSE;
 	};
 
@@ -735,6 +734,7 @@ void VK_HW::DestroySwapchain()
 		vkDestroyImageView(device, v, nullptr);
 	swapchain_views.clear();
 	swapchain_images.clear();
+	swapchain_extent = VkExtent2D{0, 0};
 	hdr10_negotiated = FALSE;
 	if (VK_NULL_HANDLE != swapchain)
 	{

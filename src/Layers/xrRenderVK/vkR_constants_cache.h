@@ -19,8 +19,6 @@
 // behind USE_DX11, but Vulkan 1.3 always has them and R_constant carries loads
 // for all six under USE_VK (r_constants.h).
 
-#ifndef vkR_constants_cacheH
-#define vkR_constants_cacheH
 #pragma once
 
 #include "vkConstantBuffer.h"
@@ -175,5 +173,3 @@ private:
 
 	CBackend& cmd_list;
 };
-
-#endif	//	vkR_constants_cacheH

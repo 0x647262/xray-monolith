@@ -24,6 +24,11 @@ static constexpr uint32_t R5_SET_GRAPHICS_CANON = 0;
 static constexpr uint32_t R5_SET_GRAPHICS_DRAW = 1;
 static constexpr uint32_t R5_SET_COMPUTE_DRAW = 0;
 
+//	Storage for one draw's / dispatch's per-draw set writes. 64 slots for at most maxPushDescriptors (32 on the desktop
+//	vendors) actual writes on the push path. It is also the hard ceiling of the allocated-set fallback: the draw path
+//	assembles into arrays this size, so a wider layout could never be fully written and GetSigLayout refuses to build it.
+static constexpr uint32_t R5_MaxDescriptorWrites = 64;
+
 // The samplers whose state no shader path can change: smp_nofilter / smp_rtlinear, CLAMP on every axis. They keep
 // (set 0, binding = index here). Every other sampler is pushed per draw. vkSamplerCache.cpp builds the matching state.
 static constexpr uint32_t R5_SPV_CANON_SAMPLER_COUNT = 2;

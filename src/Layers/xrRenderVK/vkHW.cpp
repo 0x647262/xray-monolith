@@ -99,8 +99,9 @@ namespace
 //	value can never signal (device lost on another thread, a failed batch whose
 //	recovery failed) is noticed instead of blocking forever.
 constexpr u64 k_upload_wait_slice_ns = 250ull * 1000ull * 1000ull;
-//	Failed batch values remembered for SubmitUploadCmd/WaitUploadCmd; a failure
-//	storm past this latches m_upload_dead instead of growing without bound.
+//	Failed-value threshold that latches m_upload_dead so no new batch opens.
+//	Already-open and closed batches still append here so none reports success,
+//	which keeps the vector bounded by the in-flight queue depth.
 constexpr size_t k_upload_failed_values_max = 64;
 }
 
@@ -190,8 +191,8 @@ void VK_HW::CloseUploadBatchLocked()
 	{
 		xrCriticalSectionGuard list_guard(m_upload_list_guard);
 		m_upload_closed.push_back(c);
+		m_upload_closed_count.fetch_add(1, std::memory_order_release);
 	}
-	m_upload_closed_count.fetch_add(1, std::memory_order_release);
 }
 
 BOOL VK_HW::SubmitUploadCmdAsync(VkCommandBuffer cmd, StagingSlice* staging)
@@ -317,9 +318,8 @@ void VK_HW::SubmitUploadBatchLocked(const ClosedUploadBatch& b)
 		r5_note_hard_failure("VK upload: batch submit");
 		{
 			xrCriticalSectionGuard list_guard(m_upload_list_guard);
-			if (m_upload_failed_values.size() < k_upload_failed_values_max)
-				m_upload_failed_values.push_back(b.value);
-			else
+			m_upload_failed_values.push_back(b.value);
+			if (m_upload_failed_values.size() >= k_upload_failed_values_max)
 				m_upload_dead.store(true, std::memory_order_release);
 			m_upload_failed_count.fetch_add(1, std::memory_order_release);
 		}
@@ -742,27 +742,11 @@ VK_HW::ResetMemorySnapshot VK_HW::SnapshotResetMemory() const
 	}
 
 	{
-		xrCriticalSectionGuard guard(m_static_buffer_guard);
-		out.static_retired_count = u32(m_retired_buffers.size());
-		for (const RetiredBuffer& retired_buffer : m_retired_buffers)
-		{
-			auto it = m_static_buffers.find(retired_buffer.buffer);
-			if (it != m_static_buffers.end())
-			{
-				VmaAllocationInfo info{};
-				vmaGetAllocationInfo(vma_allocator, it->second, &info);
-				out.static_retired_bytes += info.size;
-			}
-		}
-		out.static_live_count = u32(m_static_buffers.size()) - out.static_retired_count;
-		u64 total_bytes = 0;
-		for (const auto& kv : m_static_buffers)
-		{
-			VmaAllocationInfo info{};
-			vmaGetAllocationInfo(vma_allocator, kv.second, &info);
-			total_bytes += info.size;
-		}
-		out.static_live_bytes = total_bytes - out.static_retired_bytes;
+		const StaticBufferSummary static_summary = QueryStaticBufferSummary();
+		out.static_live_count = static_summary.live_count;
+		out.static_retired_count = static_summary.retired_count;
+		out.static_live_bytes = static_summary.live_bytes;
+		out.static_retired_bytes = static_summary.retired_bytes;
 	}
 
 	// Coverage matches StagingCurrentBytes/StagingPeakBytes: staging not
@@ -929,30 +913,34 @@ void VK_HW::LogMemoryTypes()
 	}
 }
 
-void VK_HW::StaticBufferStats(u32& live, u32& retired, u64& bytes) const
+VK_HW::StaticBufferSummary VK_HW::QueryStaticBufferSummary() const
 {
+	StaticBufferSummary out;
 	xrCriticalSectionGuard guard(m_static_buffer_guard);
-	retired = u32(m_retired_buffers.size());
-	u64 retired_bytes = 0;
-	for (const RetiredBuffer& retired_buffer : m_retired_buffers)
-	{
-		auto it = m_static_buffers.find(retired_buffer.buffer);
-		if (it != m_static_buffers.end())
-		{
-			VmaAllocationInfo info{};
-			vmaGetAllocationInfo(vma_allocator, it->second, &info);
-			retired_bytes += info.size;
-		}
-	}
-	live = u32(m_static_buffers.size()) - retired;
-	bytes = 0;
 	for (const auto& kv : m_static_buffers)
 	{
 		VmaAllocationInfo info{};
 		vmaGetAllocationInfo(vma_allocator, kv.second, &info);
-		bytes += info.size;
+		if (m_retired_buffer_set.find(kv.first) != m_retired_buffer_set.end())
+		{
+			++out.retired_count;
+			out.retired_bytes += info.size;
+		}
+		else
+		{
+			++out.live_count;
+			out.live_bytes += info.size;
+		}
 	}
-	bytes -= retired_bytes;
+	return out;
+}
+
+void VK_HW::StaticBufferStats(u32& live, u32& retired, u64& bytes) const
+{
+	const StaticBufferSummary s = QueryStaticBufferSummary();
+	live = s.live_count;
+	retired = s.retired_count;
+	bytes = s.live_bytes;
 }
 
 void VK_HW::NoteStagingAlloc(u64 bytes)

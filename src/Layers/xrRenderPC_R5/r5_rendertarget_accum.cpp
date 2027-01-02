@@ -1075,8 +1075,10 @@ bool CRenderTarget::accum_spot_light(R5AccumFrame& af, R5AccumLight& al, CLight_
 	//	happen: it reaches the 1x1 transparent-black fallback SRV (vkDraw.cpp descriptor path), which
 	//	multiplies the whole [0,1] cookie window to zero, a straight-edged dark quad no shadow bias
 	//	can lift, sitting inside the omni-lit pool.
-	const bool has_custom_texture = L->get_texture();
-	const ref_texture& lmap_source = has_custom_texture ? L->get_texture() : g_default_spot_cookie;
+	//	Read the cookie pointer once so a concurrent set_texture cannot clear it between the test and use.
+	CTexture* const cookie = L->get_texture()._get();
+	const bool has_custom_texture = cookie != nullptr;
+	const ref_texture lmap_source = has_custom_texture ? ref_texture(cookie, true) : g_default_spot_cookie;
 	const bool lmap_bound = lmap_source && lmap_source->surface_get_for_bind();
 	//	R4 samples the projected cookie for EVERY textured spot, shadowed AND unshadowed: the deployed
 	//	accum_spot_unshadowed.ps is '#define USE_LMAP' + accum_base.ps (no USE_SHADOW), and R4's CPU

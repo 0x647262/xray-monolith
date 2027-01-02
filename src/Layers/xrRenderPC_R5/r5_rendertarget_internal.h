@@ -128,7 +128,6 @@ inline const R_constant* r5_require_constant(R_constant_table& table, LPCSTR nam
 extern SVS* g_comp_vs;
 
 //	Defined in r5_rendertarget.cpp.
-ref_geom& r5_shared_screen_geom();
 //	The sunshafts stream: the screen quad's positions with no vertex colour.
 ref_geom& r5_shared_screen_geom_kd();
 ref_texture& r5_shared_env0();
@@ -141,9 +140,6 @@ ref_texture& r5_shared_env1();
 void r5_set_single_RT(ID3DRenderTargetView* rt, ID3DDepthStencilView* zb, bool depth_read = false);
 void r5_set_dual_RT(ID3DRenderTargetView* rt0, ID3DRenderTargetView* rt1, ID3DDepthStencilView* zb,
                     bool depth_read = false);
-BOOL r5_screen_geom_ensure();
-void r5_screen_quad_draw(float w, float h, const Fvector2& p0, const Fvector2& p1,
-	u32 C, float z = EPS_S);
 void r5_screen_quad_draw_kd(float w, float h, const Fvector2& p0, const Fvector2& p1);
 void r5_set_pass(ID3DState* state, VkShaderModule ps, LPCSTR name,
 	R_constant_table* table, STextureList* tex);

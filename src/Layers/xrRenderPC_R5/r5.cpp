@@ -109,13 +109,31 @@ CSector_R5* CLight_R5::resolve_smap_sector() const
 	return m_smap_sector;
 }
 
+void CLight_R5::set_texture(LPCSTR name)
+{
+	shared_str new_name = (name && name[0]) ? shared_str(name) : shared_str();
+	if (new_name.equal(m_texture_name))
+		return;
+	//	GameThread may replace a cookie while the renderer reads it; keep the old ref alive until frame start.
+	if (m_texture)
+	{
+		xrCriticalSectionGuard guard(RImplementation.v_all_lights_dque_lock);
+		RImplementation.v_all_lights_tex_dque.push_back(m_texture);
+	}
+	m_texture_name = new_name;
+	if (m_texture_name.size())
+		m_texture.create(m_texture_name.c_str());
+	else
+		m_texture.destroy();
+}
+
 void CLight_R5::destroy(bool deffered)
 {
 	//	The parallel Lua collector frees script lights while the main thread loops over v_all_lights and holds light pointers
 	//	(phase_occq, the shadow jobs, phase_accumulate). So the light is only switched off here, and OnFrame deletes it with no
 	//	task running, as R4 does. The flag alone, not set_active(false): that also resets the occlusion state, which the render
 	//	thread may be writing at this moment and which a light about to be deleted has no use for.
-	m_active = false;
+	m_active.store(false, std::memory_order_relaxed);
 	if (!deffered)
 	{
 		xr_delete(this);
@@ -136,10 +154,14 @@ void CRender::admit_new_lights()
 
 void CRender::delete_queued_lights()
 {
-	xrCriticalSectionGuard guard(v_all_lights_dque_lock);
-	for (CLight_R5* L : v_all_lights_dque)
-		xr_delete(L);
-	v_all_lights_dque.clear();
+	xr_vector<ref_texture> retired_textures;
+	{
+		xrCriticalSectionGuard guard(v_all_lights_dque_lock);
+		for (CLight_R5* L : v_all_lights_dque)
+			xr_delete(L);
+		v_all_lights_dque.clear();
+		retired_textures.swap(v_all_lights_tex_dque);
+	}
 }
 
 //	How far a visual may be and still get its high-detail element, and the parallax depth-texel scale the cl_parallax binder

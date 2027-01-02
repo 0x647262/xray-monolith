@@ -32,11 +32,6 @@ class vkState;
 class R_constant_table;
 struct SDeclaration;
 
-//	Storage for one draw's / dispatch's Set-0 writes. 64 slots for at most maxPushDescriptors (32 on the desktop vendors)
-//	actual writes on the push path. It is also the hard ceiling of the allocated-set fallback: the draw path assembles into
-//	arrays this size, so a wider Set-0 layout could never be fully written and GetSigLayout refuses to build it.
-enum { R5_MaxDescriptorWrites = 64 };
-
 // ---------------------------------------------------------------------------
 // One resource slot a constant table declares, resolved once. The binding, descriptor type and stage/slot pair are a pure
 // function of the R_constant_table, so they are resolved with the table's descriptor set layout and the draw path iterates

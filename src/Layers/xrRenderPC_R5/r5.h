@@ -261,6 +261,9 @@ public:
 	//	lock. OnFrame and CRender::destroy empty it. A queued light is never freed another way: ref_light::destroy() forgets
 	//	the light without giving its reference back, so the count cannot reach zero.
 	xr_vector<CLight_R5*> v_all_lights_dque;
+	//	Previous cookie textures replaced by CLight_R5::set_texture while the renderer may still read them;
+	//	released by delete_queued_lights() so a CTexture is not freed mid-frame.
+	xr_vector<ref_texture> v_all_lights_tex_dque;
 	xrCriticalSection v_all_lights_dque_lock;
 	void delete_queued_lights();
 

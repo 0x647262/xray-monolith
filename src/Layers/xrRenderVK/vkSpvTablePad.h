@@ -177,7 +177,7 @@ bool r5_spv_pad_small_tables(const uint32_t* words, size_t count, Vec& out)
             //	The whole array is read or passed on, so its type is part of another instruction. An access chain
             //	without an index is a pointer to all of it.
             const uint32_t first = (k_op_copy_memory == op || k_op_copy_memory_sized == op) ? 1 : 3;
-            const uint32_t last = k_op_load == op ? 4 : k_op_copy_memory_sized == op ? 3 : n;
+            const uint32_t last = k_op_load == op ? 4 : (k_op_copy_memory == op || k_op_copy_memory_sized == op) ? 3 : n;
             for (uint32_t k = first; k < last && k < n; ++k)
                 for (Local& local : locals)
                     if (local.id == w[k])

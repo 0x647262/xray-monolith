@@ -13,8 +13,6 @@
 // policy with NotFound(kind) / NotFound(kind, name)), the texture-registry
 // generation bump on removal, and the eager HUD admission after a texture list is
 // registered.
-#ifndef ResourceManagerFactoriesH
-#define ResourceManagerFactoriesH
 #pragma once
 
 #include "../xrRender/ResourceManager.h"
@@ -195,6 +193,7 @@ inline xr_string SkinnedShaderName(LPCSTR name, int skinning)
 }
 
 //	A D3D9-era source names its entry point main_<model> instead of main. Of several names the highest model wins.
+//	Keep in sync with r5v::EntryPointFor (src/utils/r5_shader_validator/r5_dxc.cpp).
 inline LPCSTR FindVSEntry(LPCSTR source)
 {
 	for (LPCSTR entry : {"main_vs_2_0", "main_vs_1_1"})
@@ -237,5 +236,3 @@ inline void bus_count_pass_textures(const SPass* P, bool live)
 			ShaderBus::count_pass_texture(C->name.c_str(), live);
 }
 } // namespace resource_factory
-
-#endif
