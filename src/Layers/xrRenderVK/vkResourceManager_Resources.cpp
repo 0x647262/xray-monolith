@@ -806,15 +806,11 @@ void r5_texture_tasks_stop_and_wait()
 
 	// Loads a waiting thread took over run outside the task group. The gate
 	// is already closed, so no further one can start and this drains.
-	for (;;)
+	r5_texture_sleep_until([]
 	{
-		{
-			xrCriticalSectionGuard guard(s_texture_task_guard);
-			if (0 == s_inline_loads)
-				break;
-		}
-		SwitchToThread();
-	}
+		xrCriticalSectionGuard guard(s_texture_task_guard);
+		return 0 == s_inline_loads;
+	});
 }
 
 bool r5_texture_task_pending(CTexture* t)

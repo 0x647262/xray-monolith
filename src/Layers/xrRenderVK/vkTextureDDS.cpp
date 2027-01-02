@@ -296,6 +296,8 @@ static BOOL r5_decode_png(LPCSTR debug_name, const void* png, size_t png_size, R
 	const bool uninitialize_com = com_hr == S_OK || com_hr == S_FALSE;
 	if (FAILED(com_hr) && RPC_E_CHANGED_MODE != com_hr)
 	{
+		if (E_OUTOFMEMORY == com_hr)
+			s_reserve_refused = true;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK textures: PNG %s for '%s': CoInitializeEx %08X",
 			E_OUTOFMEMORY == com_hr ? "memory/allocation failure" : "parser/decode failure", debug_name, u32(com_hr));
@@ -318,6 +320,8 @@ static BOOL r5_decode_png(LPCSTR debug_name, const void* png, size_t png_size, R
 	};
 	auto fail = [&](LPCSTR reason, HRESULT hr) -> bool
 	{
+		if (E_OUTOFMEMORY == hr)
+			s_reserve_refused = true;
 		RendererLog(ELogCategory::Resource, ELogSeverity::Error, ERendererLogVisibility::MainAndDedicated,
 			"VK textures: PNG %s for '%s': %s (%08X)",
 			E_OUTOFMEMORY == hr ? "memory/allocation failure" : "parser/decode failure", debug_name, reason, u32(hr));
