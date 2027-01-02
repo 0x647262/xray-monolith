@@ -165,6 +165,11 @@ CDetailManager::CDetailManager()
 
 CDetailManager::~CDetailManager()
 {
+#ifndef USE_DX11
+    // Wait before freeing caches if Unload was skipped; safe when no task ran or already waited.
+    m_unpack_task.wait();
+#endif
+
     if (dtFS)
     {
         FS.r_close(dtFS);
